@@ -1,27 +1,29 @@
-"""Thin CLI adapter: take a config path, load and validate it, call the service, print the result.
+"""Thin CLI adapter: resolve the config, load and validate it, call the service, print the result.
 
-The gateway mounts `app` as `otter example` through the `otter.cli` entry point.
+The gateway mounts `app` as `otter example` through the `otter.cli` entry point. A config
+name given to `otter example <command> <name>` is looked up in `local/example/<command>/`.
 """
-
-from pathlib import Path
 
 import cyclopts
 
-from otter_core.config import load_config
+from otter_core.config import config_path, load_config
 from otter_example import service
 from otter_example.config import GreetConfig
 
-app = cyclopts.App(name="example", help="Reference package showing the otter package pattern.")
+PACKAGE = "example"
+
+app = cyclopts.App(name=PACKAGE, help="Reference package showing the otter package pattern.")
 
 
 @app.command
-async def greet(config: Path) -> None:
-    """Greet someone as described by a config file.
+async def greet(config: str) -> None:
+    """Greet someone as described by a GreetConfig.
 
     Parameters
     ----------
     config
-        Path to a GreetConfig file (.yaml, .yml, .toml or .json).
+        Config name, looked up in local/example/greet/, or a path to a config file.
     """
-    for line in await service.greet(load_config(config, GreetConfig)):
+    loaded = load_config(config_path(config, package=PACKAGE, command="greet"), GreetConfig)
+    for line in await service.greet(loaded):
         print(line)

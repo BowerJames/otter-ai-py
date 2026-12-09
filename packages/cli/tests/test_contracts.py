@@ -11,7 +11,8 @@ import pytest
 from otter_core.registry import CLI_GROUP, CONFIG_GROUP
 from otter_core.schemas import stale_schemas
 
-ROOT_PYPROJECT = Path(__file__).parents[3] / "pyproject.toml"
+REPO_ROOT = Path(__file__).parents[3]
+ROOT_PYPROJECT = REPO_ROOT / "pyproject.toml"
 CLI_ENTRY_POINTS = sorted(entry_points(group=CLI_GROUP), key=lambda ep: ep.name)
 
 
@@ -40,9 +41,21 @@ def test_package_has_a_description(ep: EntryPoint) -> None:
 
 
 @pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
+def test_one_name_everywhere(ep: EntryPoint) -> None:
+    # `otter <name>` == packages/<name>/ == otter-<name> == otter_<name> == local/<name>/
+    name = ep.name
+    assert ep.dist is not None and ep.dist.name == f"otter-{name}", "distribution must be named otter-<name>"
+    assert top_level_package(ep) == f"otter_{name.replace('-', '_')}", "module must be named otter_<name>"
+    assert (REPO_ROOT / "packages" / name / "pyproject.toml").is_file(), f"package must live in packages/{name}/"
+    app = ep.load()
+    assert isinstance(app, cyclopts.App) and name in app.name, f"cyclopts.App(name=...) must be {name!r}"
+
+
+@pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
 def test_package_with_cli_registers_its_configs(ep: EntryPoint) -> None:
-    config_packages = {top_level_package(cfg) for cfg in entry_points(group=CONFIG_GROUP)}
-    assert top_level_package(ep) in config_packages, f"add an {CONFIG_GROUP} entry point for {ep.name}"
+    config_entry_points = {cfg.name: cfg for cfg in entry_points(group=CONFIG_GROUP)}
+    assert ep.name in config_entry_points, f"add an {CONFIG_GROUP} entry point named {ep.name!r}"
+    assert top_level_package(config_entry_points[ep.name]) == top_level_package(ep)
 
 
 @pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)

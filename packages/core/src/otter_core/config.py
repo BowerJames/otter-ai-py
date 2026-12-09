@@ -1,27 +1,73 @@
-"""Config base class and a loader that reads any supported file format into a config model."""
+"""Config models, secret references, config name resolution and multi-format loading."""
 
 import json
+import os
+import re
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
+from typing import Annotated
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, SecretStr, ValidationError, WithJsonSchema
 
 from otter_core.errors import ConfigError
+from otter_core.paths import resolve_root
 
-__all__ = ["SUPPORTED_SUFFIXES", "BaseConfig", "ConfigError", "load_config"]
+__all__ = [
+    "ENV_REFERENCE_PATTERN",
+    "SUPPORTED_SUFFIXES",
+    "BaseConfig",
+    "ConfigError",
+    "EnvSecret",
+    "config_path",
+    "load_config",
+]
 
 
 class BaseConfig(BaseModel):
     """Base class for every otter config.
 
     Unknown keys are errors, so a typo in a config file fails loudly instead of being
-    ignored, and configs are immutable once loaded.
+    ignored; configs are immutable once loaded; and validation errors never echo the
+    offending value, so a misplaced secret can't leak into an error message.
     """
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
+
+# --- Secrets -------------------------------------------------------------------------------
+
+ENV_REFERENCE_PATTERN = r"^\$\{[A-Z_][A-Z0-9_]*\}$"
+_ENV_REFERENCE = re.compile(ENV_REFERENCE_PATTERN)
+
+
+def _resolve_env_reference(value: object) -> object:
+    if not isinstance(value, str):
+        return value  # a SecretStr built in code passes through; anything else fails SecretStr validation
+    if _ENV_REFERENCE.fullmatch(value) is None:
+        raise ValueError(
+            "must reference an environment variable, like ${API_KEY}; put the value itself in local/.env"
+        )
+    name = value[2:-1]
+    resolved = os.environ.get(name)
+    if not resolved:
+        raise ValueError(f"environment variable {name} is not set; add it to local/.env or export it")
+    return resolved
+
+
+EnvSecret = Annotated[
+    SecretStr,
+    BeforeValidator(_resolve_env_reference),
+    WithJsonSchema({"type": "string", "pattern": ENV_REFERENCE_PATTERN}),
+]
+"""A secret config field. In a config file its value must be an environment variable
+reference such as `${OPENROUTER_API_KEY}`, never the secret itself; loading resolves it
+from the environment (local/.env is loaded at startup) into a SecretStr, which masks
+itself when printed. Call `.get_secret_value()` only at the point of use."""
+
+
+# --- Loading -------------------------------------------------------------------------------
 
 _PARSERS: dict[str, Callable[[str], object]] = {
     ".yaml": yaml.safe_load,
@@ -31,6 +77,33 @@ _PARSERS: dict[str, Callable[[str], object]] = {
 }
 
 SUPPORTED_SUFFIXES: tuple[str, ...] = tuple(_PARSERS)
+
+
+def config_path(ref: str, *, package: str, command: str, root: Path | None = None) -> Path:
+    """Locate the config that `otter <package> <command> <ref>` refers to.
+
+    A ref that contains a path separator or ends in a supported suffix is a path and is
+    returned as given. Otherwise it is a config name, found as
+    `<local root>/<package>/<command>/<ref>.<suffix>` for exactly one supported suffix.
+    """
+    as_path = Path(ref)
+    if len(as_path.parts) > 1 or as_path.suffix.lower() in SUPPORTED_SUFFIXES:
+        return as_path
+    directory = (root if root is not None else resolve_root().path) / package / command
+    matches = [directory / f"{ref}{suffix}" for suffix in SUPPORTED_SUFFIXES]
+    found = [path for path in matches if path.is_file()]
+    if len(found) == 1:
+        return found[0]
+    if found:
+        names = ", ".join(path.name for path in found)
+        raise ConfigError(f"config {ref!r} is ambiguous in {directory}: {names}; keep only one")
+    available = sorted(
+        {path.stem for path in directory.iterdir() if path.suffix.lower() in SUPPORTED_SUFFIXES}
+        if directory.is_dir()
+        else set()
+    )
+    hint = f"available: {', '.join(available)}" if available else "no configs there yet"
+    raise ConfigError(f"no config named {ref!r} in {directory} ({hint})")
 
 
 def load_config[ConfigT: BaseConfig](path: str | Path, model: type[ConfigT]) -> ConfigT:

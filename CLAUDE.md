@@ -28,6 +28,52 @@ above the working directory (this repo's sets `root = "local"`), else an error.
   call `root_dir()` themselves, so tests can hand them a `tmp_path`.
 - Never write local working files anywhere else in the repo.
 
+```
+local/
+├── .env                              secret values only; NEVER read, print or edit it
+└── <package>/<command>/<name>.yaml   working configs: `otter <package> <command> <name>`
+```
+
+## One name everywhere
+
+A package's name `<name>` is the same in every place, and a contract test enforces it:
+`otter <name>` = `packages/<name>/` = distribution `otter-<name>` = module `otter_<name>`
+(hyphens become underscores) = `cyclopts.App(name="<name>")` = `local/<name>/`.
+
+## Configs by name
+
+`otter <package> <command> <ref>`: a `<ref>` containing `/` or ending in .yaml/.yml/.toml/.json
+is a path. Otherwise it is a name, resolved by
+`otter_core.config.config_path(ref, package=..., command=...)` to
+`local/<package>/<command>/<ref>.<suffix>`; two files with the same name and different
+suffixes are an error. One folder per command, because each command has one config model.
+
+## Secrets
+
+Secret values live only in `local/.env`, which the gateway loads at startup (variables already
+set in the shell win). Configs reference them by name and never contain them:
+
+```python
+from pydantic import Field
+
+from otter_core.config import BaseConfig, EnvSecret
+
+class StreamConfig(BaseConfig):
+    api_key: EnvSecret = Field(description="API key, as an environment variable reference.")
+```
+```yaml
+api_key: ${OPENROUTER_API_KEY}     # the only accepted form; a literal key is a validation error
+```
+
+- Loading resolves the reference into a pydantic `SecretStr`, which prints as `**********`.
+- Services take the config; call `.get_secret_value()` only at the point of use (building
+  the request header), never earlier, and never log or return the value.
+- Tests build configs directly with `SecretStr("test-key")` instead of a reference.
+- `BaseConfig` hides input values in validation errors, so a misplaced secret is not echoed.
+- Agents are blocked from `.env` files: Read deny rules and a Bash hook
+  (`scripts/hooks/block_dotenv.py`) in `.claude/settings.json`. The hook refuses any shell
+  command whose text names a `.env` file. Ask the user to add or change secrets.
+
 ## Layout
 
 ```
@@ -42,11 +88,11 @@ packages/
 ```
 packages/<name>/
 ├── pyproject.toml        description (becomes `otter --help` text), deps, entry points
-├── configs/              committed config files (YAML preferred; .yml/.toml/.json also load)
+├── configs/<command>/    tracked reference configs, no secrets (YAML preferred), each loaded by a test
 ├── src/otter_<name>/
 │   ├── config.py         config models (subclass otter_core.config.BaseConfig), listed in __all__
 │   ├── service.py        async logic; takes configs; never imports cli
-│   ├── cli.py            thin cyclopts.App: config path -> load_config -> service -> print
+│   ├── cli.py            thin cyclopts.App: config_path -> load_config -> service -> print
 │   ├── schemas/          generated JSON Schema snapshots; never edit by hand
 │   └── py.typed
 └── tests/                no __init__.py (pytest uses importlib mode, so names can repeat across packages)
@@ -84,12 +130,14 @@ below it, never above.
 
 ## Adding a package
 
-1. Copy `packages/example` to `packages/<name>`; rename `otter_example` -> `otter_<name>`
-   everywhere, including both entry points in pyproject.toml.
-2. Set `name`, `description` and dependencies in its pyproject.toml.
+1. Copy `packages/example` to `packages/<name>`; rename `example` -> `<name>` and
+   `otter_example` -> `otter_<name>` everywhere, including both entry points (named `<name>`)
+   in pyproject.toml and `PACKAGE` in cli.py.
+2. Set `name = "otter-<name>"`, `description` and dependencies in its pyproject.toml.
 3. Root pyproject.toml, `[tool.importlinter]`: add `otter_<name>` to `root_packages`, to the
    layers contract's `containers`, and to the forbidden contracts' module lists.
 4. `uv sync`, `uv run otter dev schemas`, `./scripts/check.sh`.
 
-`packages/cli/tests/test_contracts.py` fails if steps 1–3 are incomplete (missing entry
-points, description or import-linter coverage) or if schema snapshots are stale.
+`packages/cli/tests/test_contracts.py` fails if steps 1–3 are incomplete (names that
+disagree, missing entry points, description or import-linter coverage) or if schema
+snapshots are stale.
