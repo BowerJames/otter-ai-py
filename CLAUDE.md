@@ -15,6 +15,8 @@ uv run pytest                            # all tests (asyncio auto mode)
 uv run otter --help                      # list package CLIs
 uv run otter dev schemas                 # regenerate config JSON Schema snapshots
 uv run otter dev root                    # print the local root directory and its source
+uv run otter dev runs list               # recorded runs, newest first (--package, --status, --last N)
+uv run otter dev runs clean --older-than 7d -y   # remove runs (--keep N, --status, --all, --dry-run)
 ```
 
 ## Local root directory
@@ -62,6 +64,10 @@ paste into a follow-up chat-completions config:
   event (see packages/chat-completions). Services never record.
 - Tests: the root conftest.py sets `OTTER_RECORD=0` for every test. A test that checks
   recording sets `OTTER_RECORD=1` and `OTTER_ROOT` to a `tmp_path`.
+- Remove runs only with `otter dev runs clean`, never `rm`. It needs a selection
+  (`--older-than`, `--keep N`, `--status` or `--all`), touches only verifiable run folders,
+  keeps runs that may still be live, and repairs `latest`. Preview with `--dry-run`; agents
+  must pass `-y`, and should not delete runs they didn't make without asking the user.
 
 ## One name everywhere
 
@@ -161,7 +167,10 @@ other.
 - **Errors the user can fix subclass `otter_core.errors.OtterError`.** The gateway prints
   them as `error: ...` and exits 2, without a traceback. Let real bugs raise normally.
 - **Services are async and CLI-free**, so tests and other packages can call them directly.
-- **CLI commands stay thin.** Async commands are fine (`async def`). No interactive prompts.
+- **CLI commands stay thin.** Async commands are fine (`async def`).
+- **Commands never wait for input.** The one exception is a y/N confirmation before a
+  destructive action, asked only when stdin is a terminal; without a terminal the command
+  refuses (exit 2) unless `-y`/`--yes` is given. Every confirmation has `-y`.
 - **Import from submodules** (`otter_core.config`, not `otter_core`). Package `__init__.py`
   files re-export nothing, which keeps `otter` startup from importing unused dependencies.
 - **Workspace dependencies** go in `[project] dependencies` plus

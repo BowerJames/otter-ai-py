@@ -40,6 +40,7 @@ from otter_core.config import SUPPORTED_SUFFIXES
 from otter_core.errors import ConfigError, OtterError
 from otter_core.paths import find_otter_setting, root_dir
 from otter_core.runs.record import RunRecord
+from otter_core.runs.store import display_path, point_latest
 
 __all__ = [
     "RECORD_ENV_VAR",
@@ -52,7 +53,6 @@ __all__ = [
 
 RECORD_ENV_VAR = "OTTER_RECORD"
 RUNS_DIR_NAME = "runs"
-LATEST_LINK_NAME = "latest"
 SUFFIX_LENGTH = 8
 _SUFFIX_ALPHABET = string.ascii_lowercase + string.digits
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -158,9 +158,9 @@ def open_run(
     )
     _write_json(path / "config.json", config.model_dump(mode="json"))
     _write_record(path, record)
-    _point_latest(runs, path)
+    point_latest(runs, path)
     if announce is not None:
-        print(f"[run: {_display(path)}]", file=announce, flush=True)
+        print(f"[run: {display_path(path)}]", file=announce, flush=True)
 
     run = Run(path, record)
     status: Literal["ok", "error", "interrupted"] = "ok"
@@ -179,7 +179,7 @@ def open_run(
     finally:
         run._finish(status, error)
         if announce is not None:
-            print(f"[run {status}: {_display(path)}]", file=announce, flush=True)
+            print(f"[run {status}: {display_path(path)}]", file=announce, flush=True)
 
 
 def _suffix() -> str:
@@ -208,24 +208,6 @@ def _create_run_dir(parent: Path, started: datetime, slug: str, attempts: int = 
             continue
         return path
     raise RuntimeError(f"could not create a unique run folder in {parent} after {attempts} attempts")
-
-
-def _point_latest(runs: Path, path: Path) -> None:
-    """Point <runs>/latest at `path`, replacing the link atomically. Best effort: skipped if links fail."""
-    link = runs / LATEST_LINK_NAME
-    temporary = runs / f".{LATEST_LINK_NAME}-{_suffix()}"
-    try:
-        temporary.symlink_to(path.relative_to(runs), target_is_directory=True)
-        os.replace(temporary, link)
-    except OSError:
-        temporary.unlink(missing_ok=True)
-
-
-def _display(path: Path) -> Path:
-    try:
-        return path.relative_to(Path.cwd())
-    except ValueError:
-        return path
 
 
 def _write_record(path: Path, record: RunRecord) -> None:

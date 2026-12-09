@@ -11,3 +11,7 @@ class ConfigError(OtterError, ValueError):
 
 class RootNotConfiguredError(OtterError):
     """No local root directory is configured for this invocation."""
+
+
+class UsageError(OtterError):
+    """A command was given arguments it cannot act on, e.g. a malformed duration."""

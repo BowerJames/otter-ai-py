@@ -167,7 +167,7 @@ def test_id_collision_picks_a_new_suffix(tmp_path: Path, monkeypatch: pytest.Mon
     suffixes = iter(["aaaaaaaa", "aaaaaaaa", "bbbbbbbb"])
     monkeypatch.setattr(recorder, "_suffix", lambda: next(suffixes))
     runs = tmp_path / "runs"
-    monkeypatch.setattr(recorder, "_point_latest", lambda runs, path: None)
+    monkeypatch.setattr(recorder, "point_latest", lambda runs, path: None)
     first = run_folder(runs)
     second = run_folder(runs)
     assert first.name.endswith("-aaaaaaaa")
