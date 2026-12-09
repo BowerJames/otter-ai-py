@@ -1,0 +1,59 @@
+"""Workspace-wide contracts every package must meet. These cover new packages automatically."""
+
+import tomllib
+from importlib.metadata import EntryPoint, entry_points
+from pathlib import Path
+from typing import Any
+
+import cyclopts
+import pytest
+
+from otter_core.registry import CLI_GROUP, CONFIG_GROUP
+from otter_core.schemas import stale_schemas
+
+ROOT_PYPROJECT = Path(__file__).parents[3] / "pyproject.toml"
+CLI_ENTRY_POINTS = sorted(entry_points(group=CLI_GROUP), key=lambda ep: ep.name)
+
+
+def top_level_package(ep: EntryPoint) -> str:
+    return ep.value.split(":")[0].split(".")[0]
+
+
+def import_linter_config() -> dict[str, Any]:
+    config: dict[str, Any] = tomllib.loads(ROOT_PYPROJECT.read_text(encoding="utf-8"))["tool"]["importlinter"]
+    return config
+
+
+def test_at_least_one_package_cli_is_registered() -> None:
+    assert CLI_ENTRY_POINTS
+
+
+@pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
+def test_cli_entry_point_is_a_cyclopts_app(ep: EntryPoint) -> None:
+    assert isinstance(ep.load(), cyclopts.App)
+
+
+@pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
+def test_package_has_a_description(ep: EntryPoint) -> None:
+    # The gateway shows it as the command's help in `otter --help`.
+    assert ep.dist is not None and ep.dist.metadata["Summary"], f"set description in {ep.name}'s pyproject.toml"
+
+
+@pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
+def test_package_with_cli_registers_its_configs(ep: EntryPoint) -> None:
+    config_packages = {top_level_package(cfg) for cfg in entry_points(group=CONFIG_GROUP)}
+    assert top_level_package(ep) in config_packages, f"add an {CONFIG_GROUP} entry point for {ep.name}"
+
+
+@pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
+def test_package_is_covered_by_import_linter(ep: EntryPoint) -> None:
+    config = import_linter_config()
+    package = top_level_package(ep)
+    layered = {c for contract in config["contracts"] if contract["type"] == "layers" for c in contract["containers"]}
+    assert package in config["root_packages"], f"add {package} to [tool.importlinter] root_packages"
+    assert package in layered, f"add {package} to the layers contract's containers"
+
+
+def test_schema_snapshots_are_current() -> None:
+    stale = stale_schemas()
+    assert not stale, "config models changed: run `uv run otter dev schemas` and commit the result"

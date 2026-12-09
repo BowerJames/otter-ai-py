@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "description": "Configuration for `otter example greet`.",
+  "properties": {
+    "name": {
+      "description": "Who to greet.",
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "times": {
+      "default": 1,
+      "description": "How many greetings to produce.",
+      "maximum": 10,
+      "minimum": 1,
+      "title": "Times",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "GreetConfig",
+  "type": "object"
+}
