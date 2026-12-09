@@ -1,0 +1,80 @@
+{
+  "$defs": {
+    "Usage": {
+      "additionalProperties": false,
+      "description": "Token counts reported by the API.",
+      "properties": {
+        "completion_tokens": {
+          "title": "Completion Tokens",
+          "type": "integer"
+        },
+        "prompt_tokens": {
+          "title": "Prompt Tokens",
+          "type": "integer"
+        },
+        "reasoning_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Tokens"
+        },
+        "total_tokens": {
+          "title": "Total Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens"
+      ],
+      "title": "Usage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The end of the stream. Always the last event.",
+  "properties": {
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Why generation stopped, e.g. stop or length; None if not reported.",
+      "title": "Reason"
+    },
+    "type": {
+      "const": "finish",
+      "default": "finish",
+      "title": "Type",
+      "type": "string"
+    },
+    "usage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Usage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Token usage, if the API reported it."
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "title": "Finish",
+  "type": "object"
+}

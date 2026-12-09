@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "description": "One text message in the conversation.",
+  "properties": {
+    "content": {
+      "description": "The message text.",
+      "minLength": 1,
+      "title": "Content",
+      "type": "string"
+    },
+    "role": {
+      "description": "Who is speaking: system, developer, user or assistant.",
+      "enum": [
+        "system",
+        "developer",
+        "user",
+        "assistant"
+      ],
+      "title": "Role",
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "content"
+  ],
+  "title": "Message",
+  "type": "object"
+}

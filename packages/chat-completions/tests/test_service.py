@@ -1,0 +1,246 @@
+import json
+from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+from openai import AsyncOpenAI
+from pydantic import HttpUrl, SecretStr
+
+from otter_chat_completions.config import ClientConfig, Message, RequestConfig, StreamConfig, StreamOptions
+from otter_chat_completions.events import Finish, ReasoningDelta, StreamEvent, TextDelta, Usage
+from otter_chat_completions.service import ChatCompletionsError, make_client, stream
+
+FIXTURES = Path(__file__).parent / "fixtures"
+BASE_URL = "https://llm.test/v1"
+
+Handler = Callable[[httpx2.Request], httpx2.Response]
+
+
+def make_config(**request: Any) -> StreamConfig:
+    return StreamConfig(
+        client=ClientConfig(base_url=HttpUrl(BASE_URL), api_key=SecretStr("config-key")),
+        request=RequestConfig(model="test-model", messages=[Message(role="user", content="hi")], **request),
+    )
+
+
+def mock_client(handler: Handler) -> AsyncOpenAI:
+    transport = httpx2.MockTransport(handler)
+    return AsyncOpenAI(
+        base_url=BASE_URL, api_key="test-key", max_retries=0, http_client=httpx2.AsyncClient(transport=transport)
+    )
+
+
+def sse_response(body: bytes | AsyncIterator[bytes]) -> httpx2.Response:
+    return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+
+def sse(*chunks: dict[str, Any]) -> bytes:
+    return "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks).encode() + b"data: [DONE]\n\n"
+
+
+def chunk(
+    *,
+    content: str | None = None,
+    reasoning: str | None = None,
+    finish: str | None = None,
+    usage: dict[str, Any] | None = None,
+    choices: bool = True,
+) -> dict[str, Any]:
+    delta: dict[str, Any] = {"role": "assistant", "content": content}
+    if reasoning is not None:
+        delta["reasoning_content"] = reasoning
+    body: dict[str, Any] = {
+        "id": "c1",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "test-model",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}] if choices else [],
+    }
+    if usage is not None:
+        body["usage"] = usage
+    return body
+
+
+async def collect(config: StreamConfig, handler: Handler) -> list[StreamEvent]:
+    return [event async for event in stream(config, client=mock_client(handler))]
+
+
+async def test_replays_a_recorded_zai_stream_with_reasoning() -> None:
+    fixture = FIXTURES / "zai_reasoning.sse"
+    recorded = [
+        json.loads(line.removeprefix("data: "))
+        for line in fixture.read_text(encoding="utf-8").splitlines()
+        if line.startswith("data: ") and line != "data: [DONE]"
+    ]
+    deltas = [c["choices"][0]["delta"] for c in recorded]
+
+    events = await collect(make_config(), lambda _: sse_response(fixture.read_bytes()))
+
+    reasoning = "".join(e.text for e in events if isinstance(e, ReasoningDelta))
+    text = "".join(e.text for e in events if isinstance(e, TextDelta))
+    assert reasoning and reasoning == "".join(d.get("reasoning_content") or "" for d in deltas)
+    assert text and text == "".join(d.get("content") or "" for d in deltas)
+    last_reasoning = max(i for i, e in enumerate(events) if isinstance(e, ReasoningDelta))
+    first_text = min(i for i, e in enumerate(events) if isinstance(e, TextDelta))
+    assert last_reasoning < first_text
+    assert events[-1] == Finish(
+        reason="stop", usage=Usage(prompt_tokens=27, completion_tokens=91, total_tokens=118, reasoning_tokens=19)
+    )
+    assert sum(isinstance(e, Finish) for e in events) == 1
+
+
+async def test_openai_style_usage_chunk_after_finish() -> None:
+    usage = {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+    body = sse(
+        chunk(content=""),
+        chunk(content="Hel"),
+        chunk(content="lo"),
+        chunk(finish="stop"),
+        chunk(choices=False, usage=usage),
+    )
+
+    events = await collect(make_config(), lambda _: sse_response(body))
+
+    assert events == [
+        TextDelta(text="Hel"),
+        TextDelta(text="lo"),
+        Finish(reason="stop", usage=Usage(prompt_tokens=5, completion_tokens=2, total_tokens=7)),
+    ]
+
+
+async def test_stream_without_finish_reason_still_finishes() -> None:
+    events = await collect(make_config(), lambda _: sse_response(sse(chunk(content="partial"))))
+    assert events == [TextDelta(text="partial"), Finish(reason=None, usage=None)]
+
+
+async def test_unset_fields_are_left_out_of_the_request() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(finish="stop")))
+
+    await collect(make_config(), handler)
+
+    body = json.loads(requests[0].content)
+    assert body == {"model": "test-model", "messages": [{"role": "user", "content": "hi"}], "stream": True}
+    assert requests[0].url == f"{BASE_URL}/chat/completions"
+    assert requests[0].headers["authorization"] == "Bearer test-key"
+
+
+async def test_set_fields_and_extra_body_are_sent() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(finish="stop")))
+
+    config = make_config(
+        temperature=0.5,
+        top_p=0.9,
+        max_tokens=10,
+        max_completion_tokens=20,
+        stop=["END"],
+        seed=7,
+        stream_options=StreamOptions(include_usage=True),
+        extra_body={"thinking": {"type": "disabled"}},
+    )
+    await collect(config, handler)
+
+    body = json.loads(requests[0].content)
+    assert body["temperature"] == 0.5
+    assert body["top_p"] == 0.9
+    assert body["max_tokens"] == 10
+    assert body["max_completion_tokens"] == 20
+    assert body["stop"] == ["END"]
+    assert body["seed"] == 7
+    assert body["stream_options"] == {"include_usage": True}
+    assert body["thinking"] == {"type": "disabled"}
+
+
+async def test_every_role_is_sent_as_given() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(finish="stop")))
+
+    roles = ["system", "developer", "user", "assistant"]
+    config = make_config().model_copy(
+        update={
+            "request": make_config().request.model_copy(
+                update={"messages": [Message(role=role, content=f"as {role}") for role in roles]}  # type: ignore[arg-type]
+            )
+        }
+    )
+    await collect(config, handler)
+
+    assert json.loads(requests[0].content)["messages"] == [{"role": r, "content": f"as {r}"} for r in roles]
+
+
+async def test_http_error_becomes_chat_completions_error() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(401, json={"error": {"message": "invalid api key"}})
+
+    with pytest.raises(ChatCompletionsError) as exc_info:
+        await collect(make_config(), handler)
+    assert str(exc_info.value) == "https://llm.test/v1: HTTP 401: invalid api key"
+    assert "test-key" not in str(exc_info.value)
+
+
+async def test_http_error_with_a_plain_text_body() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(502, text="bad gateway")
+
+    with pytest.raises(ChatCompletionsError, match=r"HTTP 502: bad gateway$"):
+        await collect(make_config(), handler)
+
+
+async def test_connection_error_becomes_chat_completions_error() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("connection refused")
+
+    with pytest.raises(ChatCompletionsError, match=r"cannot reach https://llm\.test/v1"):
+        await collect(make_config(), handler)
+
+
+async def test_error_event_mid_stream_becomes_chat_completions_error() -> None:
+    body = f"data: {json.dumps(chunk(content='Hel'))}\n\ndata: {json.dumps({'error': {'message': 'overloaded'}})}\n\n"
+
+    with pytest.raises(ChatCompletionsError, match="overloaded"):
+        await collect(make_config(), lambda _: sse_response(body.encode()))
+
+
+async def test_stopping_early_closes_the_http_response() -> None:
+    responses: list[httpx2.Response] = []
+
+    async def record(response: httpx2.Response) -> None:
+        responses.append(response)
+
+    async def body() -> AsyncIterator[bytes]:
+        yield f"data: {json.dumps(chunk(content='first'))}\n\n".encode()
+        yield f"data: {json.dumps(chunk(content='second'))}\n\n".encode()
+
+    http = httpx2.AsyncClient(
+        transport=httpx2.MockTransport(lambda _: sse_response(body())), event_hooks={"response": [record]}
+    )
+    client = AsyncOpenAI(base_url=BASE_URL, api_key="test-key", max_retries=0, http_client=http)
+
+    async with aclosing(stream(make_config(), client=client)) as events:
+        async for event in events:
+            assert event == TextDelta(text="first")
+            assert not responses[0].is_closed
+            break
+
+    assert responses[0].is_closed
+
+
+def test_make_client_uses_the_config() -> None:
+    client = make_client(make_config().client)
+    assert client.api_key == "config-key"
+    assert str(client.base_url).rstrip("/") == BASE_URL
+    assert client.max_retries == 2
+    assert client.timeout == 60

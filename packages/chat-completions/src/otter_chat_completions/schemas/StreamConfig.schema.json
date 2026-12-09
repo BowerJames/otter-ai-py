@@ -1,0 +1,242 @@
+{
+  "$defs": {
+    "ClientConfig": {
+      "additionalProperties": false,
+      "description": "How to reach the API: the arguments to `AsyncOpenAI(...)`.",
+      "properties": {
+        "api_key": {
+          "description": "API key, as an environment variable reference like ${ZAI_API_KEY}.",
+          "pattern": "^\\$\\{[A-Z_][A-Z0-9_]*\\}$",
+          "title": "Api Key",
+          "type": "string"
+        },
+        "base_url": {
+          "description": "Base URL of the OpenAI-compatible API.",
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Base Url",
+          "type": "string"
+        },
+        "max_retries": {
+          "default": 2,
+          "description": "Retries on connection errors, 429 and 5xx.",
+          "minimum": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "timeout": {
+          "default": 60,
+          "description": "Request timeout in seconds.",
+          "exclusiveMinimum": 0,
+          "title": "Timeout",
+          "type": "number"
+        }
+      },
+      "required": [
+        "base_url",
+        "api_key"
+      ],
+      "title": "ClientConfig",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Message": {
+      "additionalProperties": false,
+      "description": "One text message in the conversation.",
+      "properties": {
+        "content": {
+          "description": "The message text.",
+          "minLength": 1,
+          "title": "Content",
+          "type": "string"
+        },
+        "role": {
+          "description": "Who is speaking: system, developer, user or assistant.",
+          "enum": [
+            "system",
+            "developer",
+            "user",
+            "assistant"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "title": "Message",
+      "type": "object"
+    },
+    "RequestConfig": {
+      "additionalProperties": false,
+      "description": "What to ask for: the arguments to `chat.completions.create(...)`. Unset fields are not sent.",
+      "properties": {
+        "extra_body": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Provider-specific fields, merged into the request body as-is.",
+          "title": "Extra Body",
+          "type": "object"
+        },
+        "max_completion_tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cap on generated tokens (newer parameter; providers vary).",
+          "title": "Max Completion Tokens"
+        },
+        "max_tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cap on generated tokens (older parameter).",
+          "title": "Max Tokens"
+        },
+        "messages": {
+          "description": "The conversation so far, oldest first.",
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "minItems": 1,
+          "title": "Messages",
+          "type": "array"
+        },
+        "model": {
+          "description": "The provider's model identifier.",
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Seed for best-effort deterministic sampling.",
+          "title": "Seed"
+        },
+        "stop": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 4,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sequences that end generation.",
+          "title": "Stop"
+        },
+        "stream_options": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Streaming options."
+        },
+        "temperature": {
+          "anyOf": [
+            {
+              "maximum": 2,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sampling temperature.",
+          "title": "Temperature"
+        },
+        "top_p": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Nucleus sampling probability mass.",
+          "title": "Top P"
+        }
+      },
+      "required": [
+        "model",
+        "messages"
+      ],
+      "title": "RequestConfig",
+      "type": "object"
+    },
+    "StreamOptions": {
+      "additionalProperties": false,
+      "description": "The SDK's `stream_options`.",
+      "properties": {
+        "include_usage": {
+          "description": "Ask the API to report token usage at the end of the stream.",
+          "title": "Include Usage",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "include_usage"
+      ],
+      "title": "StreamOptions",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Configuration for `otter chat-completions stream`.",
+  "properties": {
+    "client": {
+      "$ref": "#/$defs/ClientConfig"
+    },
+    "request": {
+      "$ref": "#/$defs/RequestConfig"
+    }
+  },
+  "required": [
+    "client",
+    "request"
+  ],
+  "title": "StreamConfig",
+  "type": "object"
+}

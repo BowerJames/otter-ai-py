@@ -8,7 +8,7 @@ from typing import Any
 import cyclopts
 import pytest
 
-from otter_core.registry import CLI_GROUP, CONFIG_GROUP
+from otter_core.registry import CLI_GROUP, SCHEMA_GROUP
 from otter_core.schemas import stale_schemas
 
 REPO_ROOT = Path(__file__).parents[3]
@@ -52,9 +52,9 @@ def test_one_name_everywhere(ep: EntryPoint) -> None:
 
 
 @pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
-def test_package_with_cli_registers_its_configs(ep: EntryPoint) -> None:
-    config_entry_points = {cfg.name: cfg for cfg in entry_points(group=CONFIG_GROUP)}
-    assert ep.name in config_entry_points, f"add an {CONFIG_GROUP} entry point named {ep.name!r}"
+def test_package_with_cli_registers_its_config_schemas(ep: EntryPoint) -> None:
+    config_entry_points = {cfg.name: cfg for cfg in entry_points(group=SCHEMA_GROUP)}
+    assert ep.name in config_entry_points, f"add an {SCHEMA_GROUP} entry point named {ep.name!r}"
     assert top_level_package(config_entry_points[ep.name]) == top_level_package(ep)
 
 

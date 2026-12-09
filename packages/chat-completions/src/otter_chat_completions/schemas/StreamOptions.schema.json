@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "description": "The SDK's `stream_options`.",
+  "properties": {
+    "include_usage": {
+      "description": "Ask the API to report token usage at the end of the stream.",
+      "title": "Include Usage",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "include_usage"
+  ],
+  "title": "StreamOptions",
+  "type": "object"
+}

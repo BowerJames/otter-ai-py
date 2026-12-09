@@ -41,28 +41,28 @@ xfail_strict = true
 # Adding a package: list it in root_packages and in the layers contract's containers
 # (tests/test_contracts.py in otter-cli fails until you do).
 [tool.importlinter]
-root_packages = ["otter_core", "otter_cli", "otter_example"]
+root_packages = ["otter_core", "otter_cli", "otter_example", "otter_chat_completions"]
 
 [[tool.importlinter.contracts]]
 name = "Core is the foundation: it imports no other otter package"
 type = "forbidden"
 source_modules = ["otter_core"]
-forbidden_modules = ["otter_cli", "otter_example"]
+forbidden_modules = ["otter_cli", "otter_example", "otter_chat_completions"]
 
 [[tool.importlinter.contracts]]
 name = "The gateway reaches packages only through entry points, never by import"
 type = "forbidden"
 source_modules = ["otter_cli"]
-forbidden_modules = ["otter_example"]
+forbidden_modules = ["otter_example", "otter_chat_completions"]
 
 [[tool.importlinter.contracts]]
 name = "Nothing imports the gateway"
 type = "forbidden"
-source_modules = ["otter_example"]
+source_modules = ["otter_example", "otter_chat_completions"]
 forbidden_modules = ["otter_cli"]
 
 [[tool.importlinter.contracts]]
-name = "Each package is layered: cli -> service -> config"
+name = "Each package is layered: cli -> service -> config | events (independent siblings; events optional)"
 type = "layers"
-containers = ["otter_example"]
-layers = ["cli", "service", "config"]
+containers = ["otter_example", "otter_chat_completions"]
+layers = ["cli", "service", "config | (events)"]

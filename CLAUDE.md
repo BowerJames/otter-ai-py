@@ -80,7 +80,9 @@ api_key: ${OPENROUTER_API_KEY}     # the only accepted form; a literal key is a 
 packages/
 ├── core/      otter-core     shared foundations; imports no other otter package
 ├── cli/       otter-cli      the `otter` gateway; finds package CLIs via entry points
-└── example/   otter-example  reference package: copy its structure, don't depend on it
+├── example/   otter-example  reference package: copy its structure, don't depend on it
+└── chat-completions/  otter-chat-completions  streams chat completions via the openai SDK;
+               the reference for a package with output events and external I/O
 ```
 
 ## Package anatomy (copy packages/example)
@@ -90,16 +92,32 @@ packages/<name>/
 ├── pyproject.toml        description (becomes `otter --help` text), deps, entry points
 ├── configs/<command>/    tracked reference configs, no secrets (YAML preferred), each loaded by a test
 ├── src/otter_<name>/
-│   ├── config.py         config models (subclass otter_core.config.BaseConfig), listed in __all__
+│   ├── config.py         input models (subclass otter_core.config.BaseConfig), listed in __all__
+│   ├── events.py         optional: output models (what the service yields/returns), listed in __all__
 │   ├── service.py        async logic; takes configs; never imports cli
 │   ├── cli.py            thin cyclopts.App: config_path -> load_config -> service -> print
-│   ├── schemas/          generated JSON Schema snapshots; never edit by hand
+│   ├── schemas/          generated JSON Schema snapshots of config and events; never edit by hand
 │   └── py.typed
 └── tests/                no __init__.py (pytest uses importlib mode, so names can repeat across packages)
 ```
 
-Layers, enforced by import-linter: `cli -> service -> config`. A layer may import the ones
-below it, never above.
+Entry points in pyproject.toml: `otter.cli` `<name> = "otter_<name>.cli:app"`, and
+`otter.schemas` `<name> = "otter_<name>.config"` plus, if present,
+`"<name>.events" = "otter_<name>.events"`. Every model in those modules' `__all__` gets a snapshot.
+
+Layers, enforced by import-linter: `cli -> service -> config | events`. A layer may import the
+ones below it, never above; `config` and `events` sit side by side and must not import each
+other.
+
+## External APIs (see packages/chat-completions)
+
+- The service takes an optional pre-built client (`client=None`); tests inject one backed by
+  `httpx2.MockTransport` that replays recorded responses from `tests/fixtures/`. The default
+  test run never touches the network.
+- Record fixtures from the real API once, and check they contain no secrets before committing.
+- Map the SDK's errors to an `OtterError` subclass carrying the provider's own message.
+- Streaming services are async generators annotated `AsyncGenerator[Event]`; callers wrap them
+  in `contextlib.aclosing(...)` so the HTTP stream closes as soon as they stop iterating.
 
 ## Conventions
 

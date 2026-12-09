@@ -1,6 +1,6 @@
-"""JSON Schema snapshots of every package's config models.
+"""JSON Schema snapshots of every package's interface models (configs and outputs).
 
-Each package registers its config module under the `otter.configs` entry point group. Every
+Each package registers its interface modules under the `otter.schemas` entry point group. Every
 pydantic model in that module's `__all__` gets a committed snapshot at
 `<module dir>/schemas/<Model>.schema.json`, so any interface change shows up as a diff.
 """
@@ -12,7 +12,7 @@ from types import ModuleType
 
 from pydantic import BaseModel
 
-from otter_core.registry import CONFIG_GROUP
+from otter_core.registry import SCHEMA_GROUP
 
 SCHEMA_DIR_NAME = "schemas"
 SCHEMA_SUFFIX = ".schema.json"
@@ -39,10 +39,10 @@ def render_schema(model: type[BaseModel]) -> str:
 def expected_schemas() -> dict[Path, str]:
     """Every snapshot path that should exist, mapped to the content it should have."""
     expected: dict[Path, str] = {}
-    for ep in entry_points(group=CONFIG_GROUP):
+    for ep in entry_points(group=SCHEMA_GROUP):
         module = ep.load()
         if not isinstance(module, ModuleType) or module.__file__ is None:
-            raise TypeError(f"{CONFIG_GROUP} entry point {ep.name!r} must name a module, got {ep.value!r}")
+            raise TypeError(f"{SCHEMA_GROUP} entry point {ep.name!r} must name a module, got {ep.value!r}")
         directory = Path(module.__file__).parent / SCHEMA_DIR_NAME
         for model in config_models(module):
             expected[directory / f"{model.__name__}{SCHEMA_SUFFIX}"] = render_schema(model)

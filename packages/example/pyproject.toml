@@ -11,7 +11,7 @@ dependencies = [
 [project.entry-points."otter.cli"]
 example = "otter_example.cli:app"
 
-[project.entry-points."otter.configs"]
+[project.entry-points."otter.schemas"]
 example = "otter_example.config"
 
 [tool.uv.sources]
