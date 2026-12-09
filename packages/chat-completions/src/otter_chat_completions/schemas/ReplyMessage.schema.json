@@ -1,0 +1,104 @@
+{
+  "$defs": {
+    "ReplyFunction": {
+      "additionalProperties": false,
+      "description": "The function a tool call invokes, with its arguments as the model produced them.",
+      "properties": {
+        "arguments": {
+          "description": "JSON text, exactly as the model produced it.",
+          "title": "Arguments",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "title": "ReplyFunction",
+      "type": "object"
+    },
+    "ReplyToolCall": {
+      "additionalProperties": false,
+      "description": "A tool call in the shape a stream config's assistant message takes.",
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/ReplyFunction"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "function",
+          "default": "function",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "function"
+      ],
+      "title": "ReplyToolCall",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The model's turn, in the shape of an assistant message in a stream config.",
+  "properties": {
+    "content": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "All the turn's text, if any.",
+      "title": "Content"
+    },
+    "reasoning_content": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "All the turn's reasoning, if any.",
+      "title": "Reasoning Content"
+    },
+    "role": {
+      "const": "assistant",
+      "default": "assistant",
+      "title": "Role",
+      "type": "string"
+    },
+    "tool_calls": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/ReplyToolCall"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The turn's tool calls, if any.",
+      "title": "Tool Calls"
+    }
+  },
+  "title": "ReplyMessage",
+  "type": "object"
+}

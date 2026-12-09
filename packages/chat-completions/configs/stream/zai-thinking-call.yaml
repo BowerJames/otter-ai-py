@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../src/otter_chat_completions/schemas/StreamConfig.schema.json
+#
+# Reference StreamConfig with thinking and tools: `uv run otter chat-completions stream <path to this file>`.
+# The model should reason about which capitals it needs, then call get_weather for each.
+# zai-thinking-results.yaml continues it: this run's `message` event plus our tool results.
+
+client:
+  base_url: https://api.z.ai/api/coding/paas/v4
+  api_key: ${ZAI_CODING_API_KEY}
+
+request:
+  model: glm-5.4
+  messages:
+    - role: system
+      content: You have no knowledge of current weather. Call get_weather for any city you need.
+    - role: user
+      content: >-
+        Of the capitals of the three most populous EU countries, which is warmest right now,
+        and by how many °F over the coldest?
+  tools:
+    - type: function
+      function:
+        name: get_weather
+        description: Current temperature for a city, in °C.
+        parameters:
+          type: object
+          properties:
+            city:
+              type: string
+              description: City name, e.g. Paris.
+          required: [city]
+  reasoning_effort: high                   # glm-5.4: low | high | max
+  max_tokens: 4000
+  extra_body:
+    tool_stream: true                      # Z.ai-specific: stream tool-call arguments as generated

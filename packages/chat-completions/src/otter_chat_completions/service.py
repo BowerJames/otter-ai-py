@@ -11,6 +11,7 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from typing import cast
 
 import openai
 from openai import AsyncOpenAI, Omit, omit
@@ -43,7 +44,11 @@ from otter_chat_completions.config import (
 )
 from otter_chat_completions.events import (
     Finish,
+    Message,
     ReasoningDelta,
+    ReplyFunction,
+    ReplyMessage,
+    ReplyToolCall,
     StreamEvent,
     TextDelta,
     ToolCall,
@@ -73,13 +78,15 @@ async def stream(config: StreamConfig, *, client: AsyncOpenAI | None = None) -> 
     """Stream the completion `config` describes.
 
     Yields text, reasoning and tool-call deltas as they arrive, then one ToolCall per complete
-    tool call, then one Finish. Pass `client` to use a pre-built SDK client (tests do, to replay
+    tool call, then one Message holding the whole turn, then one Finish. Pass `client` to use a pre-built SDK client (tests do, to replay
     recorded streams); otherwise one is built from `config.client` and closed when the stream ends.
     """
     request = config.request
     finish_reason: str | None = None
     usage: Usage | None = None
     calls: dict[int, _PendingCall] = {}
+    text: list[str] = []
+    reasoning: list[str] = []
     async with AsyncExitStack() as stack:
         if client is None:
             client = await stack.enter_async_context(make_client(config.client))
@@ -89,6 +96,7 @@ async def stream(config: StreamConfig, *, client: AsyncOpenAI | None = None) -> 
                 messages=[_sdk_message(message) for message in request.messages],
                 tools=[_sdk_tool(tool) for tool in request.tools] if request.tools is not None else omit,
                 tool_choice=_given(request.tool_choice),
+                reasoning_effort=_given(request.reasoning_effort),
                 parallel_tool_calls=_given(request.parallel_tool_calls),
                 temperature=_given(request.temperature),
                 top_p=_given(request.top_p),
@@ -114,10 +122,12 @@ async def stream(config: StreamConfig, *, client: AsyncOpenAI | None = None) -> 
                         continue
                     choice = chunk.choices[0]
                     # Non-standard field some providers (e.g. Z.ai) use for streamed reasoning.
-                    reasoning = getattr(choice.delta, "reasoning_content", None)
-                    if isinstance(reasoning, str) and reasoning:
-                        yield ReasoningDelta(text=reasoning)
+                    reasoning_part = getattr(choice.delta, "reasoning_content", None)
+                    if isinstance(reasoning_part, str) and reasoning_part:
+                        reasoning.append(reasoning_part)
+                        yield ReasoningDelta(text=reasoning_part)
                     if choice.delta.content:
+                        text.append(choice.delta.content)
                         yield TextDelta(text=choice.delta.content)
                     for fragment in choice.delta.tool_calls or []:
                         yield _record(calls, fragment)
@@ -130,8 +140,20 @@ async def stream(config: StreamConfig, *, client: AsyncOpenAI | None = None) -> 
             raise ChatCompletionsError(f"cannot reach {config.client.base_url}: {exc}") from exc
         except openai.APIError as exc:
             raise ChatCompletionsError(f"{config.client.base_url}: {exc.message}") from exc
-    for index in sorted(calls):
-        yield calls[index].complete(index, config.client.base_url)
+    completed = [calls[index].complete(index, config.client.base_url) for index in sorted(calls)]
+    for call in completed:
+        yield call
+    yield Message(
+        message=ReplyMessage(
+            reasoning_content="".join(reasoning) or None,
+            content="".join(text) or None,
+            tool_calls=[
+                ReplyToolCall(id=call.id, function=ReplyFunction(name=call.name, arguments=call.arguments))
+                for call in completed
+            ]
+            or None,
+        )
+    )
     yield Finish(reason=finish_reason, usage=usage)
 
 
@@ -194,7 +216,11 @@ def _sdk_message(
                 param["content"] = message.content
             if message.tool_calls is not None:
                 param["tool_calls"] = [_sdk_tool_call(call) for call in message.tool_calls]
-            return param
+            if message.reasoning_content is None:
+                return param
+            # Not an SDK field: providers that take reasoning back (e.g. Z.ai) read it from the
+            # assistant message. The SDK sends keys it doesn't know as they are.
+            return cast(ChatCompletionMessageParam, {**param, "reasoning_content": message.reasoning_content})
         case ToolMessage():
             return ChatCompletionToolMessageParam(
                 role="tool", tool_call_id=message.tool_call_id, content=message.content
@@ -202,13 +228,14 @@ def _sdk_message(
 
 
 def _sdk_tool_call(call: MessageToolCall) -> ChatCompletionMessageFunctionToolCallParam:
-    """Arguments are written as a mapping in configs; the API takes them as JSON text."""
+    """The API takes arguments as JSON text: a mapping is serialized, text is sent unchanged."""
+    arguments = call.function.arguments
     return ChatCompletionMessageFunctionToolCallParam(
         id=call.id,
         type="function",
         function=Function(
             name=call.function.name,
-            arguments=json.dumps(call.function.arguments, ensure_ascii=False),
+            arguments=arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False),
         ),
     )
 

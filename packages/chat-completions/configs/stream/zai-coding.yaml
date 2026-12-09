@@ -21,6 +21,4 @@ request:
   max_tokens: 1024                         # Z.ai documents max_tokens, not max_completion_tokens
   stream_options:
     include_usage: true
-  extra_body:                              # Z.ai-specific fields, sent as-is
-    thinking:
-      type: disabled                       # enabled | disabled (Z.ai default: enabled)
+  reasoning_effort: low                    # glm-5.4 always thinks; low keeps it brief (low | high | max)

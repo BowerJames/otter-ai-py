@@ -6,7 +6,8 @@ The gateway mounts `app` as `otter chat-completions`. A config name given to
 Output: the answer text goes to stdout as it arrives, and each complete tool call as one
 line, `→ name {arguments} (id)`; reasoning and the closing summary go to stderr, so stdout
 holds only what the turn produced. With --json, every event, tool-call fragments included,
-is printed to stdout as one line of JSON instead.
+is printed to stdout as one line of JSON instead; the `message` event near the end holds the
+whole turn in config shape, ready to append to the next config's messages.
 
 When recording is on (in this repo, by default; see otter_core.runs.recorder), each run's
 config and events are also written to local/runs/chat-completions/stream/<run id>/, and

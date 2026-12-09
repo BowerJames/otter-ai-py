@@ -54,7 +54,6 @@ request:
 
   temperature: 0.6
   max_tokens: 1024
+  reasoning_effort: low                    # glm-5.4 always thinks; low keeps it brief (low | high | max)
   extra_body:
-    thinking:
-      type: disabled
     tool_stream: true                      # Z.ai-specific: stream tool-call arguments as generated

@@ -47,8 +47,12 @@ local/runs/<package>/<command>/<YYYYMMDD-HHMMSS>-<config name>-<8 random chars>/
 ├── config.json     the loaded config; secrets appear as "**********"
 ├── events.jsonl    one event per line, flushed as each arrives (kept on crash or Ctrl-C)
 └── run.json        RunRecord: argv, timings, status (ok | error | interrupted), error message
-local/runs/latest   symlink to the most recent run: `jq . local/runs/latest/events.jsonl`
+local/runs/latest   symlink to the most recent run, for people browsing by hand
 ```
+
+Explore events with jq (a system tool, installed here; not managed by uv), e.g. the turn to
+paste into a follow-up chat-completions config:
+`jq -c 'select(.type == "message").message' <run path>/events.jsonl`
 
 - On when `OTTER_RECORD` is 1/true/yes/on, else when the nearest pyproject.toml sets
   `[tool.otter] record = true` (this repo's does); off otherwise. `OTTER_RECORD=0` turns it
@@ -143,6 +147,8 @@ other.
 - Map the SDK's errors to an `OtterError` subclass carrying the provider's own message.
 - Streaming services are async generators annotated `AsyncGenerator[Event]`; callers wrap them
   in `contextlib.aclosing(...)` so the HTTP stream closes as soon as they stop iterating.
+- When output feeds a later input, also emit it whole in the input's shape. chat-completions
+  ends each turn with a `message` event that is a valid assistant message for the next config.
 
 ## Conventions
 

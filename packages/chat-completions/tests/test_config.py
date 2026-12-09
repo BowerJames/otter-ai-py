@@ -165,3 +165,35 @@ def test_repeated_tool_call_ids_are_rejected(tmp_path: Path) -> None:
     text = VALID + "    - role: assistant\n      tool_calls:\n" + call + call
     with pytest.raises(ConfigError, match="'call_1' is used twice"):
         load_config(write(tmp_path, text), StreamConfig)
+
+
+def test_reasoning_fields_load(tmp_path: Path) -> None:
+    text = TOOL_CONVERSATION.replace(
+        "    - role: assistant\n", "    - role: assistant\n      reasoning_content: Need Paris weather.\n"
+    ).replace("            arguments: {city: Paris}", "            arguments: '{\"city\":\"Paris\"}'")
+    text += "  reasoning_effort: max\n"
+    config = load_config(write(tmp_path, text), StreamConfig)
+    assistant = config.request.messages[1]
+    assert isinstance(assistant, AssistantMessage)
+    assert assistant.reasoning_content == "Need Paris weather."
+    assert assistant.tool_calls is not None
+    assert assistant.tool_calls[0].function.arguments == '{"city":"Paris"}'
+    assert config.request.reasoning_effort == "max"
+
+
+@pytest.mark.parametrize(
+    ("addition", "message"),
+    [
+        ("  reasoning_effort: extreme\n", "reasoning_effort"),
+        ("  reasoning_effort: 3\n", "reasoning_effort"),
+    ],
+)
+def test_invalid_reasoning_effort_is_rejected(tmp_path: Path, addition: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load_config(write(tmp_path, VALID + addition), StreamConfig)
+
+
+def test_empty_reasoning_content_is_rejected(tmp_path: Path) -> None:
+    text = VALID + "    - role: assistant\n      reasoning_content: ''\n      content: hi\n"
+    with pytest.raises(ConfigError, match="reasoning_content"):
+        load_config(write(tmp_path, text), StreamConfig)

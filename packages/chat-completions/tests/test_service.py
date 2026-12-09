@@ -10,9 +10,14 @@ from openai import AsyncOpenAI
 from pydantic import HttpUrl, SecretStr
 
 from otter_chat_completions.config import ClientConfig, RequestConfig, StreamConfig, StreamOptions
+from otter_chat_completions.config import AssistantMessage
 from otter_chat_completions.events import (
     Finish,
+    Message,
     ReasoningDelta,
+    ReplyFunction,
+    ReplyMessage,
+    ReplyToolCall,
     StreamEvent,
     TextDelta,
     ToolCall,
@@ -120,13 +125,18 @@ async def test_openai_style_usage_chunk_after_finish() -> None:
     assert events == [
         TextDelta(text="Hel"),
         TextDelta(text="lo"),
+        Message(message=ReplyMessage(content="Hello")),
         Finish(reason="stop", usage=Usage(prompt_tokens=5, completion_tokens=2, total_tokens=7)),
     ]
 
 
 async def test_stream_without_finish_reason_still_finishes() -> None:
     events = await collect(make_config(), lambda _: sse_response(sse(chunk(content="partial"))))
-    assert events == [TextDelta(text="partial"), Finish(reason=None, usage=None)]
+    assert events == [
+        TextDelta(text="partial"),
+        Message(message=ReplyMessage(content="partial")),
+        Finish(reason=None, usage=None),
+    ]
 
 
 async def test_unset_fields_are_left_out_of_the_request() -> None:
@@ -279,9 +289,17 @@ async def test_replays_recorded_zai_tool_calls(fixture: str) -> None:
         assert fragments[0].id == call.id
         assert fragments[0].name == call.name
         assert "".join(fragment.arguments for fragment in fragments) == call.arguments
-    # Fragments stream first, then the complete calls, then Finish.
+    # Fragments stream first, then the complete calls, then the whole turn, then Finish.
     assert events[: len(deltas)] == deltas
-    assert events[len(deltas) : -1] == calls
+    assert events[len(deltas) : -2] == calls
+    assert events[-2] == Message(
+        message=ReplyMessage(
+            tool_calls=[
+                ReplyToolCall(id=call.id, function=ReplyFunction(name=call.name, arguments=call.arguments))
+                for call in calls
+            ]
+        )
+    )
     assert isinstance(events[-1], Finish)
     assert events[-1].reason == "tool_calls"
 
@@ -348,3 +366,103 @@ async def test_tool_call_without_an_id_is_an_error() -> None:
     body = sse(chunk(tool_calls=[fragment]), chunk(finish="tool_calls"))
     with pytest.raises(ChatCompletionsError, match="tool call 0 arrived without an id"):
         await collect(make_config(), lambda _: sse_response(body))
+
+
+async def test_message_event_holds_the_whole_turn() -> None:
+    """Reasoning, then text, then tool calls in one recorded Z.ai turn."""
+    fixture = FIXTURES / "zai_reasoning_text_tool_calls.sse"
+    events = await collect(make_config(tools=[WEATHER_TOOL]), lambda _: sse_response(fixture.read_bytes()))
+
+    [message] = [event for event in events if isinstance(event, Message)]
+    reply = message.message
+    assert reply.reasoning_content == "".join(e.text for e in events if isinstance(e, ReasoningDelta))
+    assert reply.content == "".join(e.text for e in events if isinstance(e, TextDelta))
+    calls = [event for event in events if isinstance(event, ToolCall)]
+    assert reply.reasoning_content and reply.content and len(calls) == 3
+    assert [(c.id, c.function.name, c.function.arguments) for c in reply.tool_calls or []] == [
+        (call.id, call.name, call.arguments) for call in calls
+    ]
+    assert events[-2] is message
+    assert isinstance(events[-1], Finish)
+    assert events[-1].reason == "tool_calls"
+
+
+async def test_message_event_continues_the_conversation_unchanged() -> None:
+    """The message event is valid config input, and it is sent back exactly as received."""
+    fixture = FIXTURES / "zai_reasoning_text_tool_calls.sse"
+    events = await collect(make_config(tools=[WEATHER_TOOL]), lambda _: sse_response(fixture.read_bytes()))
+    [message] = [event for event in events if isinstance(event, Message)]
+    reply = message.message.model_dump(mode="json")
+    assert isinstance(AssistantMessage.model_validate(reply), AssistantMessage)
+
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(content="Rome is warmest.", finish="stop")))
+
+    results = [
+        {"role": "tool", "tool_call_id": call["id"], "content": "10°C"} for call in reply["tool_calls"]
+    ]
+    await collect(
+        make_config(messages=[{"role": "user", "content": "q"}, reply, *results], tools=[WEATHER_TOOL]), handler
+    )
+    sent = json.loads(requests[0].content)["messages"][1]
+    assert sent == {key: value for key, value in reply.items() if value is not None}
+
+
+async def test_reasoning_effort_and_reasoning_content_are_sent() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(content="ok", finish="stop")))
+
+    config = make_config(
+        messages=[
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "reasoning_content": "Think first.", "content": "Earlier answer."},
+            {"role": "user", "content": "And now?"},
+        ],
+        reasoning_effort="low",
+    )
+    await collect(config, handler)
+
+    body = json.loads(requests[0].content)
+    assert body["reasoning_effort"] == "low"
+    assert body["messages"][1] == {
+        "role": "assistant",
+        "content": "Earlier answer.",
+        "reasoning_content": "Think first.",
+    }
+
+
+async def test_reasoning_fields_are_left_out_when_unset() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(finish="stop")))
+
+    await collect(make_config(messages=[{"role": "assistant", "content": "a"}]), handler)
+    body = json.loads(requests[0].content)
+    assert "reasoning_effort" not in body
+    assert body["messages"] == [{"role": "assistant", "content": "a"}]
+
+
+async def test_raw_argument_text_is_sent_unchanged() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(finish="stop")))
+
+    raw = '{ "city":"Paris" '  # even malformed JSON is sent back as the model produced it
+    config = make_config(
+        messages=[
+            {"role": "assistant", "tool_calls": [{"id": "c1", "function": {"name": "get_weather", "arguments": raw}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "rain"},
+        ]
+    )
+    await collect(config, handler)
+    assert json.loads(requests[0].content)["messages"][0]["tool_calls"][0]["function"]["arguments"] == raw

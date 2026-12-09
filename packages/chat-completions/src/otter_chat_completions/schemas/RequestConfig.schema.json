@@ -2,7 +2,7 @@
   "$defs": {
     "AssistantMessage": {
       "additionalProperties": false,
-      "description": "An earlier model turn: text, tool calls, or both.",
+      "description": "An earlier model turn: text, tool calls, or both, and optionally the reasoning behind them.",
       "properties": {
         "content": {
           "anyOf": [
@@ -17,6 +17,20 @@
           "default": null,
           "description": "The message text, if any.",
           "title": "Content"
+        },
+        "reasoning_content": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The turn's reasoning, for providers that take it back (e.g. Z.ai). Send it complete and unmodified, as the turn's `message` event gave it.",
+          "title": "Reasoning Content"
         },
         "role": {
           "const": "assistant",
@@ -75,12 +89,19 @@
       "description": "The function a tool call invokes, and its arguments.",
       "properties": {
         "arguments": {
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "description": "The call's arguments, written as a mapping and sent as a JSON string.",
-          "title": "Arguments",
-          "type": "object"
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "The call's arguments: a mapping, sent as JSON text; or JSON text exactly as the model produced it, sent unchanged.",
+          "title": "Arguments"
         },
         "name": {
           "description": "Name of the function called.",
@@ -387,6 +408,28 @@
       "default": null,
       "description": "Whether the model may make several tool calls in one turn.",
       "title": "Parallel Tool Calls"
+    },
+    "reasoning_effort": {
+      "anyOf": [
+        {
+          "enum": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "How much the model should think; providers support different subsets.",
+      "title": "Reasoning Effort"
     },
     "seed": {
       "anyOf": [

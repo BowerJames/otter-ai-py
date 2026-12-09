@@ -1,0 +1,48 @@
+{
+  "$defs": {
+    "ReplyFunction": {
+      "additionalProperties": false,
+      "description": "The function a tool call invokes, with its arguments as the model produced them.",
+      "properties": {
+        "arguments": {
+          "description": "JSON text, exactly as the model produced it.",
+          "title": "Arguments",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "arguments"
+      ],
+      "title": "ReplyFunction",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A tool call in the shape a stream config's assistant message takes.",
+  "properties": {
+    "function": {
+      "$ref": "#/$defs/ReplyFunction"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "type": {
+      "const": "function",
+      "default": "function",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "function"
+  ],
+  "title": "ReplyToolCall",
+  "type": "object"
+}
