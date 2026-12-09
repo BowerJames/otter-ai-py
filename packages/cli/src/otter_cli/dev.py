@@ -4,9 +4,18 @@ import sys
 
 import cyclopts
 
+from otter_core.paths import resolve_root
 from otter_core.schemas import stale_schemas, write_schemas
 
 app = cyclopts.App(name="dev", help="Tools for working on the otter workspace.")
+
+
+@app.command
+def root() -> None:
+    """Print the local root directory (stdout) and where that setting came from (stderr)."""
+    resolved = resolve_root()
+    print(resolved.path)
+    print(f"from: {resolved.source}", file=sys.stderr)
 
 
 @app.command

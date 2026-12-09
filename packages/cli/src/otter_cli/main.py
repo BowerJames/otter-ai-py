@@ -7,11 +7,12 @@ the package's `description` in its pyproject.toml, which needs no import.
 """
 
 import sys
+from collections.abc import Sequence
 from importlib.metadata import EntryPoint, entry_points
 
 import cyclopts
 
-from otter_core.errors import ConfigError
+from otter_core.errors import OtterError
 from otter_core.registry import CLI_GROUP
 
 # name -> (import path, help)
@@ -35,9 +36,9 @@ def build_app() -> cyclopts.App:
     return app
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     try:
-        build_app()()
-    except ConfigError as exc:
+        build_app()(sys.argv[1:] if argv is None else list(argv))
+    except OtterError as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(2)

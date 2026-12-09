@@ -14,7 +14,19 @@ uv run lint-imports                      # import boundary contracts
 uv run pytest                            # all tests (asyncio auto mode)
 uv run otter --help                      # list package CLIs
 uv run otter dev schemas                 # regenerate config JSON Schema snapshots
+uv run otter dev root                    # print the local root directory and its source
 ```
+
+## Local root directory
+
+`local/` (gitignored) is where otter commands keep local, untracked working files. Code gets
+it from `otter_core.paths.root_dir()`, which creates it on first use. It resolves, first match
+wins, from the `OTTER_ROOT` env var, then `[tool.otter] root` in the nearest pyproject.toml
+above the working directory (this repo's sets `root = "local"`), else an error.
+
+- Resolve the root in `cli.py` and pass paths into services as arguments; services never
+  call `root_dir()` themselves, so tests can hand them a `tmp_path`.
+- Never write local working files anywhere else in the repo.
 
 ## Layout
 
@@ -50,8 +62,9 @@ below it, never above.
 - **Configs subclass `BaseConfig`**: unknown keys are errors and instances are frozen.
   Give every field a `Field(description=...)`; it feeds the schema and editor hints.
 - **Load config files only with `otter_core.config.load_config(path, Model)`**. It picks
-  the parser by suffix and raises `ConfigError` naming the file; the gateway prints that
-  as `error: ...` with exit code 2.
+  the parser by suffix and raises `ConfigError` naming the file.
+- **Errors the user can fix subclass `otter_core.errors.OtterError`.** The gateway prints
+  them as `error: ...` and exits 2, without a traceback. Let real bugs raise normally.
 - **Services are async and CLI-free**, so tests and other packages can call them directly.
 - **CLI commands stay thin.** Async commands are fine (`async def`). No interactive prompts.
 - **Import from submodules** (`otter_core.config`, not `otter_core`). Package `__init__.py`

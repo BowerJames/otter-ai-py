@@ -12,6 +12,11 @@ dev = [
     "types-pyyaml>=6",
 ]
 
+# Local root directory for otter commands: untracked working files (gitignored).
+# Override per shell or invocation with the OTTER_ROOT environment variable.
+[tool.otter]
+root = "local"
+
 [tool.mypy]
 python_version = "3.13"
 strict = true
