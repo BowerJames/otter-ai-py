@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from otter_chat_completions.events import (
     Usage,
 )
 from otter_core.paths import ROOT_ENV_VAR
+from otter_core.runs.recorder import RECORD_ENV_VAR
 
 EVENTS: list[StreamEvent] = [
     ReasoningDelta(text="thinking"),
@@ -114,3 +116,34 @@ async def test_text_output_prints_tool_calls_on_their_own_lines(
         '→ get_weather {"city":"Tokyo"} (call_2)\n'
     )
     assert captured.err == "[finish: tool_calls]\n"
+
+
+async def test_recorded_run_holds_config_and_events(
+    seen: list[StreamConfig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "root"
+    (root / "chat-completions" / "stream").mkdir(parents=True)
+    (root / "chat-completions" / "stream" / "my-run.yaml").write_text(CONFIG, encoding="utf-8")
+    monkeypatch.setenv(ROOT_ENV_VAR, str(root))
+    monkeypatch.setenv(RECORD_ENV_VAR, "1")
+
+    await app.run_async(["stream", "my-run", "--json"], result_action="return_value")
+
+    [run] = (root / "runs" / "chat-completions" / "stream").iterdir()
+    assert run.name.split("-")[2:-1] == ["my", "run"]
+    adapter: TypeAdapter[StreamEvent] = TypeAdapter(StreamEvent)
+    assert [adapter.validate_json(line) for line in (run / "events.jsonl").read_text().splitlines()] == EVENTS
+    assert json.loads((run / "config.json").read_text())["client"]["api_key"] == "**********"
+    record = json.loads((run / "run.json").read_text())
+    assert (record["status"], record["events"], record["config"]) == ("ok", len(EVENTS), "my-run")
+    captured = capsys.readouterr()
+    assert captured.err == f"[run: {run}]\n[run ok: {run}]\n"
+    assert [adapter.validate_json(line) for line in captured.out.splitlines()] == EVENTS
+
+
+async def test_no_run_is_recorded_when_off(
+    seen: list[StreamConfig], config_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ROOT_ENV_VAR, str(tmp_path / "root"))
+    await app.run_async(["stream", str(config_file)], result_action="return_value")
+    assert not (tmp_path / "root").exists()

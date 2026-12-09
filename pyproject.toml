@@ -16,6 +16,8 @@ dev = [
 # Override per shell or invocation with the OTTER_ROOT environment variable.
 [tool.otter]
 root = "local"
+# Record each command run to local/runs/ (OTTER_RECORD=0 turns it off for one run).
+record = true
 
 [tool.mypy]
 python_version = "3.13"

@@ -7,6 +7,10 @@ Output: the answer text goes to stdout as it arrives, and each complete tool cal
 line, `→ name {arguments} (id)`; reasoning and the closing summary go to stderr, so stdout
 holds only what the turn produced. With --json, every event, tool-call fragments included,
 is printed to stdout as one line of JSON instead.
+
+When recording is on (in this repo, by default; see otter_core.runs.recorder), each run's
+config and events are also written to local/runs/chat-completions/stream/<run id>/, and
+`[run: <path>]` and `[run <status>: <path>]` are printed to stderr as the run starts and ends.
 """
 
 import sys
@@ -19,6 +23,7 @@ from otter_chat_completions import service
 from otter_chat_completions.config import StreamConfig
 from otter_chat_completions.events import Finish, ReasoningDelta, StreamEvent, TextDelta, ToolCall
 from otter_core.config import config_path, load_config
+from otter_core.runs.recorder import open_run, runs_dir
 
 PACKAGE = "chat-completions"
 
@@ -38,9 +43,13 @@ async def stream(config: str, *, as_json: Annotated[bool, cyclopts.Parameter(nam
     """
     loaded = load_config(config_path(config, package=PACKAGE, command="stream"), StreamConfig)
     renderer = _JsonRenderer() if as_json else _TextRenderer(sys.stdout, sys.stderr)
-    async with aclosing(service.stream(loaded)) as events:
-        async for event in events:
-            renderer.render(event)
+    with open_run(
+        runs_dir(), package=PACKAGE, command="stream", ref=config, config=loaded, argv=sys.argv, announce=sys.stderr
+    ) as run:
+        async with aclosing(service.stream(loaded)) as events:
+            async for event in events:
+                run.record(event)
+                renderer.render(event)
 
 
 class _JsonRenderer:

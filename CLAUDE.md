@@ -31,8 +31,33 @@ above the working directory (this repo's sets `root = "local"`), else an error.
 ```
 local/
 ├── .env                              secret values only; NEVER read, print or edit it
-└── <package>/<command>/<name>.yaml   working configs: `otter <package> <command> <name>`
+├── <package>/<command>/<name>.yaml   working configs: `otter <package> <command> <name>`
+└── runs/                             run records (see below)
 ```
+
+## Run records
+
+In this repo every command run is recorded, so its output can be explored afterwards. The
+command prints `[run: <path>]` to stderr as it starts and `[run ok|error|interrupted: <path>]`
+as it ends; stdout is unchanged. To inspect a run you started, take its path from those
+lines, never from `local/runs/latest`: a parallel run may have moved `latest` already.
+
+```
+local/runs/<package>/<command>/<YYYYMMDD-HHMMSS>-<config name>-<8 random chars>/
+├── config.json     the loaded config; secrets appear as "**********"
+├── events.jsonl    one event per line, flushed as each arrives (kept on crash or Ctrl-C)
+└── run.json        RunRecord: argv, timings, status (ok | error | interrupted), error message
+local/runs/latest   symlink to the most recent run: `jq . local/runs/latest/events.jsonl`
+```
+
+- On when `OTTER_RECORD` is 1/true/yes/on, else when the nearest pyproject.toml sets
+  `[tool.otter] record = true` (this repo's does); off otherwise. `OTTER_RECORD=0` turns it
+  off for one run. Outside the repo nothing is recorded and no root is needed.
+- In a package's `cli.py`, wrap the service call in
+  `otter_core.runs.recorder.open_run(runs_dir(), ...)` and call `run.record(event)` for each
+  event (see packages/chat-completions). Services never record.
+- Tests: the root conftest.py sets `OTTER_RECORD=0` for every test. A test that checks
+  recording sets `OTTER_RECORD=1` and `OTTER_ROOT` to a `tmp_path`.
 
 ## One name everywhere
 
