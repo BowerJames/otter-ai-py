@@ -1,0 +1,50 @@
+{
+  "additionalProperties": false,
+  "description": "The token budget for each level of the shared scale, for models whose thinking is a\nbudget; clamped to the model's own min and max.",
+  "properties": {
+    "high": {
+      "default": 16384,
+      "description": "Budget for thinking: high.",
+      "minimum": 1,
+      "title": "High",
+      "type": "integer"
+    },
+    "low": {
+      "default": 2048,
+      "description": "Budget for thinking: low.",
+      "minimum": 1,
+      "title": "Low",
+      "type": "integer"
+    },
+    "max": {
+      "default": 65536,
+      "description": "Budget for thinking: max.",
+      "minimum": 1,
+      "title": "Max",
+      "type": "integer"
+    },
+    "medium": {
+      "default": 8192,
+      "description": "Budget for thinking: medium.",
+      "minimum": 1,
+      "title": "Medium",
+      "type": "integer"
+    },
+    "minimal": {
+      "default": 1024,
+      "description": "Budget for thinking: minimal.",
+      "minimum": 1,
+      "title": "Minimal",
+      "type": "integer"
+    },
+    "xhigh": {
+      "default": 32768,
+      "description": "Budget for thinking: xhigh.",
+      "minimum": 1,
+      "title": "Xhigh",
+      "type": "integer"
+    }
+  },
+  "title": "BudgetTokens",
+  "type": "object"
+}

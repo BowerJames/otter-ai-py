@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=../../src/otter_chat_completions_catalog/schemas/ProvidersConfig.schema.json
+#
+# Reference local providers file: changes to the built-in provider settings (packages/chat-completions-catalog/src/
+# otter_chat_completions_catalog/providers/). Used by configs that say `providers: default`,
+# and by `list`/`show --providers default`. Only what's set here changes; mappings merge.
+
+providers:
+  zai-coding-plan:
+    request:
+      max_tokens: 2048                     # e.g. a smaller cap than the built-in 4096
+  # a-new-provider:                        # a models.dev provider id with no built-in settings
+  #   api_key: ${SOME_API_KEY}
+  #   thinking:
+  #     effort: reasoning_effort
+
+# budget_tokens:                           # token budgets for the shared scale, if needed
+#   medium: 4096

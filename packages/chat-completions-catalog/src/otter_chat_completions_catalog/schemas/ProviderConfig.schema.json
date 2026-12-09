@@ -1,0 +1,182 @@
+{
+  "$defs": {
+    "ClientSettings": {
+      "additionalProperties": false,
+      "description": "chat-completions ClientConfig settings other than base_url and api_key.",
+      "properties": {
+        "max_retries": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Retries on connection errors, 429 and 5xx.",
+          "title": "Max Retries"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Request timeout in seconds.",
+          "title": "Timeout"
+        }
+      },
+      "title": "ClientSettings",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "ThinkingSettings": {
+      "additionalProperties": false,
+      "description": "How a provider is asked for each kind of models.dev reasoning option. A kind left unset is\nnever sent, so models that only offer that kind get no thinking settings from the catalog.",
+      "properties": {
+        "budget_tokens": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For `budget_tokens` options: merged into request.extra_body with the string ${budget} replaced by the chosen token budget.",
+          "title": "Budget Tokens"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "const": "reasoning_effort",
+              "type": "string"
+            },
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For `effort` options: `reasoning_effort` sends request.reasoning_effort; a mapping is merged into request.extra_body with the string ${effort} replaced by the chosen value.",
+          "title": "Effort"
+        },
+        "toggle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToggleSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For `toggle` options."
+        }
+      },
+      "title": "ThinkingSettings",
+      "type": "object"
+    },
+    "ToggleSettings": {
+      "additionalProperties": false,
+      "description": "How to turn thinking on and off, for models whose models.dev options include `toggle`.",
+      "properties": {
+        "disable": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Merged into request.extra_body to turn thinking off.",
+          "title": "Disable",
+          "type": "object"
+        },
+        "enable": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Merged into request.extra_body to turn thinking on.",
+          "title": "Enable",
+          "type": "object"
+        }
+      },
+      "required": [
+        "enable",
+        "disable"
+      ],
+      "title": "ToggleSettings",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "How to use one models.dev provider. Built-in ones live in providers/<provider id>.yaml.",
+  "properties": {
+    "api_key": {
+      "description": "API key, as an environment variable reference like ${ZAI_API_KEY}.",
+      "pattern": "^\\$\\{[A-Z_][A-Z0-9_]*\\}$",
+      "title": "Api Key",
+      "type": "string"
+    },
+    "base_url": {
+      "anyOf": [
+        {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Replaces the API URL models.dev gives.",
+      "title": "Base Url"
+    },
+    "client": {
+      "$ref": "#/$defs/ClientSettings",
+      "description": "Client settings."
+    },
+    "request": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "chat-completions request settings every stream for this provider starts from.",
+      "title": "Request",
+      "type": "object"
+    },
+    "system_role": {
+      "default": "system",
+      "description": "The role the stream's system_message is sent as.",
+      "enum": [
+        "system",
+        "developer"
+      ],
+      "title": "System Role",
+      "type": "string"
+    },
+    "thinking": {
+      "$ref": "#/$defs/ThinkingSettings",
+      "description": "How each kind of thinking option is sent."
+    }
+  },
+  "required": [
+    "api_key"
+  ],
+  "title": "ProviderConfig",
+  "type": "object"
+}

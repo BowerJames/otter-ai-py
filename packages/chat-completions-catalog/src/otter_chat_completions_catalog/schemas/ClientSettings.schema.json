@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "description": "chat-completions ClientConfig settings other than base_url and api_key.",
+  "properties": {
+    "max_retries": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Retries on connection errors, 429 and 5xx.",
+      "title": "Max Retries"
+    },
+    "timeout": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Request timeout in seconds.",
+      "title": "Timeout"
+    }
+  },
+  "title": "ClientSettings",
+  "type": "object"
+}

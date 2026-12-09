@@ -1,0 +1,87 @@
+{
+  "$defs": {
+    "JsonValue": {},
+    "ToggleSettings": {
+      "additionalProperties": false,
+      "description": "How to turn thinking on and off, for models whose models.dev options include `toggle`.",
+      "properties": {
+        "disable": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Merged into request.extra_body to turn thinking off.",
+          "title": "Disable",
+          "type": "object"
+        },
+        "enable": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Merged into request.extra_body to turn thinking on.",
+          "title": "Enable",
+          "type": "object"
+        }
+      },
+      "required": [
+        "enable",
+        "disable"
+      ],
+      "title": "ToggleSettings",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "How a provider is asked for each kind of models.dev reasoning option. A kind left unset is\nnever sent, so models that only offer that kind get no thinking settings from the catalog.",
+  "properties": {
+    "budget_tokens": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "For `budget_tokens` options: merged into request.extra_body with the string ${budget} replaced by the chosen token budget.",
+      "title": "Budget Tokens"
+    },
+    "effort": {
+      "anyOf": [
+        {
+          "const": "reasoning_effort",
+          "type": "string"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "For `effort` options: `reasoning_effort` sends request.reasoning_effort; a mapping is merged into request.extra_body with the string ${effort} replaced by the chosen value.",
+      "title": "Effort"
+    },
+    "toggle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToggleSettings"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "For `toggle` options."
+    }
+  },
+  "title": "ThinkingSettings",
+  "type": "object"
+}

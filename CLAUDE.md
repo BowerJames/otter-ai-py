@@ -79,9 +79,10 @@ A package's name `<name>` is the same in every place, and a contract test enforc
 
 `otter <package> <command> <ref>`: a `<ref>` containing `/` or ending in .yaml/.yml/.toml/.json
 is a path. Otherwise it is a name, resolved by
-`otter_core.config.config_path(ref, package=..., command=...)` to
-`local/<package>/<command>/<ref>.<suffix>`; two files with the same name and different
-suffixes are an error. One folder per command, because each command has one config model.
+`otter_core.config.config_path(ref, package=..., folder=...)` to
+`local/<package>/<folder>/<ref>.<suffix>`; two files with the same name and different
+suffixes are an error. One folder per config model: usually the command's name (`stream/`),
+or a name for a config that isn't a command's own, like the catalog's `providers/`.
 
 ## Secrets
 
@@ -116,8 +117,11 @@ packages/
 ├── core/      otter-core     shared foundations; imports no other otter package
 ├── cli/       otter-cli      the `otter` gateway; finds package CLIs via entry points
 ├── example/   otter-example  reference package: copy its structure, don't depend on it
-└── chat-completions/  otter-chat-completions  streams chat completions via the openai SDK;
-               the reference for a package with output events and external I/O
+├── chat-completions/  otter-chat-completions  streams chat completions via the openai SDK;
+│              the reference for a package with output events and external I/O
+└── chat-completions-catalog/  otter-chat-completions-catalog  builds chat-completions streams
+               from models.dev data by provider, model and thinking level; the reference for a
+               package that uses another package, and for package data (built-in providers/)
 ```
 
 ## Package anatomy (copy packages/example)
@@ -140,9 +144,21 @@ Entry points in pyproject.toml: `otter.cli` `<name> = "otter_<name>.cli:app"`, a
 `otter.schemas` `<name> = "otter_<name>.config"` plus, if present,
 `"<name>.events" = "otter_<name>.events"`. Every model in those modules' `__all__` gets a snapshot.
 
-Layers, enforced by import-linter: `cli -> service -> config | events`. A layer may import the
-ones below it, never above; `config` and `events` sit side by side and must not import each
-other.
+Layers, enforced by import-linter: `cli -> render -> service -> config | events` (`render`
+and `events` optional). A layer may import the ones below it, never above; `config` and
+`events` sit side by side and must not import each other. `render.py` holds output
+formatting that other packages may reuse (chat-completions' text and JSON renderers).
+
+## Packages using packages
+
+A package may import another package's `config`, `events`, `render` and `service`, never its
+`cli` (import-linter enforces it). Declare it as a workspace dependency. Build on the other
+package's models rather than copying them: the catalog's config reuses chat-completions'
+message and tool models, and its service returns chat-completions' `stream`.
+
+Data that ships with a package (like the catalog's built-in `providers/*.yaml`) lives inside
+`src/otter_<name>/`, is tracked, and has a test that loads every file. Local files in
+`local/<name>/` may layer over it, but never replace it silently: show where values came from.
 
 ## External APIs (see packages/chat-completions)
 
@@ -193,7 +209,8 @@ other.
    in pyproject.toml and `PACKAGE` in cli.py.
 2. Set `name = "otter-<name>"`, `description` and dependencies in its pyproject.toml.
 3. Root pyproject.toml, `[tool.importlinter]`: add `otter_<name>` to `root_packages`, to the
-   layers contract's `containers`, and to the forbidden contracts' module lists.
+   layers contract's `containers`, and to the forbidden contracts' module lists. If it uses
+   another package, add it to the "never cli" contract's `source_modules`.
 4. `uv sync`, `uv run otter dev schemas`, `./scripts/check.sh`.
 
 `packages/cli/tests/test_contracts.py` fails if steps 1–3 are incomplete (names that

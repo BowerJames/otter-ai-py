@@ -1,0 +1,26 @@
+[project]
+name = "otter-chat-completions-catalog"
+version = "0.1.0"
+description = "Build chat completion streams from the models.dev catalog by provider, model and thinking level"
+requires-python = ">=3.13"
+dependencies = [
+    "cyclopts>=5.7,<6",
+    "httpx2>=2.18,<3",
+    "otter-chat-completions",
+    "otter-core",
+]
+
+[project.entry-points."otter.cli"]
+chat-completions-catalog = "otter_chat_completions_catalog.cli:app"
+
+[project.entry-points."otter.schemas"]
+chat-completions-catalog = "otter_chat_completions_catalog.config"
+"chat-completions-catalog.events" = "otter_chat_completions_catalog.events"
+
+[tool.uv.sources]
+otter-core = { workspace = true }
+otter-chat-completions = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"

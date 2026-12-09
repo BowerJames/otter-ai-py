@@ -9,6 +9,7 @@ resolution-markers = [
 [manifest]
 members = [
     "otter-chat-completions",
+    "otter-chat-completions-catalog",
     "otter-cli",
     "otter-core",
     "otter-example",
@@ -586,6 +587,25 @@ dependencies = [
 requires-dist = [
     { name = "cyclopts", specifier = ">=5.7,<6" },
     { name = "openai", specifier = ">=3.66,<4" },
+    { name = "otter-core", editable = "packages/core" },
+]
+
+[[package]]
+name = "otter-chat-completions-catalog"
+version = "0.1.0"
+source = { editable = "packages/chat-completions-catalog" }
+dependencies = [
+    { name = "cyclopts" },
+    { name = "httpx2" },
+    { name = "otter-chat-completions" },
+    { name = "otter-core" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cyclopts", specifier = ">=5.7,<6" },
+    { name = "httpx2", specifier = ">=2.18,<3" },
+    { name = "otter-chat-completions", editable = "packages/chat-completions" },
     { name = "otter-core", editable = "packages/core" },
 ]
 

@@ -79,17 +79,18 @@ _PARSERS: dict[str, Callable[[str], object]] = {
 SUPPORTED_SUFFIXES: tuple[str, ...] = tuple(_PARSERS)
 
 
-def config_path(ref: str, *, package: str, command: str, root: Path | None = None) -> Path:
-    """Locate the config that `otter <package> <command> <ref>` refers to.
+def config_path(ref: str, *, package: str, folder: str, root: Path | None = None) -> Path:
+    """Locate the config that `ref` names, e.g. for `otter <package> <command> <ref>`.
 
     A ref that contains a path separator or ends in a supported suffix is a path and is
     returned as given. Otherwise it is a config name, found as
-    `<local root>/<package>/<command>/<ref>.<suffix>` for exactly one supported suffix.
+    `<local root>/<package>/<folder>/<ref>.<suffix>` for exactly one supported suffix. There is
+    one folder per config model: for a command's config it is the command's name.
     """
     as_path = Path(ref)
     if len(as_path.parts) > 1 or as_path.suffix.lower() in SUPPORTED_SUFFIXES:
         return as_path
-    directory = (root if root is not None else resolve_root().path) / package / command
+    directory = (root if root is not None else resolve_root().path) / package / folder
     matches = [directory / f"{ref}{suffix}" for suffix in SUPPORTED_SUFFIXES]
     found = [path for path in matches if path.is_file()]
     if len(found) == 1:

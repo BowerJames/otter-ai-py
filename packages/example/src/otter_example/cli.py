@@ -24,6 +24,6 @@ async def greet(config: str) -> None:
     config
         Config name, looked up in local/example/greet/, or a path to a config file.
     """
-    loaded = load_config(config_path(config, package=PACKAGE, command="greet"), GreetConfig)
+    loaded = load_config(config_path(config, package=PACKAGE, folder="greet"), GreetConfig)
     for line in await service.greet(loaded):
         print(line)

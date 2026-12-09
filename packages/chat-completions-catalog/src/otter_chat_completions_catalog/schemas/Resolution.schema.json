@@ -1,0 +1,96 @@
+{
+  "$defs": {
+    "JsonValue": {},
+    "ThinkingChoice": {
+      "additionalProperties": false,
+      "description": "How a requested thinking level was mapped onto what the model offers.",
+      "properties": {
+        "applied": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What is sent, e.g. `reasoning_effort: high` or `toggle off`; null if nothing.",
+          "title": "Applied"
+        },
+        "notes": {
+          "description": "Why the result differs from the request, if it does.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "requested": {
+          "description": "The level asked for, on the shared scale.",
+          "title": "Requested",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requested",
+        "applied"
+      ],
+      "title": "ThinkingChoice",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What the catalog built for a provider and model. The API key appears as its reference.",
+  "properties": {
+    "client": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "chat-completions client settings.",
+      "title": "Client",
+      "type": "object"
+    },
+    "model": {
+      "title": "Model",
+      "type": "string"
+    },
+    "provider": {
+      "title": "Provider",
+      "type": "string"
+    },
+    "request": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "chat-completions request settings, without messages and tools.",
+      "title": "Request",
+      "type": "object"
+    },
+    "thinking": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThinkingChoice"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Null when no thinking level was given."
+    },
+    "type": {
+      "const": "resolution",
+      "default": "resolution",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider",
+    "model",
+    "client",
+    "request"
+  ],
+  "title": "Resolution",
+  "type": "object"
+}
