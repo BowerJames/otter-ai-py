@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "FunctionCall": {
+      "additionalProperties": false,
+      "description": "The function a tool call invokes, and its arguments.",
+      "properties": {
+        "arguments": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "The call's arguments, written as a mapping and sent as a JSON string.",
+          "title": "Arguments",
+          "type": "object"
+        },
+        "name": {
+          "description": "Name of the function called.",
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "FunctionCall",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "MessageToolCall": {
+      "additionalProperties": false,
+      "description": "One tool call the model made in an earlier assistant turn.",
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/FunctionCall"
+        },
+        "id": {
+          "description": "The call's id; the matching tool message refers to it.",
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "function",
+          "default": "function",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "function"
+      ],
+      "title": "MessageToolCall",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "An earlier model turn: text, tool calls, or both.",
+  "properties": {
+    "content": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The message text, if any.",
+      "title": "Content"
+    },
+    "role": {
+      "const": "assistant",
+      "title": "Role",
+      "type": "string"
+    },
+    "tool_calls": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/MessageToolCall"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Tool calls the model made in this turn.",
+      "title": "Tool Calls"
+    }
+  },
+  "required": [
+    "role"
+  ],
+  "title": "AssistantMessage",
+  "type": "object"
+}

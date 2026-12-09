@@ -9,8 +9,16 @@ import pytest
 from openai import AsyncOpenAI
 from pydantic import HttpUrl, SecretStr
 
-from otter_chat_completions.config import ClientConfig, Message, RequestConfig, StreamConfig, StreamOptions
-from otter_chat_completions.events import Finish, ReasoningDelta, StreamEvent, TextDelta, Usage
+from otter_chat_completions.config import ClientConfig, RequestConfig, StreamConfig, StreamOptions
+from otter_chat_completions.events import (
+    Finish,
+    ReasoningDelta,
+    StreamEvent,
+    TextDelta,
+    ToolCall,
+    ToolCallDelta,
+    Usage,
+)
 from otter_chat_completions.service import ChatCompletionsError, make_client, stream
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -22,7 +30,9 @@ Handler = Callable[[httpx2.Request], httpx2.Response]
 def make_config(**request: Any) -> StreamConfig:
     return StreamConfig(
         client=ClientConfig(base_url=HttpUrl(BASE_URL), api_key=SecretStr("config-key")),
-        request=RequestConfig(model="test-model", messages=[Message(role="user", content="hi")], **request),
+        request=RequestConfig.model_validate(
+            {"model": "test-model", "messages": [{"role": "user", "content": "hi"}], **request}
+        ),
     )
 
 
@@ -45,6 +55,7 @@ def chunk(
     *,
     content: str | None = None,
     reasoning: str | None = None,
+    tool_calls: list[dict[str, Any]] | None = None,
     finish: str | None = None,
     usage: dict[str, Any] | None = None,
     choices: bool = True,
@@ -52,6 +63,8 @@ def chunk(
     delta: dict[str, Any] = {"role": "assistant", "content": content}
     if reasoning is not None:
         delta["reasoning_content"] = reasoning
+    if tool_calls is not None:
+        delta["tool_calls"] = tool_calls
     body: dict[str, Any] = {
         "id": "c1",
         "object": "chat.completion.chunk",
@@ -169,14 +182,7 @@ async def test_every_role_is_sent_as_given() -> None:
         return sse_response(sse(chunk(finish="stop")))
 
     roles = ["system", "developer", "user", "assistant"]
-    config = make_config().model_copy(
-        update={
-            "request": make_config().request.model_copy(
-                update={"messages": [Message(role=role, content=f"as {role}") for role in roles]}  # type: ignore[arg-type]
-            )
-        }
-    )
-    await collect(config, handler)
+    await collect(make_config(messages=[{"role": role, "content": f"as {role}"} for role in roles]), handler)
 
     assert json.loads(requests[0].content)["messages"] == [{"role": r, "content": f"as {r}"} for r in roles]
 
@@ -244,3 +250,101 @@ def test_make_client_uses_the_config() -> None:
     assert str(client.base_url).rstrip("/") == BASE_URL
     assert client.max_retries == 2
     assert client.timeout == 60
+
+
+WEATHER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Current weather for a city.",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+    },
+}
+
+
+@pytest.mark.parametrize("fixture", ["zai_tool_calls_buffered.sse", "zai_tool_calls_streamed.sse"])
+async def test_replays_recorded_zai_tool_calls(fixture: str) -> None:
+    body = (FIXTURES / fixture).read_bytes()
+    events = await collect(make_config(tools=[WEATHER_TOOL]), lambda _: sse_response(body))
+
+    deltas = [event for event in events if isinstance(event, ToolCallDelta)]
+    calls = [event for event in events if isinstance(event, ToolCall)]
+    assert [(call.index, call.name, json.loads(call.arguments)) for call in calls] == [
+        (0, "get_weather", {"city": "Paris"}),
+        (1, "get_weather", {"city": "Tokyo"}),
+    ]
+    assert all(call.id.startswith("call_") for call in calls)
+    for call in calls:
+        fragments = [delta for delta in deltas if delta.index == call.index]
+        assert fragments[0].id == call.id
+        assert fragments[0].name == call.name
+        assert "".join(fragment.arguments for fragment in fragments) == call.arguments
+    # Fragments stream first, then the complete calls, then Finish.
+    assert events[: len(deltas)] == deltas
+    assert events[len(deltas) : -1] == calls
+    assert isinstance(events[-1], Finish)
+    assert events[-1].reason == "tool_calls"
+
+
+async def test_streamed_tool_calls_arrive_in_fragments() -> None:
+    body = (FIXTURES / "zai_tool_calls_streamed.sse").read_bytes()
+    events = await collect(make_config(tools=[WEATHER_TOOL]), lambda _: sse_response(body))
+    deltas = [event for event in events if isinstance(event, ToolCallDelta)]
+    assert len(deltas) > 2
+    assert all(delta.id is None and delta.name is None for delta in deltas if delta.arguments in ("city", "}"))
+
+
+async def test_tools_and_tool_conversation_are_sent() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(content="Rainy.", finish="stop")))
+
+    config = make_config(
+        messages=[
+            {"role": "user", "content": "Weather in Paris?"},
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "call_1", "function": {"name": "get_weather", "arguments": {"city": "Paris"}}}],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "14°C, light rain"},
+        ],
+        tools=[WEATHER_TOOL, {"function": {"name": "no_args"}}],
+        tool_choice="auto",
+        parallel_tool_calls=True,
+    )
+    await collect(config, handler)
+
+    body = json.loads(requests[0].content)
+    assert body["messages"] == [
+        {"role": "user", "content": "Weather in Paris?"},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "14°C, light rain"},
+    ]
+    assert body["tools"] == [WEATHER_TOOL, {"type": "function", "function": {"name": "no_args"}}]
+    assert body["tool_choice"] == "auto"
+    assert body["parallel_tool_calls"] is True
+
+
+async def test_tool_fields_are_left_out_when_unset() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(finish="stop")))
+
+    await collect(make_config(), handler)
+    assert not {"tools", "tool_choice", "parallel_tool_calls"} & set(json.loads(requests[0].content))
+
+
+async def test_tool_call_without_an_id_is_an_error() -> None:
+    fragment = {"index": 0, "type": "function", "function": {"name": "get_weather", "arguments": "{}"}}
+    body = sse(chunk(tool_calls=[fragment]), chunk(finish="tool_calls"))
+    with pytest.raises(ChatCompletionsError, match="tool call 0 arrived without an id"):
+        await collect(make_config(), lambda _: sse_response(body))

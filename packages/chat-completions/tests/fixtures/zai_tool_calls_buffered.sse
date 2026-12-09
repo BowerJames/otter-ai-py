@@ -1,0 +1,8 @@
+data: {"id":"2026121006000668db0f1274dc4dc0","created":1796853607,"object":"chat.completion.chunk","model":"glm-5.4","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_af97cd327b4945b99c0c4c1a","index":0,"type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]}}]}
+
+data: {"id":"2026121006000668db0f1274dc4dc0","created":1796853607,"object":"chat.completion.chunk","model":"glm-5.4","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_f0f97bdbff2e46409d52efbf","index":1,"type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}}]}}]}
+
+data: {"id":"2026121006000668db0f1274dc4dc0","created":1796853607,"object":"chat.completion.chunk","model":"glm-5.4","choices":[{"index":0,"finish_reason":"tool_calls","delta":{"role":"assistant","content":""}}],"usage":{"prompt_tokens":173,"completion_tokens":23,"total_tokens":196,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}
+
+data: [DONE]
+

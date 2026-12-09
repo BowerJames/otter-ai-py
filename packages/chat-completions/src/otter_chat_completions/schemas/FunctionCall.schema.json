@@ -1,0 +1,28 @@
+{
+  "$defs": {
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "The function a tool call invokes, and its arguments.",
+  "properties": {
+    "arguments": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "The call's arguments, written as a mapping and sent as a JSON string.",
+      "title": "Arguments",
+      "type": "object"
+    },
+    "name": {
+      "description": "Name of the function called.",
+      "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+      "title": "Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "FunctionCall",
+  "type": "object"
+}

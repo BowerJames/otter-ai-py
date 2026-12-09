@@ -1,6 +1,6 @@
 {
   "additionalProperties": false,
-  "description": "One text message in the conversation.",
+  "description": "A message from the user.",
   "properties": {
     "content": {
       "description": "The message text.",
@@ -9,13 +9,7 @@
       "type": "string"
     },
     "role": {
-      "description": "Who is speaking: system, developer, user or assistant.",
-      "enum": [
-        "system",
-        "developer",
-        "user",
-        "assistant"
-      ],
+      "const": "user",
       "title": "Role",
       "type": "string"
     }
@@ -24,6 +18,6 @@
     "role",
     "content"
   ],
-  "title": "Message",
+  "title": "UserMessage",
   "type": "object"
 }

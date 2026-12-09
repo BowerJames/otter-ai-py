@@ -50,7 +50,7 @@
           "type": "null"
         }
       ],
-      "description": "Why generation stopped, e.g. stop or length; None if not reported.",
+      "description": "Why generation stopped, e.g. stop, length or tool_calls; None if not reported.",
       "title": "Reason"
     },
     "type": {

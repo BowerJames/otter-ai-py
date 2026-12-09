@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "description": "Instructions for the model.",
+  "properties": {
+    "content": {
+      "description": "The message text.",
+      "minLength": 1,
+      "title": "Content",
+      "type": "string"
+    },
+    "role": {
+      "const": "system",
+      "title": "Role",
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "content"
+  ],
+  "title": "SystemMessage",
+  "type": "object"
+}

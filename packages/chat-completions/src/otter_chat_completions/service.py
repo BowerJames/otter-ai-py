@@ -7,8 +7,10 @@
 `aclosing` guarantees the HTTP stream is closed as soon as the caller stops iterating.
 """
 
+import json
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 
 import openai
 from openai import AsyncOpenAI, Omit, omit
@@ -16,14 +18,38 @@ from openai.types import CompletionUsage
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
     ChatCompletionDeveloperMessageParam,
+    ChatCompletionFunctionToolParam,
+    ChatCompletionMessageFunctionToolCallParam,
     ChatCompletionMessageParam,
     ChatCompletionStreamOptionsParam,
     ChatCompletionSystemMessageParam,
+    ChatCompletionToolMessageParam,
     ChatCompletionUserMessageParam,
 )
+from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
+from openai.types.chat.chat_completion_message_function_tool_call_param import Function
+from openai.types.shared_params import FunctionDefinition as SDKFunctionDefinition
 
-from otter_chat_completions.config import ClientConfig, Message, StreamConfig
-from otter_chat_completions.events import Finish, ReasoningDelta, StreamEvent, TextDelta, Usage
+from otter_chat_completions.config import (
+    AssistantMessage,
+    ClientConfig,
+    DeveloperMessage,
+    MessageToolCall,
+    StreamConfig,
+    SystemMessage,
+    Tool,
+    ToolMessage,
+    UserMessage,
+)
+from otter_chat_completions.events import (
+    Finish,
+    ReasoningDelta,
+    StreamEvent,
+    TextDelta,
+    ToolCall,
+    ToolCallDelta,
+    Usage,
+)
 from otter_core.errors import OtterError
 
 __all__ = ["ChatCompletionsError", "make_client", "stream"]
@@ -44,14 +70,16 @@ def make_client(config: ClientConfig) -> AsyncOpenAI:
 
 
 async def stream(config: StreamConfig, *, client: AsyncOpenAI | None = None) -> AsyncGenerator[StreamEvent]:
-    """Stream the completion `config` describes: text and reasoning deltas, then one Finish.
+    """Stream the completion `config` describes.
 
-    Pass `client` to use a pre-built SDK client (tests do, to replay recorded streams);
-    otherwise one is built from `config.client` and closed when the stream ends.
+    Yields text, reasoning and tool-call deltas as they arrive, then one ToolCall per complete
+    tool call, then one Finish. Pass `client` to use a pre-built SDK client (tests do, to replay
+    recorded streams); otherwise one is built from `config.client` and closed when the stream ends.
     """
     request = config.request
     finish_reason: str | None = None
     usage: Usage | None = None
+    calls: dict[int, _PendingCall] = {}
     async with AsyncExitStack() as stack:
         if client is None:
             client = await stack.enter_async_context(make_client(config.client))
@@ -59,6 +87,9 @@ async def stream(config: StreamConfig, *, client: AsyncOpenAI | None = None) -> 
             response = await client.chat.completions.create(
                 model=request.model,
                 messages=[_sdk_message(message) for message in request.messages],
+                tools=[_sdk_tool(tool) for tool in request.tools] if request.tools is not None else omit,
+                tool_choice=_given(request.tool_choice),
+                parallel_tool_calls=_given(request.parallel_tool_calls),
                 temperature=_given(request.temperature),
                 top_p=_given(request.top_p),
                 max_tokens=_given(request.max_tokens),
@@ -88,6 +119,8 @@ async def stream(config: StreamConfig, *, client: AsyncOpenAI | None = None) -> 
                         yield ReasoningDelta(text=reasoning)
                     if choice.delta.content:
                         yield TextDelta(text=choice.delta.content)
+                    for fragment in choice.delta.tool_calls or []:
+                        yield _record(calls, fragment)
                     if choice.finish_reason is not None:
                         finish_reason = choice.finish_reason
         except openai.APIStatusError as exc:
@@ -97,7 +130,35 @@ async def stream(config: StreamConfig, *, client: AsyncOpenAI | None = None) -> 
             raise ChatCompletionsError(f"cannot reach {config.client.base_url}: {exc}") from exc
         except openai.APIError as exc:
             raise ChatCompletionsError(f"{config.client.base_url}: {exc.message}") from exc
+    for index in sorted(calls):
+        yield calls[index].complete(index, config.client.base_url)
     yield Finish(reason=finish_reason, usage=usage)
+
+
+@dataclass
+class _PendingCall:
+    """A tool call being assembled from its streamed fragments."""
+
+    id: str | None = None
+    name: str | None = None
+    arguments: str = ""
+
+    def complete(self, index: int, base_url: object) -> ToolCall:
+        if self.id is None or self.name is None:
+            missing = "an id" if self.id is None else "a function name"
+            raise ChatCompletionsError(f"{base_url}: tool call {index} arrived without {missing}")
+        return ToolCall(index=index, id=self.id, name=self.name, arguments=self.arguments)
+
+
+def _record(calls: dict[int, _PendingCall], fragment: ChoiceDeltaToolCall) -> ToolCallDelta:
+    """Add a streamed fragment to its call and return it as an event."""
+    call = calls.setdefault(fragment.index, _PendingCall())
+    name = fragment.function.name if fragment.function is not None else None
+    arguments = (fragment.function.arguments if fragment.function is not None else None) or ""
+    call.id = fragment.id or call.id
+    call.name = name or call.name
+    call.arguments += arguments
+    return ToolCallDelta(index=fragment.index, id=fragment.id or None, name=name or None, arguments=arguments)
 
 
 def _provider_message(body: object) -> str | None:
@@ -117,16 +178,51 @@ def _given[T](value: T | None) -> T | Omit:
     return omit if value is None else value
 
 
-def _sdk_message(message: Message) -> ChatCompletionMessageParam:
-    match message.role:
-        case "system":
+def _sdk_message(
+    message: SystemMessage | DeveloperMessage | UserMessage | AssistantMessage | ToolMessage,
+) -> ChatCompletionMessageParam:
+    match message:
+        case SystemMessage():
             return ChatCompletionSystemMessageParam(role="system", content=message.content)
-        case "developer":
+        case DeveloperMessage():
             return ChatCompletionDeveloperMessageParam(role="developer", content=message.content)
-        case "user":
+        case UserMessage():
             return ChatCompletionUserMessageParam(role="user", content=message.content)
-        case "assistant":
-            return ChatCompletionAssistantMessageParam(role="assistant", content=message.content)
+        case AssistantMessage():
+            param = ChatCompletionAssistantMessageParam(role="assistant")
+            if message.content is not None:
+                param["content"] = message.content
+            if message.tool_calls is not None:
+                param["tool_calls"] = [_sdk_tool_call(call) for call in message.tool_calls]
+            return param
+        case ToolMessage():
+            return ChatCompletionToolMessageParam(
+                role="tool", tool_call_id=message.tool_call_id, content=message.content
+            )
+
+
+def _sdk_tool_call(call: MessageToolCall) -> ChatCompletionMessageFunctionToolCallParam:
+    """Arguments are written as a mapping in configs; the API takes them as JSON text."""
+    return ChatCompletionMessageFunctionToolCallParam(
+        id=call.id,
+        type="function",
+        function=Function(
+            name=call.function.name,
+            arguments=json.dumps(call.function.arguments, ensure_ascii=False),
+        ),
+    )
+
+
+def _sdk_tool(tool: Tool) -> ChatCompletionFunctionToolParam:
+    definition = tool.function
+    function = SDKFunctionDefinition(name=definition.name)
+    if definition.description is not None:
+        function["description"] = definition.description
+    if definition.parameters is not None:
+        function["parameters"] = dict(definition.parameters)
+    if definition.strict is not None:
+        function["strict"] = definition.strict
+    return ChatCompletionFunctionToolParam(type="function", function=function)
 
 
 def _usage(usage: CompletionUsage) -> Usage:

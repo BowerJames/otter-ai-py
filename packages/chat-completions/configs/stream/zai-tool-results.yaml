@@ -1,0 +1,60 @@
+# yaml-language-server: $schema=../../src/otter_chat_completions/schemas/StreamConfig.schema.json
+#
+# Reference StreamConfig with tools: `uv run otter chat-completions stream <path to this file>`.
+# The conversation already holds the model's tool calls and our results, so the next
+# turn is the model's answer using them. Field names follow the openai SDK.
+
+client:
+  base_url: https://api.z.ai/api/coding/paas/v4
+  api_key: ${ZAI_CODING_API_KEY}
+  timeout: 60
+  max_retries: 2
+
+request:
+  model: glm-5.4
+  messages:
+    - role: system
+      content: You are a concise assistant. Use the tools when they help.
+    - role: user
+      content: What's the weather in Paris and in Tokyo right now?
+
+    - role: assistant                      # the model's previous turn: two parallel tool calls
+      tool_calls:
+        - id: call_paris                   # any id; tool results refer back to it
+          type: function
+          function:
+            name: get_weather
+            arguments: {city: Paris}       # written as a mapping, sent as a JSON string
+        - id: call_tokyo
+          type: function
+          function:
+            name: get_weather
+            arguments: {city: Tokyo}
+
+    - role: tool                           # our results, matched to the calls by id
+      tool_call_id: call_paris
+      content: '{"city": "Paris", "weather": "14°C, light rain"}'
+    - role: tool
+      tool_call_id: call_tokyo
+      content: '{"city": "Tokyo", "weather": "21°C, clear"}'
+
+  tools:
+    - type: function
+      function:
+        name: get_weather                  # letters, digits, _ and -; at most 64 characters
+        description: Current weather for a city.
+        parameters:                        # JSON Schema for the arguments
+          type: object
+          properties:
+            city:
+              type: string
+              description: City name, e.g. Paris.
+          required: [city]
+  tool_choice: auto                        # none | auto | required; Z.ai supports only auto
+
+  temperature: 0.6
+  max_tokens: 1024
+  extra_body:
+    thinking:
+      type: disabled
+    tool_stream: true                      # Z.ai-specific: stream tool-call arguments as generated

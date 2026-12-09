@@ -3,9 +3,10 @@
 The gateway mounts `app` as `otter chat-completions`. A config name given to
 `otter chat-completions stream <name>` is looked up in `local/chat-completions/stream/`.
 
-Output: the answer text goes to stdout as it arrives; reasoning and the closing summary go
-to stderr, so stdout holds only the answer. With --json, every event is printed to stdout
-as one line of JSON instead.
+Output: the answer text goes to stdout as it arrives, and each complete tool call as one
+line, `→ name {arguments} (id)`; reasoning and the closing summary go to stderr, so stdout
+holds only what the turn produced. With --json, every event, tool-call fragments included,
+is printed to stdout as one line of JSON instead.
 """
 
 import sys
@@ -16,7 +17,7 @@ import cyclopts
 
 from otter_chat_completions import service
 from otter_chat_completions.config import StreamConfig
-from otter_chat_completions.events import Finish, ReasoningDelta, StreamEvent, TextDelta
+from otter_chat_completions.events import Finish, ReasoningDelta, StreamEvent, TextDelta, ToolCall
 from otter_core.config import config_path, load_config
 
 PACKAGE = "chat-completions"
@@ -52,7 +53,7 @@ class _TextRenderer:
         self._out = out
         self._err = err
         self._reasoning_open = False
-        self._wrote_text = False
+        self._line_open = False
 
     def render(self, event: StreamEvent) -> None:
         match event:
@@ -66,12 +67,15 @@ class _TextRenderer:
                 self._close_reasoning()
                 self._out.write(text)
                 self._out.flush()
-                self._wrote_text = True
+                self._line_open = not text.endswith("\n")
+            case ToolCall(id=call_id, name=name, arguments=arguments):
+                self._close_reasoning()
+                self._end_line()
+                self._out.write(f"→ {name} {arguments} ({call_id})\n")
+                self._out.flush()
             case Finish(reason=reason, usage=usage):
                 self._close_reasoning()
-                if self._wrote_text:
-                    self._out.write("\n")
-                    self._out.flush()
+                self._end_line()
                 summary = f"finish: {reason or 'unknown'}"
                 if usage is not None:
                     summary += f" · tokens: {usage.prompt_tokens} in, {usage.completion_tokens} out"
@@ -79,6 +83,12 @@ class _TextRenderer:
                         summary += f" ({usage.reasoning_tokens} reasoning)"
                 self._err.write(f"[{summary}]\n")
                 self._err.flush()
+
+    def _end_line(self) -> None:
+        if self._line_open:
+            self._out.write("\n")
+            self._out.flush()
+            self._line_open = False
 
     def _close_reasoning(self) -> None:
         if self._reasoning_open:

@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "FunctionCall": {
+      "additionalProperties": false,
+      "description": "The function a tool call invokes, and its arguments.",
+      "properties": {
+        "arguments": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "The call's arguments, written as a mapping and sent as a JSON string.",
+          "title": "Arguments",
+          "type": "object"
+        },
+        "name": {
+          "description": "Name of the function called.",
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "FunctionCall",
+      "type": "object"
+    },
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "One tool call the model made in an earlier assistant turn.",
+  "properties": {
+    "function": {
+      "$ref": "#/$defs/FunctionCall"
+    },
+    "id": {
+      "description": "The call's id; the matching tool message refers to it.",
+      "minLength": 1,
+      "title": "Id",
+      "type": "string"
+    },
+    "type": {
+      "const": "function",
+      "default": "function",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "function"
+  ],
+  "title": "MessageToolCall",
+  "type": "object"
+}

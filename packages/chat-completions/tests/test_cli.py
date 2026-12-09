@@ -7,7 +7,15 @@ from pydantic import TypeAdapter
 from otter_chat_completions import service
 from otter_chat_completions.cli import app
 from otter_chat_completions.config import StreamConfig
-from otter_chat_completions.events import Finish, ReasoningDelta, StreamEvent, TextDelta, Usage
+from otter_chat_completions.events import (
+    Finish,
+    ReasoningDelta,
+    StreamEvent,
+    TextDelta,
+    ToolCall,
+    ToolCallDelta,
+    Usage,
+)
 from otter_core.paths import ROOT_ENV_VAR
 
 EVENTS: list[StreamEvent] = [
@@ -78,3 +86,31 @@ async def test_config_by_name(seen: list[StreamConfig], tmp_path: Path, monkeypa
 
     assert seen[0].request.model == "from-config"
     assert seen[0].client.api_key.get_secret_value() == "sk-test"
+
+
+async def test_text_output_prints_tool_calls_on_their_own_lines(
+    seen: list[StreamConfig], config_file: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[StreamEvent] = [
+        TextDelta(text="Checking."),
+        ToolCallDelta(index=0, id="call_1", name="get_weather", arguments='{"city":'),
+        ToolCallDelta(index=0, arguments='"Paris"}'),
+        ToolCall(index=0, id="call_1", name="get_weather", arguments='{"city":"Paris"}'),
+        ToolCall(index=1, id="call_2", name="get_weather", arguments='{"city":"Tokyo"}'),
+        Finish(reason="tool_calls"),
+    ]
+
+    async def fake_stream(config: StreamConfig, *, client: object = None) -> AsyncGenerator[StreamEvent]:
+        for event in events:
+            yield event
+
+    monkeypatch.setattr(service, "stream", fake_stream)
+    await app.run_async(["stream", str(config_file)], result_action="return_value")
+
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "Checking.\n"
+        '→ get_weather {"city":"Paris"} (call_1)\n'
+        '→ get_weather {"city":"Tokyo"} (call_2)\n'
+    )
+    assert captured.err == "[finish: tool_calls]\n"
