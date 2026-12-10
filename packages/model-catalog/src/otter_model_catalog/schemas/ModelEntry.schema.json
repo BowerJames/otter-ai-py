@@ -1,0 +1,227 @@
+{
+  "$defs": {
+    "ModelLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Context window, in tokens.",
+          "title": "Context"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Most tokens one turn can generate.",
+          "title": "Output"
+        }
+      },
+      "title": "ModelLimits",
+      "type": "object"
+    },
+    "ModelProtocol": {
+      "additionalProperties": false,
+      "properties": {
+        "api": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model's own API URL.",
+          "title": "Api"
+        },
+        "npm": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model's own models.dev npm package (its protocol).",
+          "title": "Npm"
+        }
+      },
+      "title": "ModelProtocol",
+      "type": "object"
+    },
+    "ThinkingOption": {
+      "additionalProperties": false,
+      "description": "A thinking option, in models.dev's `reasoning_options` shape.",
+      "properties": {
+        "max": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For budget_tokens: the largest budget.",
+          "title": "Max"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For budget_tokens: the smallest budget.",
+          "title": "Min"
+        },
+        "type": {
+          "description": "The kind of option.",
+          "enum": [
+            "effort",
+            "toggle",
+            "budget_tokens"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "values": {
+          "description": "For effort: the values offered.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ThinkingOption",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A model to add, or corrections to one models.dev lists, in models.dev's field names.\nOnly the fields given change.",
+  "properties": {
+    "limit": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelLimits"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Token limits."
+    },
+    "name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Display name.",
+      "title": "Name"
+    },
+    "provider": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelProtocol"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The model's own protocol or URL."
+    },
+    "reasoning": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Whether the model reasons.",
+      "title": "Reasoning"
+    },
+    "reasoning_options": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/ThinkingOption"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Its thinking options.",
+      "title": "Reasoning Options"
+    },
+    "status": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "e.g. deprecated.",
+      "title": "Status"
+    },
+    "tool_call": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Whether it can call tools.",
+      "title": "Tool Call"
+    }
+  },
+  "title": "ModelEntry",
+  "type": "object"
+}

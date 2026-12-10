@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../src/otter_model_catalog/schemas/CatalogStreamConfig.schema.json
+#
+# Reference CatalogStreamConfig: Z.ai over its Anthropic endpoint, with a tool, thinking and caching.
+# Run with `uv run otter model-catalog stream <path to this file>`.
+
+# catalog: default                         # optional: a local catalog file applied over the built-ins
+provider: zai-coding-plan
+model: glm-5.4
+protocol: anthropic-messages               # chat-completions | anthropic-messages
+thinking: low
+
+overrides:                                 # optional, applied last
+  request: {max_tokens: 2048}              # merged into the protocol's own request settings
+  caching: {system: 1h, conversation: 1h}  # replaces the provider's caching defaults
+
+system_message: >-
+  You have no knowledge of current weather. For any question about current weather,
+  call get_weather once per city before answering, then answer in one sentence.
+
+tools:                                     # neutral: name, description, JSON Schema parameters
+  - name: get_weather
+    description: Current weather for a city.
+    parameters:
+      type: object
+      properties:
+        city: {type: string, description: City name, e.g. Paris.}
+      required: [city]
+
+messages:
+  - role: user
+    content: Is it warmer in Paris or Tokyo right now?

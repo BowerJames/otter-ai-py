@@ -1,0 +1,47 @@
+{
+  "$defs": {
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "A complete tool call. Run it and send the result back in a tool message.",
+  "properties": {
+    "arguments": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A mapping (anthropic-messages), or JSON text exactly as the model produced it (chat-completions).",
+      "title": "Arguments"
+    },
+    "id": {
+      "description": "The call's id; send the result back with this tool_call_id.",
+      "title": "Id",
+      "type": "string"
+    },
+    "name": {
+      "description": "The tool to call.",
+      "title": "Name",
+      "type": "string"
+    },
+    "type": {
+      "const": "tool_call",
+      "default": "tool_call",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "arguments"
+  ],
+  "title": "ToolCall",
+  "type": "object"
+}

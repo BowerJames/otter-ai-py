@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "description": "The next piece of the model's reasoning.",
+  "properties": {
+    "text": {
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    },
+    "type": {
+      "const": "reasoning",
+      "default": "reasoning",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "title": "ReasoningDelta",
+  "type": "object"
+}

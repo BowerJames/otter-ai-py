@@ -1,0 +1,55 @@
+{
+  "additionalProperties": false,
+  "description": "A fragment of a tool call as it streams in. Fragments with the same index form one call;\nthe first carries the id and name, later ones more of the arguments' JSON text.",
+  "properties": {
+    "arguments": {
+      "default": "",
+      "description": "The next piece of the arguments' JSON text.",
+      "title": "Arguments",
+      "type": "string"
+    },
+    "id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The call's id, if this fragment carries it.",
+      "title": "Id"
+    },
+    "index": {
+      "description": "Groups the fragments of one call within this turn.",
+      "minimum": 0,
+      "title": "Index",
+      "type": "integer"
+    },
+    "name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The tool's name, if this fragment carries it.",
+      "title": "Name"
+    },
+    "type": {
+      "const": "tool_call_delta",
+      "default": "tool_call_delta",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "index"
+  ],
+  "title": "ToolCallDelta",
+  "type": "object"
+}

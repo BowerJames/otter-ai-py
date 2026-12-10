@@ -82,7 +82,7 @@ is a path. Otherwise it is a name, resolved by
 `otter_core.config.config_path(ref, package=..., folder=...)` to
 `local/<package>/<folder>/<ref>.<suffix>`; two files with the same name and different
 suffixes are an error. One folder per config model: usually the command's name (`stream/`),
-or a name for a config that isn't a command's own, like the catalog's `providers/`.
+or a name for a config that isn't a command's own, like model-catalog's `catalog/`.
 
 ## Secrets
 
@@ -121,10 +121,16 @@ packages/
 │              the reference for a package with output events and external I/O
 ├── anthropic-messages/  otter-anthropic-messages  streams Anthropic Messages API turns via the
 │              anthropic SDK (content blocks, thinking signatures, prompt-cache breakpoints)
-└── chat-completions-catalog/  otter-chat-completions-catalog  builds chat-completions streams
-               from models.dev data by provider, model and thinking level; the reference for a
-               package that uses another package, and for package data (built-in providers/)
+├── model-stream/  otter-model-stream  one turn through any protocol, with the conversation and
+│              events in one neutral shape; an adapter per protocol over the two packages above
+└── model-catalog/  otter-model-catalog  builds model-stream streams from models.dev data by
+               provider, model, protocol and thinking level; the reference for a package that
+               uses another package, and for package data (built-in providers/)
 ```
+
+Agent-facing code should stream through `model-stream` (or `model-catalog`), not a protocol
+package: only they keep the conversation the same whatever the protocol. A new protocol is a
+new protocol package plus an adapter in `model-stream`.
 
 ## Package anatomy (copy packages/example)
 
@@ -155,10 +161,10 @@ formatting that other packages may reuse (chat-completions' text and JSON render
 
 A package may import another package's `config`, `events`, `render` and `service`, never its
 `cli` (import-linter enforces it). Declare it as a workspace dependency. Build on the other
-package's models rather than copying them: the catalog's config reuses chat-completions'
-message and tool models, and its service returns chat-completions' `stream`.
+package's models rather than copying them: model-catalog's config reuses model-stream's
+message, tool and caching models, and its service returns model-stream's `stream`.
 
-Data that ships with a package (like the catalog's built-in `providers/*.yaml`) lives inside
+Data that ships with a package (like model-catalog's built-in `providers/*.yaml`) lives inside
 `src/otter_<name>/`, is tracked, and has a test that loads every file. Local files in
 `local/<name>/` may layer over it, but never replace it silently: show where values came from.
 

@@ -1,0 +1,27 @@
+[project]
+name = "otter-model-stream"
+version = "0.1.0"
+description = "Stream one model turn through any supported protocol, with the conversation in one neutral shape"
+requires-python = ">=3.13"
+dependencies = [
+    "cyclopts>=5.7,<6",
+    "otter-anthropic-messages",
+    "otter-chat-completions",
+    "otter-core",
+]
+
+[project.entry-points."otter.cli"]
+model-stream = "otter_model_stream.cli:app"
+
+[project.entry-points."otter.schemas"]
+model-stream = "otter_model_stream.config"
+"model-stream.events" = "otter_model_stream.events"
+
+[tool.uv.sources]
+otter-core = { workspace = true }
+otter-chat-completions = { workspace = true }
+otter-anthropic-messages = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"

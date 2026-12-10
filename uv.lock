@@ -10,10 +10,11 @@ resolution-markers = [
 members = [
     "otter-anthropic-messages",
     "otter-chat-completions",
-    "otter-chat-completions-catalog",
     "otter-cli",
     "otter-core",
     "otter-example",
+    "otter-model-catalog",
+    "otter-model-stream",
 ]
 
 [manifest.dependency-groups]
@@ -640,25 +641,6 @@ requires-dist = [
 ]
 
 [[package]]
-name = "otter-chat-completions-catalog"
-version = "0.1.0"
-source = { editable = "packages/chat-completions-catalog" }
-dependencies = [
-    { name = "cyclopts" },
-    { name = "httpx2" },
-    { name = "otter-chat-completions" },
-    { name = "otter-core" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "cyclopts", specifier = ">=5.7,<6" },
-    { name = "httpx2", specifier = ">=2.18,<3" },
-    { name = "otter-chat-completions", editable = "packages/chat-completions" },
-    { name = "otter-core", editable = "packages/core" },
-]
-
-[[package]]
 name = "otter-cli"
 version = "0.1.0"
 source = { editable = "packages/cli" }
@@ -702,6 +684,44 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "cyclopts", specifier = ">=5.7,<6" },
+    { name = "otter-core", editable = "packages/core" },
+]
+
+[[package]]
+name = "otter-model-catalog"
+version = "0.1.0"
+source = { editable = "packages/model-catalog" }
+dependencies = [
+    { name = "cyclopts" },
+    { name = "httpx2" },
+    { name = "otter-core" },
+    { name = "otter-model-stream" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cyclopts", specifier = ">=5.7,<6" },
+    { name = "httpx2", specifier = ">=2.18,<3" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-stream", editable = "packages/model-stream" },
+]
+
+[[package]]
+name = "otter-model-stream"
+version = "0.1.0"
+source = { editable = "packages/model-stream" }
+dependencies = [
+    { name = "cyclopts" },
+    { name = "otter-anthropic-messages" },
+    { name = "otter-chat-completions" },
+    { name = "otter-core" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cyclopts", specifier = ">=5.7,<6" },
+    { name = "otter-anthropic-messages", editable = "packages/anthropic-messages" },
+    { name = "otter-chat-completions", editable = "packages/chat-completions" },
     { name = "otter-core", editable = "packages/core" },
 ]
 

@@ -1,0 +1,49 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "encrypted": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Encrypted"
+    },
+    "protocol": {
+      "title": "Protocol",
+      "type": "string"
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Signature"
+    },
+    "text": {
+      "default": "",
+      "title": "Text",
+      "type": "string"
+    },
+    "type": {
+      "const": "reasoning",
+      "default": "reasoning",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "protocol"
+  ],
+  "title": "ReplyReasoning",
+  "type": "object"
+}

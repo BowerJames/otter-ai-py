@@ -48,8 +48,9 @@ root_packages = [
     "otter_cli",
     "otter_example",
     "otter_chat_completions",
-    "otter_chat_completions_catalog",
     "otter_anthropic_messages",
+    "otter_model_stream",
+    "otter_model_catalog",
 ]
 
 [[tool.importlinter.contracts]]
@@ -60,8 +61,9 @@ forbidden_modules = [
     "otter_cli",
     "otter_example",
     "otter_chat_completions",
-    "otter_chat_completions_catalog",
     "otter_anthropic_messages",
+    "otter_model_stream",
+    "otter_model_catalog",
 ]
 
 [[tool.importlinter.contracts]]
@@ -71,8 +73,9 @@ source_modules = ["otter_cli"]
 forbidden_modules = [
     "otter_example",
     "otter_chat_completions",
-    "otter_chat_completions_catalog",
     "otter_anthropic_messages",
+    "otter_model_stream",
+    "otter_model_catalog",
 ]
 
 [[tool.importlinter.contracts]]
@@ -81,21 +84,31 @@ type = "forbidden"
 source_modules = [
     "otter_example",
     "otter_chat_completions",
-    "otter_chat_completions_catalog",
     "otter_anthropic_messages",
+    "otter_model_stream",
+    "otter_model_catalog",
 ]
 forbidden_modules = ["otter_cli"]
 
 [[tool.importlinter.contracts]]
 name = "Packages use each other only through config, events, render and service, never cli"
 type = "forbidden"
-source_modules = ["otter_chat_completions_catalog"]
-forbidden_modules = ["otter_chat_completions.cli"]
+source_modules = ["otter_model_stream", "otter_model_catalog"]
+forbidden_modules = [
+    "otter_chat_completions.cli",
+    "otter_anthropic_messages.cli",
+    "otter_model_stream.cli",
+]
 
 [[tool.importlinter.contracts]]
 name = "Nothing depends on the example package"
 type = "forbidden"
-source_modules = ["otter_chat_completions", "otter_chat_completions_catalog", "otter_anthropic_messages"]
+source_modules = [
+    "otter_chat_completions",
+    "otter_anthropic_messages",
+    "otter_model_stream",
+    "otter_model_catalog",
+]
 forbidden_modules = ["otter_example"]
 
 [[tool.importlinter.contracts]]
@@ -104,7 +117,8 @@ type = "layers"
 containers = [
     "otter_example",
     "otter_chat_completions",
-    "otter_chat_completions_catalog",
     "otter_anthropic_messages",
+    "otter_model_stream",
+    "otter_model_catalog",
 ]
 layers = ["cli", "(render)", "service", "config | (events)"]

@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../schemas/ProviderConfig.schema.json
+#
+# Z.ai GLM Coding Plan (models.dev provider `zai-coding-plan`). One key, two protocols.
+# models.dev lists only the OpenAI-compatible endpoint, so chat-completions is the default
+# protocol; anthropic-messages must be asked for with `protocol: anthropic-messages`.
+
+api_key: ${ZAI_CODING_API_KEY}             # shared by every protocol below (each may set its own)
+
+protocols:
+  chat-completions:
+    # base_url omitted: models.dev's https://api.z.ai/api/coding/paas/v4 is used
+    client: {timeout: 120, max_retries: 2}
+    request:                               # merged into a chat-completions RequestConfig
+      max_tokens: 4096
+      stream_options: {include_usage: true}
+      extra_body: {tool_stream: true}      # stream tool-call arguments as they are generated
+    thinking:                              # each entry is a patch merged into the request
+      effort: {reasoning_effort: "${effort}"}                    # glm-5.4: low | high | max
+      toggle:
+        enable: {extra_body: {thinking: {type: enabled}}}
+        disable: {extra_body: {thinking: {type: disabled}}}
+
+  anthropic-messages:
+    base_url: https://api.z.ai/api/anthropic                   # not in models.dev
+    client: {timeout: 120, max_retries: 2}
+    request:                               # merged into an anthropic-messages RequestConfig
+      max_tokens: 4096
+    thinking_options: [{type: toggle}]     # added to every model's models.dev options here:
+                                           # this endpoint can turn thinking off (checked live)
+    thinking:
+      # Checked live: this endpoint ignores effort levels and budgets, but thinking on/off works.
+      # So any effort level turns thinking on, and `none` turns it off. ${budget} is the level's
+      # token budget, kept below max_tokens as the API requires.
+      effort: {thinking: {type: enabled, budget_tokens: "${budget}"}}
+      toggle:
+        enable: {thinking: {type: enabled, budget_tokens: "${budget}"}}
+        disable: {thinking: {type: disabled}}
+      budget_tokens: {thinking: {type: enabled, budget_tokens: "${budget}"}}
+    caching:                               # where the adapter puts cache breakpoints by default
+      system: 1h                           # after tools + system: none | 5m | 1h
+      conversation: 1h                     # automatic breakpoint on the growing conversation
+      # Z.ai honours only 1h entries (checked live); Anthropic itself would use 5m here.

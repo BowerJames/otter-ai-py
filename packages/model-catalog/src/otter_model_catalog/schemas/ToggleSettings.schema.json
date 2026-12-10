@@ -1,0 +1,31 @@
+{
+  "$defs": {
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "How to turn thinking on and off, for models whose options include `toggle`.",
+  "properties": {
+    "disable": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Merged into the request to turn thinking off.",
+      "title": "Disable",
+      "type": "object"
+    },
+    "enable": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Merged into the request to turn thinking on.",
+      "title": "Enable",
+      "type": "object"
+    }
+  },
+  "required": [
+    "enable",
+    "disable"
+  ],
+  "title": "ToggleSettings",
+  "type": "object"
+}

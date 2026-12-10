@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "description": "Text the model wrote.",
+  "properties": {
+    "text": {
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    },
+    "type": {
+      "const": "text",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "text"
+  ],
+  "title": "TextBlock",
+  "type": "object"
+}

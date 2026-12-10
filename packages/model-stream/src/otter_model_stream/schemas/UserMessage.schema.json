@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "description": "A message from the user.",
+  "properties": {
+    "content": {
+      "description": "The message text.",
+      "minLength": 1,
+      "title": "Content",
+      "type": "string"
+    },
+    "role": {
+      "const": "user",
+      "title": "Role",
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "content"
+  ],
+  "title": "UserMessage",
+  "type": "object"
+}

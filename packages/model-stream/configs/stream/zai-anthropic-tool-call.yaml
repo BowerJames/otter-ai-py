@@ -1,0 +1,34 @@
+# Reference config (tracked; copy into local/model-stream/stream/ to use): the same neutral
+# conversation, sent over the Anthropic Messages protocol with prompt caching.
+
+protocol: anthropic-messages
+
+client:
+  base_url: https://api.z.ai/api/anthropic
+  api_key: ${ZAI_CODING_API_KEY}
+  timeout: 120
+
+request:
+  model: glm-5.4
+  max_tokens: 1024
+  thinking: {type: disabled}
+
+caching: {system: 1h, conversation: 1h}    # anthropic-messages only: none | 5m | 1h each;
+                                           # the adapter places the cache_control markers
+
+system_message: >-
+  You have no knowledge of current weather. For any question about current weather,
+  call get_weather once per city before answering, then answer in one sentence.
+
+tools:
+  - name: get_weather
+    description: Current weather for a city.
+    parameters:
+      type: object
+      properties:
+        city: {type: string, description: City name, e.g. Paris.}
+      required: [city]
+
+messages:
+  - role: user
+    content: Is it warmer in Paris or Tokyo right now?

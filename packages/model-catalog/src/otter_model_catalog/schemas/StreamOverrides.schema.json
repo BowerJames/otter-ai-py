@@ -1,0 +1,69 @@
+{
+  "$defs": {
+    "Caching": {
+      "additionalProperties": false,
+      "description": "Where prompt-cache breakpoints go. anthropic-messages only: other protocols' providers\ncache on their own, and a config for them must leave this out.",
+      "properties": {
+        "conversation": {
+          "default": "none",
+          "description": "Automatic caching of the growing conversation: none, 5m or 1h.",
+          "enum": [
+            "none",
+            "5m",
+            "1h"
+          ],
+          "title": "Conversation",
+          "type": "string"
+        },
+        "system": {
+          "default": "none",
+          "description": "A breakpoint after tools and system_message: none, 5m or 1h.",
+          "enum": [
+            "none",
+            "5m",
+            "1h"
+          ],
+          "title": "System",
+          "type": "string"
+        }
+      },
+      "title": "Caching",
+      "type": "object"
+    },
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "Settings applied last, over the provider's and the thinking level's.",
+  "properties": {
+    "caching": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Caching"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Replaces the provider's cache breakpoints."
+    },
+    "client": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Merged into the protocol's client settings.",
+      "title": "Client",
+      "type": "object"
+    },
+    "request": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Merged into the protocol's request settings.",
+      "title": "Request",
+      "type": "object"
+    }
+  },
+  "title": "StreamOverrides",
+  "type": "object"
+}

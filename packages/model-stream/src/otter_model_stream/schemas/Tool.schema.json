@@ -1,0 +1,63 @@
+{
+  "$defs": {
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "A tool the model may call.",
+  "properties": {
+    "description": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What it does; guides when to call it.",
+      "title": "Description"
+    },
+    "name": {
+      "description": "Letters, digits, _ and -; at most 64 characters.",
+      "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+      "title": "Name",
+      "type": "string"
+    },
+    "parameters": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "JSON Schema for the arguments (an object); omit if it takes none.",
+      "title": "Parameters"
+    },
+    "strict": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Ask the API to make arguments match the schema exactly.",
+      "title": "Strict"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "Tool",
+  "type": "object"
+}

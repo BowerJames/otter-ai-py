@@ -1,0 +1,506 @@
+{
+  "$defs": {
+    "AssistantMessage": {
+      "additionalProperties": false,
+      "description": "An earlier model turn, as its `message` event gave it, or plain text.",
+      "properties": {
+        "content": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "reasoning": "#/$defs/ReasoningBlock",
+                    "text": "#/$defs/TextBlock",
+                    "tool_call": "#/$defs/ToolCallBlock"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/TextBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/ReasoningBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/ToolCallBlock"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "description": "Text, or text, reasoning and tool_call blocks in the order the model produced them.",
+          "title": "Content"
+        },
+        "role": {
+          "const": "assistant",
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "title": "AssistantMessage",
+      "type": "object"
+    },
+    "Caching": {
+      "additionalProperties": false,
+      "description": "Where prompt-cache breakpoints go. anthropic-messages only: other protocols' providers\ncache on their own, and a config for them must leave this out.",
+      "properties": {
+        "conversation": {
+          "default": "none",
+          "description": "Automatic caching of the growing conversation: none, 5m or 1h.",
+          "enum": [
+            "none",
+            "5m",
+            "1h"
+          ],
+          "title": "Conversation",
+          "type": "string"
+        },
+        "system": {
+          "default": "none",
+          "description": "A breakpoint after tools and system_message: none, 5m or 1h.",
+          "enum": [
+            "none",
+            "5m",
+            "1h"
+          ],
+          "title": "System",
+          "type": "string"
+        }
+      },
+      "title": "Caching",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "ReasoningBlock": {
+      "additionalProperties": false,
+      "description": "The model's reasoning. Send it back as the `message` event gave it.",
+      "properties": {
+        "encrypted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Encrypted reasoning; only valid for `protocol`.",
+          "title": "Encrypted"
+        },
+        "protocol": {
+          "anyOf": [
+            {
+              "enum": [
+                "chat-completions",
+                "anthropic-messages"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The protocol that produced it.",
+          "title": "Protocol"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The API's signature; only valid for `protocol`.",
+          "title": "Signature"
+        },
+        "text": {
+          "default": "",
+          "description": "The reasoning text; empty when the API withheld it.",
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "reasoning",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ReasoningBlock",
+      "type": "object"
+    },
+    "StreamOverrides": {
+      "additionalProperties": false,
+      "description": "Settings applied last, over the provider's and the thinking level's.",
+      "properties": {
+        "caching": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caching"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Replaces the provider's cache breakpoints."
+        },
+        "client": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Merged into the protocol's client settings.",
+          "title": "Client",
+          "type": "object"
+        },
+        "request": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Merged into the protocol's request settings.",
+          "title": "Request",
+          "type": "object"
+        }
+      },
+      "title": "StreamOverrides",
+      "type": "object"
+    },
+    "TextBlock": {
+      "additionalProperties": false,
+      "description": "Text the model wrote.",
+      "properties": {
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "text",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "title": "TextBlock",
+      "type": "object"
+    },
+    "Tool": {
+      "additionalProperties": false,
+      "description": "A tool the model may call.",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What it does; guides when to call it.",
+          "title": "Description"
+        },
+        "name": {
+          "description": "Letters, digits, _ and -; at most 64 characters.",
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "parameters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "JSON Schema for the arguments (an object); omit if it takes none.",
+          "title": "Parameters"
+        },
+        "strict": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ask the API to make arguments match the schema exactly.",
+          "title": "Strict"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Tool",
+      "type": "object"
+    },
+    "ToolCallBlock": {
+      "additionalProperties": false,
+      "description": "A tool call the model made.",
+      "properties": {
+        "arguments": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "A mapping, or JSON text exactly as the model produced it.",
+          "title": "Arguments"
+        },
+        "id": {
+          "description": "The call's id; the matching tool message refers to it.",
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "description": "The tool called.",
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool_call",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "name"
+      ],
+      "title": "ToolCallBlock",
+      "type": "object"
+    },
+    "ToolMessage": {
+      "additionalProperties": false,
+      "description": "The result of one tool call.",
+      "properties": {
+        "content": {
+          "description": "The result, as text (often JSON).",
+          "title": "Content",
+          "type": "string"
+        },
+        "is_error": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Mark the call as failed; the content says why.",
+          "title": "Is Error"
+        },
+        "role": {
+          "const": "tool",
+          "title": "Role",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "description": "Id of the tool call this answers.",
+          "minLength": 1,
+          "title": "Tool Call Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "tool_call_id",
+        "content"
+      ],
+      "title": "ToolMessage",
+      "type": "object"
+    },
+    "UserMessage": {
+      "additionalProperties": false,
+      "description": "A message from the user.",
+      "properties": {
+        "content": {
+          "description": "The message text.",
+          "minLength": 1,
+          "title": "Content",
+          "type": "string"
+        },
+        "role": {
+          "const": "user",
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "title": "UserMessage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Configuration for `otter model-catalog stream`: which stream to build, then the stream\nfunction's three arguments.",
+  "properties": {
+    "catalog": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "A local catalog file applied over the built-ins: a name in local/model-catalog/catalog/, or a path. Omit for the built-ins alone.",
+      "title": "Catalog"
+    },
+    "messages": {
+      "description": "The conversation: user, assistant and tool messages, oldest first.",
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "assistant": "#/$defs/AssistantMessage",
+            "tool": "#/$defs/ToolMessage",
+            "user": "#/$defs/UserMessage"
+          },
+          "propertyName": "role"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/UserMessage"
+          },
+          {
+            "$ref": "#/$defs/AssistantMessage"
+          },
+          {
+            "$ref": "#/$defs/ToolMessage"
+          }
+        ]
+      },
+      "title": "Messages",
+      "type": "array"
+    },
+    "model": {
+      "description": "Model id, e.g. glm-5.4.",
+      "minLength": 1,
+      "title": "Model",
+      "type": "string"
+    },
+    "overrides": {
+      "$ref": "#/$defs/StreamOverrides",
+      "description": "Settings applied last."
+    },
+    "protocol": {
+      "anyOf": [
+        {
+          "enum": [
+            "chat-completions",
+            "anthropic-messages"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The protocol to use; omit for the one models.dev gives the model.",
+      "title": "Protocol"
+    },
+    "provider": {
+      "description": "Provider id, e.g. zai-coding-plan.",
+      "minLength": 1,
+      "title": "Provider",
+      "type": "string"
+    },
+    "system_message": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Instructions for the model.",
+      "title": "System Message"
+    },
+    "thinking": {
+      "anyOf": [
+        {
+          "enum": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Thinking level, mapped to the nearest the model supports. Omit to send nothing.",
+      "title": "Thinking"
+    },
+    "tools": {
+      "description": "Tools the model may call.",
+      "items": {
+        "$ref": "#/$defs/Tool"
+      },
+      "title": "Tools",
+      "type": "array"
+    }
+  },
+  "required": [
+    "provider",
+    "model"
+  ],
+  "title": "CatalogStreamConfig",
+  "type": "object"
+}
