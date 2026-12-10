@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=../../../src/otter_file_tools/schemas/FileToolset.schema.json
+#
+# Reference toolset component (tracked; copy into local/components/file-tools/toolset/ to use):
+# the read-only file tools over the folder the command runs in.
+
+root: .                                    # paths are relative to it; nothing outside can be read
+# tools: [read_file, list_files]           # omitted: all of read_file, list_files, search_files
+# skip: [.git, .venv, node_modules, __pycache__]   # the default: never listed into or searched

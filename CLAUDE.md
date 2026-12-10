@@ -147,9 +147,19 @@ packages/
 ├── model-catalog/  otter-model-catalog  builds models from models.dev data by provider, model,
 │              protocol and thinking level (a model component); the reference for a package that
 │              uses another package, and for package data (built-in providers/)
-└── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; no CLI yet; owns
-               the Model and Tool interfaces it consumes (interfaces.py)
+├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; no CLI yet; owns
+│              the Model and Tool interfaces it consumes (interfaces.py)
+├── tools/     otter-tools    write agent-loop Tools as typed async functions (@tool, a bound
+│              context, ToolError), toolset components, and the shared `call` command pieces;
+│              no CLI and no tools of its own
+└── file-tools/  otter-file-tools  read-only file tools confined to a root folder; the reference
+               for a tool package (a toolset component, `otter file-tools call`)
 ```
+
+A tool package defines tools with `otter_tools.service.tool`, a toolset component subclassing
+`otter_tools.config.Toolset` (its settings are the context the tools are bound to), a
+`build_toolset(toolset) -> list[Tool]`, and a `call` command that tries one tool without a model.
+Tools refuse anything a model should never reach (file-tools: paths outside the root, secret files).
 
 Agent-facing code streams through model-stream (`model.stream(system_message=..., messages=...,
 tools=...)`), not a protocol package: only it keeps the conversation the same whatever the

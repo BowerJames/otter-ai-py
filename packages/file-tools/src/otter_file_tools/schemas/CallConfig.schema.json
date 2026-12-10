@@ -1,0 +1,92 @@
+{
+  "$defs": {
+    "FileToolset": {
+      "additionalProperties": false,
+      "description": "A toolset component: read-only file tools confined to one folder. It is also the context\nevery file tool is bound to. local/components/file-tools/toolset/<name>.yaml holds one.",
+      "properties": {
+        "root": {
+          "description": "The folder the tools may read: paths are relative to it, and nothing outside it (even through a symlink) can be read. A relative root is relative to where the command runs.",
+          "format": "path",
+          "title": "Root",
+          "type": "string"
+        },
+        "skip": {
+          "description": "Folder names that listing and searching never go into.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Skip",
+          "type": "array"
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which of the package's tools to give the model, by name. Omit for all of them.",
+          "title": "Tools"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "title": "FileToolset",
+      "type": "object"
+    },
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "Configuration for `otter file-tools call`: one tool call made directly, without a model.",
+  "properties": {
+    "arguments": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "The tool's arguments, as a model would send them: a mapping or JSON text.",
+      "title": "Arguments"
+    },
+    "tool": {
+      "description": "The tool to call, e.g. read_file.",
+      "minLength": 1,
+      "title": "Tool",
+      "type": "string"
+    },
+    "toolset": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/FileToolset"
+        }
+      ],
+      "description": "The toolset: a component's name (in local/components/file-tools/toolset/) or path, or its settings written inline.",
+      "title": "Toolset"
+    }
+  },
+  "required": [
+    "toolset",
+    "tool"
+  ],
+  "title": "CallConfig",
+  "type": "object"
+}

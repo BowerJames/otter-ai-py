@@ -1,7 +1,7 @@
 """Thin CLI adapter: resolve the config, load and validate it, call the service, print the result.
 
 The gateway mounts `app` as `otter example` through the `otter.cli` entry point. A config
-name given to `otter example <command> <name>` is looked up in `local/example/<command>/`.
+name given to `otter example <command> <name>` is looked up in `local/commands/example/<command>/`.
 """
 
 import cyclopts
@@ -22,7 +22,7 @@ async def greet(config: str) -> None:
     Parameters
     ----------
     config
-        Config name, looked up in local/example/greet/, or a path to a config file.
+        Config name, looked up in local/commands/example/greet/, or a path to a config file.
     """
     loaded = load_config(command_config_path(config, package=PACKAGE, command="greet"), GreetConfig)
     for line in await service.greet(loaded):

@@ -14,8 +14,10 @@ members = [
     "otter-cli",
     "otter-core",
     "otter-example",
+    "otter-file-tools",
     "otter-model-catalog",
     "otter-model-stream",
+    "otter-tools",
 ]
 
 [manifest.dependency-groups]
@@ -704,6 +706,25 @@ requires-dist = [
 ]
 
 [[package]]
+name = "otter-file-tools"
+version = "0.1.0"
+source = { editable = "packages/file-tools" }
+dependencies = [
+    { name = "cyclopts" },
+    { name = "otter-agent-loop" },
+    { name = "otter-core" },
+    { name = "otter-tools" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cyclopts", specifier = ">=5.7,<6" },
+    { name = "otter-agent-loop", editable = "packages/agent-loop" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-tools", editable = "packages/tools" },
+]
+
+[[package]]
 name = "otter-model-catalog"
 version = "0.1.0"
 source = { editable = "packages/model-catalog" }
@@ -738,6 +759,21 @@ requires-dist = [
     { name = "cyclopts", specifier = ">=5.7,<6" },
     { name = "otter-anthropic-messages", editable = "packages/anthropic-messages" },
     { name = "otter-chat-completions", editable = "packages/chat-completions" },
+    { name = "otter-core", editable = "packages/core" },
+]
+
+[[package]]
+name = "otter-tools"
+version = "0.1.0"
+source = { editable = "packages/tools" }
+dependencies = [
+    { name = "otter-agent-loop" },
+    { name = "otter-core" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-agent-loop", editable = "packages/agent-loop" },
     { name = "otter-core", editable = "packages/core" },
 ]
 
