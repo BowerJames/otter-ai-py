@@ -342,7 +342,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Configuration for `otter model-stream stream`: one turn through one protocol.",
+  "description": "Configuration for `otter model-stream stream`: a model, plus one turn's conversation.",
   "properties": {
     "caching": {
       "anyOf": [

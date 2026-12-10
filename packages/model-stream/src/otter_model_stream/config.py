@@ -24,6 +24,7 @@ __all__ = [
     "PROTOCOLS",
     "AssistantMessage",
     "Caching",
+    "ModelConfig",
     "ReasoningBlock",
     "StreamConfig",
     "TextBlock",
@@ -166,11 +167,12 @@ def check_conversation(messages: list[UserMessage | AssistantMessage | ToolMessa
                 pending.append(call.id)
 
 
-# --- The turn --------------------------------------------------------------------------------
+# --- The model and the turn ------------------------------------------------------------------
 
 
-class StreamConfig(BaseConfig):
-    """Configuration for `otter model-stream stream`: one turn through one protocol."""
+class ModelConfig(BaseConfig):
+    """A model, without any conversation: which protocol, and that protocol's own settings.
+    Model files in local/model-stream/model/ hold one."""
 
     protocol: Protocol = Field(description="The protocol to use, named after its package.")
     client: dict[str, JsonValue] = Field(
@@ -180,6 +182,17 @@ class StreamConfig(BaseConfig):
         description="The protocol's RequestConfig without the conversation (no system, messages or tools)."
     )
     caching: Caching | None = Field(default=None, description="Prompt-cache breakpoints (anthropic-messages only).")
+
+    @model_validator(mode="after")
+    def _caching_only_for_anthropic(self) -> Self:
+        if self.caching is not None and self.protocol != "anthropic-messages":
+            raise ValueError(f"caching applies to anthropic-messages only, not {self.protocol}")
+        return self
+
+
+class StreamConfig(ModelConfig):
+    """Configuration for `otter model-stream stream`: a model, plus one turn's conversation."""
+
     system_message: str | None = Field(default=None, min_length=1, description="Instructions for the model.")
     tools: list[Tool] = Field(default_factory=list, description="Tools the model may call.")
     messages: list[Message] = Field(default_factory=list, description="The conversation so far, oldest first.")
@@ -188,7 +201,5 @@ class StreamConfig(BaseConfig):
     def _consistent(self) -> Self:
         if self.system_message is None and not self.messages:
             raise ValueError("give a system_message, messages, or both")
-        if self.caching is not None and self.protocol != "anthropic-messages":
-            raise ValueError(f"caching applies to anthropic-messages only, not {self.protocol}")
         check_conversation(self.messages, self.tools)
         return self

@@ -1,0 +1,83 @@
+{
+  "$defs": {
+    "Caching": {
+      "additionalProperties": false,
+      "description": "Where prompt-cache breakpoints go. anthropic-messages only: other protocols' providers\ncache on their own, and a config for them must leave this out.",
+      "properties": {
+        "conversation": {
+          "default": "none",
+          "description": "Automatic caching of the growing conversation: none, 5m or 1h.",
+          "enum": [
+            "none",
+            "5m",
+            "1h"
+          ],
+          "title": "Conversation",
+          "type": "string"
+        },
+        "system": {
+          "default": "none",
+          "description": "A breakpoint after tools and system_message: none, 5m or 1h.",
+          "enum": [
+            "none",
+            "5m",
+            "1h"
+          ],
+          "title": "System",
+          "type": "string"
+        }
+      },
+      "title": "Caching",
+      "type": "object"
+    },
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "A model, without any conversation: which protocol, and that protocol's own settings.\nModel files in local/model-stream/model/ hold one.",
+  "properties": {
+    "caching": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Caching"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Prompt-cache breakpoints (anthropic-messages only)."
+    },
+    "client": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "The protocol's ClientConfig: base_url, api_key (an ${ENV_VAR} reference), timeout, max_retries.",
+      "title": "Client",
+      "type": "object"
+    },
+    "protocol": {
+      "description": "The protocol to use, named after its package.",
+      "enum": [
+        "chat-completions",
+        "anthropic-messages"
+      ],
+      "title": "Protocol",
+      "type": "string"
+    },
+    "request": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "The protocol's RequestConfig without the conversation (no system, messages or tools).",
+      "title": "Request",
+      "type": "object"
+    }
+  },
+  "required": [
+    "protocol",
+    "client",
+    "request"
+  ],
+  "title": "ModelConfig",
+  "type": "object"
+}

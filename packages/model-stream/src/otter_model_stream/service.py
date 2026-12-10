@@ -4,15 +4,24 @@
         async for event in events:
             ...
 
+A `Model` streams turns of any conversation: `build_model(model_config)` gives one, and other
+packages (model-catalog, for one) give others. Code that runs conversations, such as an agent
+loop, takes a `Model` and never needs to know which protocol or settings are behind it:
+
+    model = build_model(model_config)
+    async with contextlib.aclosing(model.stream(system_message=..., messages=..., tools=...)) as events:
+        ...
+
 Each protocol has an adapter with two halves: `prepare` turns the neutral conversation into the
 protocol package's own StreamConfig (checked there), and the protocol's events are turned into
 neutral ones as they arrive. The protocol packages do the actual streaming.
 """
 
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
-from typing import Literal
+from dataclasses import dataclass
+from typing import Literal, Protocol
 
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
@@ -28,6 +37,7 @@ from otter_core.errors import OtterError
 from otter_model_stream.config import (
     AssistantMessage,
     Caching,
+    ModelConfig,
     ReasoningBlock,
     StreamConfig,
     TextBlock,
@@ -53,7 +63,17 @@ from otter_model_stream.events import (
     Usage,
 )
 
-__all__ = ["Client", "ModelStreamError", "PreparedConfig", "prepare", "stream"]
+__all__ = [
+    "Client",
+    "ConfigModel",
+    "ConversationMessage",
+    "Model",
+    "ModelStreamError",
+    "PreparedConfig",
+    "build_model",
+    "prepare",
+    "stream",
+]
 
 PreparedConfig = ChatStreamConfig | AnthropicStreamConfig
 """A protocol package's own StreamConfig, ready for its service."""
@@ -71,6 +91,69 @@ JsonObject = dict[str, JsonValue]
 
 class ModelStreamError(OtterError):
     """The neutral config can't be expressed in its protocol, or the protocol's settings are invalid."""
+
+
+ConversationMessage = UserMessage | AssistantMessage | ToolMessage
+"""A message of the neutral conversation."""
+
+
+class Model(Protocol):
+    """Something that streams one turn of a conversation as neutral events. Wrap the result in
+    contextlib.aclosing so the HTTP stream closes as soon as you stop reading."""
+
+    def stream(
+        self,
+        *,
+        system_message: str | None,
+        messages: Sequence[ConversationMessage],
+        tools: Sequence[Tool] = (),
+    ) -> AsyncGenerator[StreamEvent]: ...
+
+
+@dataclass(frozen=True)
+class ConfigModel:
+    """The Model a ModelConfig describes. Build it with `build_model`, which checks its settings."""
+
+    config: ModelConfig
+    client: Client | None = None
+
+    def stream_config(
+        self,
+        *,
+        system_message: str | None,
+        messages: Sequence[ConversationMessage],
+        tools: Sequence[Tool] = (),
+    ) -> StreamConfig:
+        """The StreamConfig for one turn: this model, plus the conversation."""
+        try:
+            return StreamConfig.model_validate(
+                {
+                    **self.config.model_dump(),
+                    "system_message": system_message,
+                    "messages": list(messages),
+                    "tools": list(tools),
+                }
+            )
+        except ValidationError as exc:
+            raise ModelStreamError(f"invalid conversation: {exc}") from exc
+
+    def stream(
+        self,
+        *,
+        system_message: str | None,
+        messages: Sequence[ConversationMessage],
+        tools: Sequence[Tool] = (),
+    ) -> AsyncGenerator[StreamEvent]:
+        config = self.stream_config(system_message=system_message, messages=messages, tools=tools)
+        return stream(config, client=self.client)
+
+
+def build_model(config: ModelConfig, *, client: Client | None = None) -> ConfigModel:
+    """The Model `config` describes. Its settings are checked against the protocol's own config
+    now, so a mistake (or an unset API key) fails here rather than on the first turn."""
+    model = ConfigModel(config, client)
+    prepare(model.stream_config(system_message=None, messages=[UserMessage(role="user", content="(settings check)")]))
+    return model
 
 
 def prepare(config: StreamConfig) -> PreparedConfig:

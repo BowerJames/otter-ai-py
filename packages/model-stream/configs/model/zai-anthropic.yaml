@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=../../src/otter_model_stream/schemas/ModelConfig.schema.json
+#
+# Reference ModelConfig (tracked): Z.ai over its Anthropic endpoint, with thinking and caching.
+# Copy into local/model-stream/model/ to use. A model holds no conversation.
+
+protocol: anthropic-messages               # chat-completions | anthropic-messages
+
+client:                                    # that protocol's ClientConfig
+  base_url: https://api.z.ai/api/anthropic
+  api_key: ${ZAI_CODING_API_KEY}
+  timeout: 120
+
+request:                                   # that protocol's RequestConfig, without the conversation
+  model: glm-5.4
+  max_tokens: 4096
+  thinking: {type: enabled, budget_tokens: 2048}
+
+caching: {system: 1h, conversation: 1h}    # anthropic-messages only

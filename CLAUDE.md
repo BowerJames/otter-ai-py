@@ -122,14 +122,16 @@ packages/
 ├── anthropic-messages/  otter-anthropic-messages  streams Anthropic Messages API turns via the
 │              anthropic SDK (content blocks, thinking signatures, prompt-cache breakpoints)
 ├── model-stream/  otter-model-stream  one turn through any protocol, with the conversation and
-│              events in one neutral shape; an adapter per protocol over the two packages above
+│              events in one neutral shape; an adapter per protocol over the two packages above;
+│              owns the `Model` interface (ModelConfig + build_model gives one)
 └── model-catalog/  otter-model-catalog  builds model-stream streams from models.dev data by
                provider, model, protocol and thinking level; the reference for a package that
                uses another package, and for package data (built-in providers/)
 ```
 
-Agent-facing code should stream through `model-stream` (or `model-catalog`), not a protocol
-package: only they keep the conversation the same whatever the protocol. A new protocol is a
+Agent-facing code should take a `model-stream` `Model` (`model.stream(system_message=...,
+messages=..., tools=...)`), not a protocol package: only it keeps the conversation the same
+whatever the protocol, and the caller never needs to know which settings are behind it. A new protocol is a
 new protocol package plus an adapter in `model-stream`.
 
 ## Package anatomy (copy packages/example)
