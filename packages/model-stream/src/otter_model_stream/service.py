@@ -4,13 +4,15 @@
         async for event in events:
             ...
 
-A `Model` streams turns of any conversation: `build_model(model_config)` gives one, and other
-packages (model-catalog, for one) give others. Code that runs conversations, such as an agent
-loop, takes a `Model` and never needs to know which protocol or settings are behind it:
+`build_model(model_config)` gives a model that streams turns of any conversation, so code that
+runs conversations never needs to know which protocol or settings are behind it:
 
     model = build_model(model_config)
     async with contextlib.aclosing(model.stream(system_message=..., messages=..., tools=...)) as events:
         ...
+
+The interface such code expects is its own to declare (agent-loop's `Model`, for one); this
+package only provides models that fit it.
 
 Each protocol has an adapter with two halves: `prepare` turns the neutral conversation into the
 protocol package's own StreamConfig (checked there), and the protocol's events are turned into
@@ -21,7 +23,7 @@ import json
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal
 
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
@@ -67,7 +69,6 @@ __all__ = [
     "Client",
     "ConfigModel",
     "ConversationMessage",
-    "Model",
     "ModelStreamError",
     "PreparedConfig",
     "build_model",
@@ -97,22 +98,10 @@ ConversationMessage = UserMessage | AssistantMessage | ToolMessage
 """A message of the neutral conversation."""
 
 
-class Model(Protocol):
-    """Something that streams one turn of a conversation as neutral events. Wrap the result in
-    contextlib.aclosing so the HTTP stream closes as soon as you stop reading."""
-
-    def stream(
-        self,
-        *,
-        system_message: str | None,
-        messages: Sequence[ConversationMessage],
-        tools: Sequence[Tool] = (),
-    ) -> AsyncGenerator[StreamEvent]: ...
-
-
 @dataclass(frozen=True)
 class ConfigModel:
-    """The Model a ModelConfig describes. Build it with `build_model`, which checks its settings."""
+    """The model a ModelConfig describes. Build it with `build_model`, which checks its settings.
+    `stream(...)` streams one turn of a conversation; wrap the result in contextlib.aclosing."""
 
     config: ModelConfig
     client: Client | None = None
@@ -149,7 +138,7 @@ class ConfigModel:
 
 
 def build_model(config: ModelConfig, *, client: Client | None = None) -> ConfigModel:
-    """The Model `config` describes. Its settings are checked against the protocol's own config
+    """The model `config` describes. Its settings are checked against the protocol's own config
     now, so a mistake (or an unset API key) fails here rather than on the first turn."""
     model = ConfigModel(config, client)
     prepare(model.stream_config(system_message=None, messages=[UserMessage(role="user", content="(settings check)")]))

@@ -9,7 +9,7 @@ import pytest
 from otter_core.config import ConfigError, load_config
 from otter_model_stream.config import ModelConfig, Tool, UserMessage
 from otter_model_stream.events import Finish, TextDelta
-from otter_model_stream.service import Model, ModelStreamError, build_model
+from otter_model_stream.service import ModelStreamError, build_model
 
 CONFIGS = Path(__file__).parents[1] / "configs" / "model"
 FIXTURE = Path(__file__).parent / "fixtures" / "zai_tool_use.sse"
@@ -20,8 +20,7 @@ ANTHROPIC = {"protocol": "anthropic-messages", "client": CLIENT, "request": {"mo
 @pytest.mark.parametrize("path", sorted(CONFIGS.glob("*.yaml")), ids=lambda p: p.name)
 def test_reference_models_load_and_build(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ZAI_CODING_API_KEY", "test-key")
-    model: Model = build_model(load_config(path, ModelConfig))
-    assert model is not None
+    assert build_model(load_config(path, ModelConfig)).config.protocol
 
 
 def test_a_model_file_holds_no_conversation(tmp_path: Path) -> None:
@@ -67,7 +66,7 @@ async def test_a_model_streams_any_conversation() -> None:
 
     client = AsyncAnthropic(base_url="https://llm.test", api_key="k", max_retries=0,
                             http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
-    model: Model = build_model(ModelConfig.model_validate({**ANTHROPIC, "caching": {"system": "1h"}}), client=client)
+    model = build_model(ModelConfig.model_validate({**ANTHROPIC, "caching": {"system": "1h"}}), client=client)
     weather = Tool(name="get_weather", parameters={"type": "object"})
 
     for question in ("first?", "second?"):

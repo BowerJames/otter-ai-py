@@ -1,0 +1,292 @@
+import asyncio
+import json
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import aclosing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+from anthropic import AsyncAnthropic
+from pydantic import JsonValue
+
+from otter_agent_loop.config import Limits
+from otter_agent_loop.events import Done, LoopEvent, ToolResult, Transcript, TurnStart
+from otter_agent_loop.interfaces import ConversationMessage, Model, Tool, ToolDefinition, ToolOutput
+from otter_agent_loop.service import AgentLoopError, run
+from otter_model_stream.config import AssistantMessage, ModelConfig, TextBlock, ToolMessage, UserMessage
+from otter_model_stream.events import (
+    Finish,
+    Message,
+    ReplyBlock,
+    ReplyMessage,
+    ReplyText,
+    ReplyToolCall,
+    StreamEvent,
+    TextDelta,
+    ToolCall,
+    Usage,
+)
+from otter_model_stream.service import build_model
+
+FIXTURES = Path(__file__).parent / "fixtures"
+ASK = [UserMessage(role="user", content="Is it warmer in Paris or Tokyo?")]
+
+
+# --- a scripted model and simple tools -------------------------------------------------------
+
+
+def answer(text: str, usage: Usage | None = None) -> list[StreamEvent]:
+    return [
+        TextDelta(text=text),
+        Message(message=ReplyMessage(content=[ReplyText(text=text)])),
+        Finish(reason="stop", provider_reason="end_turn", usage=usage),
+    ]
+
+
+def calls(*calls: tuple[str, str, dict[str, JsonValue] | str], usage: Usage | None = None) -> list[StreamEvent]:
+    blocks: list[ReplyBlock] = [ReplyToolCall(id=i, name=n, arguments=a) for i, n, a in calls]
+    return [
+        *(ToolCall(id=i, name=n, arguments=a) for i, n, a in calls),
+        Message(message=ReplyMessage(content=blocks)),
+        Finish(reason="tool_calls", provider_reason="tool_use", usage=usage),
+    ]
+
+
+@dataclass
+class ScriptedModel:
+    """Plays one scripted turn per call, keeping what it was given."""
+
+    turns: list[list[StreamEvent]]
+    seen: list[list[ConversationMessage]] = field(default_factory=list)
+    tools_seen: list[list[str]] = field(default_factory=list)
+    closed: int = 0
+
+    async def stream(
+        self,
+        *,
+        system_message: str | None,
+        messages: Sequence[ConversationMessage],
+        tools: Sequence[ToolDefinition] = (),
+    ) -> AsyncGenerator[StreamEvent]:
+        self.seen.append(list(messages))
+        self.tools_seen.append([tool.name for tool in tools])
+        try:
+            for event in self.turns[len(self.seen) - 1]:
+                yield event
+        finally:
+            self.closed += 1
+
+
+@dataclass
+class FunctionTool:
+    """A tool from a definition and an async function: the simplest provider there is."""
+
+    definition: ToolDefinition
+    function: Any
+    received: list[dict[str, JsonValue] | str] = field(default_factory=list)
+
+    async def __call__(self, arguments: dict[str, JsonValue] | str) -> ToolOutput:
+        self.received.append(arguments)
+        result: ToolOutput = await self.function(arguments)
+        return result
+
+
+def weather_tool(delays: dict[str, float] | None = None) -> FunctionTool:
+    temps = {"Paris": "14 °C, light rain", "Tokyo": "22 °C, clear"}
+
+    async def get_weather(arguments: dict[str, JsonValue] | str) -> ToolOutput:
+        parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
+        city = str(parsed.get("city"))
+        await asyncio.sleep((delays or {}).get(city, 0))
+        if city not in temps:
+            return ToolOutput(output=f"no weather for {city}", is_error=True)
+        return ToolOutput(output=f"{city}: {temps[city]}", details={"source": "test"})
+
+    definition = ToolDefinition(name="get_weather", parameters={"type": "object"})
+    return FunctionTool(definition, get_weather)
+
+
+async def collect(model: Model, tools: Sequence[Tool], limits: Limits | None = None) -> list[LoopEvent]:
+    async with aclosing(run(model, tools, system_message="Be brief.", messages=ASK, limits=limits)) as events:
+        return [event async for event in events]
+
+
+def of[T](events: Sequence[object], kind: type[T]) -> list[T]:
+    return [event for event in events if isinstance(event, kind)]
+
+
+# --- the loop --------------------------------------------------------------------------------
+
+
+async def test_a_turn_without_tool_calls_answers() -> None:
+    model = ScriptedModel([answer("Tokyo.")])
+    events = await collect(model, [weather_tool()])
+
+    assert isinstance(events[0], TurnStart) and events[0].turn == 1
+    assert TextDelta(text="Tokyo.") in events  # the model's own events pass through unchanged
+    [transcript] = of(events, Transcript)
+    assert transcript.messages[0] == ASK[0]
+    assert transcript.messages[1] == AssistantMessage(role="assistant", content=[TextBlock(type="text", text="Tokyo.")])
+    assert events[-1] == Done(reason="answered", turns=1)
+    assert model.tools_seen == [["get_weather"]]
+
+
+async def test_tool_calls_are_run_and_sent_back() -> None:
+    model = ScriptedModel([
+        calls(("c1", "get_weather", {"city": "Paris"}), ("c2", "get_weather", '{"city": "Tokyo"}')),
+        answer("Tokyo is warmer."),
+    ])
+    tool = weather_tool()
+    events = await collect(model, [tool])
+
+    assert tool.received == [{"city": "Paris"}, '{"city": "Tokyo"}']  # exactly as the model sent them
+    results = of(events, ToolResult)
+    assert [(r.id, r.output, r.is_error, r.details) for r in results] == [
+        ("c1", "Paris: 14 °C, light rain", False, {"source": "test"}),
+        ("c2", "Tokyo: 22 °C, clear", False, {"source": "test"}),
+    ]
+    second_turn = model.seen[1]
+    assert isinstance(second_turn[1], AssistantMessage) and len(second_turn[1].tool_calls()) == 2
+    assert second_turn[2:] == [
+        ToolMessage(role="tool", tool_call_id="c1", content="Paris: 14 °C, light rain"),
+        ToolMessage(role="tool", tool_call_id="c2", content="Tokyo: 22 °C, clear"),
+    ]
+    assert [type(e).__name__ for e in events if isinstance(e, TurnStart | ToolResult | Done)] == [
+        "TurnStart", "ToolResult", "ToolResult", "TurnStart", "Done",
+    ]
+    final = AssistantMessage(role="assistant", content=[TextBlock(type="text", text="Tokyo is warmer.")])
+    assert of(events, Transcript)[0].messages == [*second_turn, final]
+
+
+async def test_failures_go_back_to_the_model_as_errors() -> None:
+    async def slow(arguments: dict[str, JsonValue] | str) -> ToolOutput:
+        await asyncio.sleep(5)
+        return ToolOutput(output="late")
+
+    model = ScriptedModel([
+        calls(("c1", "get_weather", {"city": "Atlantis"}), ("c2", "lookup", {}), ("c3", "slow", {})),
+        answer("Sorry."),
+    ])
+    tools = [weather_tool(), FunctionTool(ToolDefinition(name="slow"), slow)]
+    events = await collect(model, tools, Limits(tool_timeout=0.05))
+
+    assert [(r.output, r.is_error) for r in of(events, ToolResult)] == [
+        ("no weather for Atlantis", True),
+        ("unknown tool 'lookup'; available tools: get_weather, slow", True),
+        ("the tool timed out after 0.05 seconds", True),
+    ]
+    assert all(isinstance(m, ToolMessage) and m.is_error for m in model.seen[1][2:])
+    assert events[-1] == Done(reason="answered", turns=2)
+
+
+async def test_calls_run_concurrently_up_to_the_limit_and_keep_their_order() -> None:
+    running = peak = 0
+
+    async def track(arguments: dict[str, JsonValue] | str) -> ToolOutput:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.02 if arguments == {"n": 0} else 0.01)
+        running -= 1
+        return ToolOutput(output=json.dumps(arguments))
+
+    batch: list[tuple[str, str, dict[str, JsonValue] | str]] = [(f"c{n}", "track", {"n": n}) for n in range(5)]
+    model = ScriptedModel([calls(*batch), answer("done")])
+    events = await collect(model, [FunctionTool(ToolDefinition(name="track"), track)], Limits(max_parallel_tools=2))
+
+    assert peak == 2
+    assert [r.id for r in of(events, ToolResult)] == ["c0", "c1", "c2", "c3", "c4"]
+
+
+async def test_max_turns_stops_the_run_with_a_transcript() -> None:
+    model = ScriptedModel([calls(("c1", "get_weather", {"city": "Paris"})), calls(("c2", "get_weather", {"city": "Paris"}))])
+    events = await collect(model, [weather_tool()], Limits(max_turns=2))
+
+    assert events[-1] == Done(reason="max_turns", turns=2)
+    transcript = of(events, Transcript)[0]
+    assert [m.role for m in transcript.messages] == ["user", "assistant", "tool", "assistant", "tool"]
+
+
+async def test_usage_is_summed_over_turns() -> None:
+    model = ScriptedModel([
+        calls(("c1", "get_weather", {"city": "Paris"}), usage=Usage(input_tokens=100, output_tokens=10, cache_read_tokens=80)),
+        answer("ok", usage=Usage(input_tokens=130, output_tokens=5, reasoning_tokens=3)),
+    ])
+    done = (await collect(model, [weather_tool()]))[-1]
+    assert isinstance(done, Done)
+    assert done.usage == Usage(input_tokens=230, output_tokens=15, cache_read_tokens=80, reasoning_tokens=3)
+
+
+async def test_a_tool_that_raises_stops_the_run() -> None:
+    async def broken(arguments: dict[str, JsonValue] | str) -> ToolOutput:
+        raise ZeroDivisionError("bug")
+
+    model = ScriptedModel([calls(("c1", "broken", {})), answer("never")])
+    with pytest.raises(ZeroDivisionError, match="bug"):
+        await collect(model, [FunctionTool(ToolDefinition(name="broken"), broken)])
+
+
+async def test_a_tool_must_return_a_tool_output() -> None:
+    async def wrong(arguments: dict[str, JsonValue] | str) -> Any:
+        return "just text"
+
+    model = ScriptedModel([calls(("c1", "wrong", {})), answer("never")])
+    with pytest.raises(TypeError, match="tool 'wrong' returned str, not a ToolOutput"):
+        await collect(model, [FunctionTool(ToolDefinition(name="wrong"), wrong)])
+
+
+async def test_tool_names_must_be_unique() -> None:
+    with pytest.raises(AgentLoopError, match="two tools are named 'get_weather'"):
+        await collect(ScriptedModel([answer("x")]), [weather_tool(), weather_tool()])
+
+
+async def test_a_turn_must_end_with_a_message_event() -> None:
+    model = ScriptedModel([[TextDelta(text="hi"), Finish(reason="stop", provider_reason="stop")]])
+    with pytest.raises(AgentLoopError, match="turn 1: the model's stream ended without a message event"):
+        await collect(model, [])
+
+
+async def test_stopping_early_closes_the_model_stream() -> None:
+    model = ScriptedModel([answer("Tokyo.")])
+    async with aclosing(run(model, [], system_message=None, messages=ASK)) as events:
+        async for event in events:
+            if isinstance(event, TextDelta):
+                break
+    assert model.closed == 1
+
+
+# --- with a real model -----------------------------------------------------------------------
+
+
+async def test_runs_model_streams_model() -> None:
+    """model-stream's model fits the loop's Model as it is: recorded Z.ai turns, a tool call
+    over the Anthropic protocol, then the answer."""
+    bodies: list[dict[str, Any]] = []
+    replies = iter(["zai_tool_use.sse", "zai_thinking_text.sse"])
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        content = (FIXTURES / next(replies)).read_bytes()
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=content)
+
+    client = AsyncAnthropic(base_url="https://llm.test", api_key="k", max_retries=0,
+                            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
+    config = ModelConfig.model_validate({
+        "protocol": "anthropic-messages",
+        "client": {"base_url": "https://llm.test", "api_key": "${AGENT_LOOP_TEST_KEY}"},
+        "request": {"model": "glm-5.4", "max_tokens": 4000},
+    })
+    model: Model = build_model(config, client=client)
+    tool = weather_tool()
+    tool.definition = ToolDefinition(name="get_weather", parameters={"type": "object", "properties": {"city": {"type": "string"}}})
+
+    events = await collect(model, [tool])
+
+    assert [r.output for r in of(events, ToolResult)] == ["Paris: 14 °C, light rain", "Tokyo: 22 °C, clear"]
+    assert bodies[0]["tools"][0]["name"] == "get_weather"
+    tool_results = bodies[1]["messages"][2]
+    assert tool_results["role"] == "user"
+    assert [block["type"] for block in tool_results["content"]] == ["tool_result", "tool_result"]
+    assert events[-1] == Done(reason="answered", turns=2, usage=of(events, Done)[0].usage)

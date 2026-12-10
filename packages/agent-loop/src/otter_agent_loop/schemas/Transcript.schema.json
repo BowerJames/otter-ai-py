@@ -1,0 +1,295 @@
+{
+  "$defs": {
+    "AssistantMessage": {
+      "additionalProperties": false,
+      "description": "An earlier model turn, as its `message` event gave it, or plain text.",
+      "properties": {
+        "content": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "reasoning": "#/$defs/ReasoningBlock",
+                    "text": "#/$defs/TextBlock",
+                    "tool_call": "#/$defs/ToolCallBlock"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/TextBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/ReasoningBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/ToolCallBlock"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "description": "Text, or text, reasoning and tool_call blocks in the order the model produced them.",
+          "title": "Content"
+        },
+        "role": {
+          "const": "assistant",
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "title": "AssistantMessage",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "ReasoningBlock": {
+      "additionalProperties": false,
+      "description": "The model's reasoning. Send it back as the `message` event gave it.",
+      "properties": {
+        "encrypted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Encrypted reasoning; only valid for `protocol`.",
+          "title": "Encrypted"
+        },
+        "protocol": {
+          "anyOf": [
+            {
+              "enum": [
+                "chat-completions",
+                "anthropic-messages"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The protocol that produced it.",
+          "title": "Protocol"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The API's signature; only valid for `protocol`.",
+          "title": "Signature"
+        },
+        "text": {
+          "default": "",
+          "description": "The reasoning text; empty when the API withheld it.",
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "reasoning",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ReasoningBlock",
+      "type": "object"
+    },
+    "TextBlock": {
+      "additionalProperties": false,
+      "description": "Text the model wrote.",
+      "properties": {
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "text",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "title": "TextBlock",
+      "type": "object"
+    },
+    "ToolCallBlock": {
+      "additionalProperties": false,
+      "description": "A tool call the model made.",
+      "properties": {
+        "arguments": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "A mapping, or JSON text exactly as the model produced it.",
+          "title": "Arguments"
+        },
+        "id": {
+          "description": "The call's id; the matching tool message refers to it.",
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "description": "The tool called.",
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool_call",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "name"
+      ],
+      "title": "ToolCallBlock",
+      "type": "object"
+    },
+    "ToolMessage": {
+      "additionalProperties": false,
+      "description": "The result of one tool call.",
+      "properties": {
+        "content": {
+          "description": "The result, as text (often JSON).",
+          "title": "Content",
+          "type": "string"
+        },
+        "is_error": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Mark the call as failed; the content says why.",
+          "title": "Is Error"
+        },
+        "role": {
+          "const": "tool",
+          "title": "Role",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "description": "Id of the tool call this answers.",
+          "minLength": 1,
+          "title": "Tool Call Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "tool_call_id",
+        "content"
+      ],
+      "title": "ToolMessage",
+      "type": "object"
+    },
+    "UserMessage": {
+      "additionalProperties": false,
+      "description": "A message from the user.",
+      "properties": {
+        "content": {
+          "description": "The message text.",
+          "minLength": 1,
+          "title": "Content",
+          "type": "string"
+        },
+        "role": {
+          "const": "user",
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "title": "UserMessage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The whole conversation after the run, in model-stream's input shape.",
+  "properties": {
+    "messages": {
+      "description": "Use as the next run's `messages` to continue.",
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "assistant": "#/$defs/AssistantMessage",
+            "tool": "#/$defs/ToolMessage",
+            "user": "#/$defs/UserMessage"
+          },
+          "propertyName": "role"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/UserMessage"
+          },
+          {
+            "$ref": "#/$defs/AssistantMessage"
+          },
+          {
+            "$ref": "#/$defs/ToolMessage"
+          }
+        ]
+      },
+      "title": "Messages",
+      "type": "array"
+    },
+    "type": {
+      "const": "transcript",
+      "default": "transcript",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "messages"
+  ],
+  "title": "Transcript",
+  "type": "object"
+}

@@ -123,15 +123,17 @@ packages/
 │              anthropic SDK (content blocks, thinking signatures, prompt-cache breakpoints)
 ├── model-stream/  otter-model-stream  one turn through any protocol, with the conversation and
 │              events in one neutral shape; an adapter per protocol over the two packages above;
-│              owns the `Model` interface (ModelConfig + build_model gives one)
-└── model-catalog/  otter-model-catalog  builds model-stream streams from models.dev data by
-               provider, model, protocol and thinking level; the reference for a package that
-               uses another package, and for package data (built-in providers/)
+│              ModelConfig + build_model give a model for any conversation
+├── model-catalog/  otter-model-catalog  builds model-stream streams from models.dev data by
+│              provider, model, protocol and thinking level; the reference for a package that
+│              uses another package, and for package data (built-in providers/)
+└── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; no CLI yet; owns
+               the Model and Tool interfaces it consumes (interfaces.py)
 ```
 
-Agent-facing code should take a `model-stream` `Model` (`model.stream(system_message=...,
-messages=..., tools=...)`), not a protocol package: only it keeps the conversation the same
-whatever the protocol, and the caller never needs to know which settings are behind it. A new protocol is a
+Agent-facing code streams through model-stream (`model.stream(system_message=..., messages=...,
+tools=...)`), not a protocol package: only it keeps the conversation the same whatever the
+protocol, and the caller never needs to know which settings are behind it. A new protocol is a
 new protocol package plus an adapter in `model-stream`.
 
 ## Package anatomy (copy packages/example)
@@ -154,15 +156,22 @@ Entry points in pyproject.toml: `otter.cli` `<name> = "otter_<name>.cli:app"`, a
 `otter.schemas` `<name> = "otter_<name>.config"` plus, if present,
 `"<name>.events" = "otter_<name>.events"`. Every model in those modules' `__all__` gets a snapshot.
 
-Layers, enforced by import-linter: `cli -> render -> service -> config | events` (`render`
-and `events` optional). A layer may import the ones below it, never above; `config` and
-`events` sit side by side and must not import each other. `render.py` holds output
+Layers, enforced by import-linter: `cli -> render -> service -> config | events | interfaces`
+(all optional but `service` and `config`). A layer may import the ones below it, never above;
+`config`, `events` and `interfaces` sit side by side and must not import each other. A package
+without a command (like agent-loop, for now) has no `cli.py` and registers only `otter.schemas`
+entry points; add it to the import-linter contracts by hand, since the contract tests only
+find packages through their CLI.
+
+An interface belongs to the package that consumes it, in `interfaces.py`: Protocols for what it
+is given (agent-loop's `Model` and `Tool`) plus the data types providers must use
+(`ToolOutput`). Providers match the Protocols structurally and never import the consumer. `render.py` holds output
 formatting that other packages may reuse (chat-completions' text and JSON renderers).
 
 ## Packages using packages
 
-A package may import another package's `config`, `events`, `render` and `service`, never its
-`cli` (import-linter enforces it). Declare it as a workspace dependency. Build on the other
+A package may import another package's `config`, `events`, `interfaces`, `render` and
+`service`, never its `cli` (import-linter enforces it). Declare it as a workspace dependency. Build on the other
 package's models rather than copying them: model-catalog's config reuses model-stream's
 message, tool and caching models, and its service returns model-stream's `stream`.
 

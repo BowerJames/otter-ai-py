@@ -1,0 +1,41 @@
+{
+  "$defs": {
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "What a tool call produced. `output` and `is_error` go to the model; `details` never do.",
+  "properties": {
+    "details": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Anything else worth keeping (paths, exit codes, diffs); never sent to the model.",
+      "title": "Details"
+    },
+    "is_error": {
+      "default": false,
+      "description": "The call failed; `output` says why.",
+      "title": "Is Error",
+      "type": "boolean"
+    },
+    "output": {
+      "description": "The result the model sees, as text.",
+      "title": "Output",
+      "type": "string"
+    }
+  },
+  "required": [
+    "output"
+  ],
+  "title": "ToolOutput",
+  "type": "object"
+}

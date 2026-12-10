@@ -1,0 +1,108 @@
+{
+  "$defs": {
+    "Usage": {
+      "additionalProperties": false,
+      "description": "Token counts. `input_tokens` is the whole prompt, cached parts included, in every protocol.",
+      "properties": {
+        "cache_read_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Prompt tokens served from a cache.",
+          "title": "Cache Read Tokens"
+        },
+        "cache_write_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Prompt tokens written to a cache.",
+          "title": "Cache Write Tokens"
+        },
+        "input_tokens": {
+          "description": "The whole prompt, including tokens read from or written to a cache.",
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "description": "Tokens generated, reasoning included.",
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "reasoning_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Generated tokens spent reasoning, if reported.",
+          "title": "Reasoning Tokens"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "Usage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The end of the run. Always the last event.",
+  "properties": {
+    "reason": {
+      "description": "answered: the model's last turn called no tools; max_turns: the limit was reached.",
+      "enum": [
+        "answered",
+        "max_turns"
+      ],
+      "title": "Reason",
+      "type": "string"
+    },
+    "turns": {
+      "description": "Model turns taken.",
+      "minimum": 1,
+      "title": "Turns",
+      "type": "integer"
+    },
+    "type": {
+      "const": "done",
+      "default": "done",
+      "title": "Type",
+      "type": "string"
+    },
+    "usage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Usage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Token usage summed over every turn that reported it."
+    }
+  },
+  "required": [
+    "reason",
+    "turns"
+  ],
+  "title": "Done",
+  "type": "object"
+}

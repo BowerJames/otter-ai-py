@@ -51,6 +51,7 @@ root_packages = [
     "otter_anthropic_messages",
     "otter_model_stream",
     "otter_model_catalog",
+    "otter_agent_loop",
 ]
 
 [[tool.importlinter.contracts]]
@@ -64,6 +65,7 @@ forbidden_modules = [
     "otter_anthropic_messages",
     "otter_model_stream",
     "otter_model_catalog",
+    "otter_agent_loop",
 ]
 
 [[tool.importlinter.contracts]]
@@ -76,6 +78,7 @@ forbidden_modules = [
     "otter_anthropic_messages",
     "otter_model_stream",
     "otter_model_catalog",
+    "otter_agent_loop",
 ]
 
 [[tool.importlinter.contracts]]
@@ -87,13 +90,14 @@ source_modules = [
     "otter_anthropic_messages",
     "otter_model_stream",
     "otter_model_catalog",
+    "otter_agent_loop",
 ]
 forbidden_modules = ["otter_cli"]
 
 [[tool.importlinter.contracts]]
-name = "Packages use each other only through config, events, render and service, never cli"
+name = "Packages use each other only through config, events, interfaces, render and service, never cli"
 type = "forbidden"
-source_modules = ["otter_model_stream", "otter_model_catalog"]
+source_modules = ["otter_model_stream", "otter_model_catalog", "otter_agent_loop"]
 forbidden_modules = [
     "otter_chat_completions.cli",
     "otter_anthropic_messages.cli",
@@ -108,11 +112,12 @@ source_modules = [
     "otter_anthropic_messages",
     "otter_model_stream",
     "otter_model_catalog",
+    "otter_agent_loop",
 ]
 forbidden_modules = ["otter_example"]
 
 [[tool.importlinter.contracts]]
-name = "Each package is layered: cli -> render -> service -> config | events (render and events optional)"
+name = "Each package is layered: cli -> render -> service -> config | events | interfaces (all but cli, service, config optional)"
 type = "layers"
 containers = [
     "otter_example",
@@ -120,5 +125,6 @@ containers = [
     "otter_anthropic_messages",
     "otter_model_stream",
     "otter_model_catalog",
+    "otter_agent_loop",
 ]
-layers = ["cli", "(render)", "service", "config | (events)"]
+layers = ["(cli)", "(render)", "service", "config | (events) | (interfaces)"]
