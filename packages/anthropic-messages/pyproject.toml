@@ -1,0 +1,24 @@
+[project]
+name = "otter-anthropic-messages"
+version = "0.1.0"
+description = "Stream messages from any Anthropic Messages-compatible API"
+requires-python = ">=3.13"
+dependencies = [
+    "anthropic>=2.19,<3",
+    "cyclopts>=5.7,<6",
+    "otter-core",
+]
+
+[project.entry-points."otter.cli"]
+anthropic-messages = "otter_anthropic_messages.cli:app"
+
+[project.entry-points."otter.schemas"]
+anthropic-messages = "otter_anthropic_messages.config"
+"anthropic-messages.events" = "otter_anthropic_messages.events"
+
+[tool.uv.sources]
+otter-core = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"

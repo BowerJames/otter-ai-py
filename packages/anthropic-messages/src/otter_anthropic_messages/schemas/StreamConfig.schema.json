@@ -1,0 +1,851 @@
+{
+  "$defs": {
+    "AssistantMessage": {
+      "additionalProperties": false,
+      "description": "An earlier model turn, or the start of one to continue (a prefill, as the last message).",
+      "properties": {
+        "content": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "redacted_thinking": "#/$defs/RedactedThinkingBlock",
+                    "text": "#/$defs/TextBlock",
+                    "thinking": "#/$defs/ThinkingBlock",
+                    "tool_use": "#/$defs/ToolUseBlock"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/TextBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/ThinkingBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/RedactedThinkingBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/ToolUseBlock"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "description": "A string, or a list of text, thinking, redacted_thinking and tool_use blocks.",
+          "title": "Content"
+        },
+        "role": {
+          "const": "assistant",
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "title": "AssistantMessage",
+      "type": "object"
+    },
+    "CacheControl": {
+      "additionalProperties": false,
+      "description": "A prompt-cache breakpoint: the prompt up to and including this point is cached.",
+      "properties": {
+        "ttl": {
+          "anyOf": [
+            {
+              "enum": [
+                "5m",
+                "1h"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long the entry lives: 5m (the default when omitted) or 1h.",
+          "title": "Ttl"
+        },
+        "type": {
+          "const": "ephemeral",
+          "description": "The only cache type.",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "CacheControl",
+      "type": "object"
+    },
+    "ClientConfig": {
+      "additionalProperties": false,
+      "description": "How to reach the API: the arguments to `AsyncAnthropic(...)`.",
+      "properties": {
+        "api_key": {
+          "description": "API key, as an environment variable reference like ${ANTHROPIC_API_KEY}.",
+          "pattern": "^\\$\\{[A-Z_][A-Z0-9_]*\\}$",
+          "title": "Api Key",
+          "type": "string"
+        },
+        "base_url": {
+          "description": "Base URL of the Messages API, without /v1/messages.",
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Base Url",
+          "type": "string"
+        },
+        "max_retries": {
+          "default": 2,
+          "description": "Retries on connection errors, 429 and 5xx.",
+          "minimum": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "timeout": {
+          "default": 60,
+          "description": "Request timeout in seconds.",
+          "exclusiveMinimum": 0,
+          "title": "Timeout",
+          "type": "number"
+        }
+      },
+      "required": [
+        "base_url",
+        "api_key"
+      ],
+      "title": "ClientConfig",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "RedactedThinkingBlock": {
+      "additionalProperties": false,
+      "description": "Reasoning the API returned encrypted. Send it back exactly as received.",
+      "properties": {
+        "data": {
+          "description": "The encrypted reasoning.",
+          "title": "Data",
+          "type": "string"
+        },
+        "type": {
+          "const": "redacted_thinking",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ],
+      "title": "RedactedThinkingBlock",
+      "type": "object"
+    },
+    "RequestConfig": {
+      "additionalProperties": false,
+      "description": "What to ask for: the arguments to `messages.stream(...)`. Unset fields are not sent.",
+      "properties": {
+        "cache_control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Automatic caching: a breakpoint on the last cacheable block, moving forward as the conversation grows. Counts as one of the 4 breakpoints."
+        },
+        "extra_body": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Provider-specific fields, merged into the request body as-is.",
+          "title": "Extra Body",
+          "type": "object"
+        },
+        "max_tokens": {
+          "description": "Cap on generated tokens, thinking included; required by the API.",
+          "minimum": 1,
+          "title": "Max Tokens",
+          "type": "integer"
+        },
+        "messages": {
+          "description": "The conversation so far, oldest first.",
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "assistant": "#/$defs/AssistantMessage",
+                "user": "#/$defs/UserMessage"
+              },
+              "propertyName": "role"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/UserMessage"
+              },
+              {
+                "$ref": "#/$defs/AssistantMessage"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Messages",
+          "type": "array"
+        },
+        "model": {
+          "description": "The provider's model identifier.",
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "stop_sequences": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sequences that end generation.",
+          "title": "Stop Sequences"
+        },
+        "system": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "items": {
+                "$ref": "#/$defs/TextBlock"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Instructions: a string, or text blocks so one can be a cache breakpoint.",
+          "title": "System"
+        },
+        "thinking": {
+          "anyOf": [
+            {
+              "discriminator": {
+                "mapping": {
+                  "adaptive": "#/$defs/ThinkingAdaptive",
+                  "disabled": "#/$defs/ThinkingDisabled",
+                  "enabled": "#/$defs/ThinkingEnabled"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ThinkingEnabled"
+                },
+                {
+                  "$ref": "#/$defs/ThinkingAdaptive"
+                },
+                {
+                  "$ref": "#/$defs/ThinkingDisabled"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Thinking settings; omit for the model's default.",
+          "title": "Thinking"
+        },
+        "tool_choice": {
+          "anyOf": [
+            {
+              "discriminator": {
+                "mapping": {
+                  "any": "#/$defs/ToolChoiceAny",
+                  "auto": "#/$defs/ToolChoiceAuto",
+                  "none": "#/$defs/ToolChoiceNone",
+                  "tool": "#/$defs/ToolChoiceTool"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ToolChoiceAuto"
+                },
+                {
+                  "$ref": "#/$defs/ToolChoiceAny"
+                },
+                {
+                  "$ref": "#/$defs/ToolChoiceTool"
+                },
+                {
+                  "$ref": "#/$defs/ToolChoiceNone"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether and which tools the model must call.",
+          "title": "Tool Choice"
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Tool"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Tools the model may call.",
+          "title": "Tools"
+        }
+      },
+      "required": [
+        "model",
+        "max_tokens",
+        "messages"
+      ],
+      "title": "RequestConfig",
+      "type": "object"
+    },
+    "TextBlock": {
+      "additionalProperties": false,
+      "description": "Text, from the user or the model, or a part of the system prompt.",
+      "properties": {
+        "cache_control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Make this block a cache breakpoint."
+        },
+        "text": {
+          "description": "The text.",
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "text",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "title": "TextBlock",
+      "type": "object"
+    },
+    "ThinkingAdaptive": {
+      "additionalProperties": false,
+      "description": "The model decides how much to think.",
+      "properties": {
+        "display": {
+          "anyOf": [
+            {
+              "enum": [
+                "summarized",
+                "omitted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How thinking text is returned.",
+          "title": "Display"
+        },
+        "type": {
+          "const": "adaptive",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ThinkingAdaptive",
+      "type": "object"
+    },
+    "ThinkingBlock": {
+      "additionalProperties": false,
+      "description": "The model's reasoning in an earlier turn. Send it back exactly as the turn's `message` event gave it.",
+      "properties": {
+        "signature": {
+          "description": "The API's signature over the reasoning; must be sent back unchanged.",
+          "title": "Signature",
+          "type": "string"
+        },
+        "thinking": {
+          "description": "The reasoning text; empty when the API omits it.",
+          "title": "Thinking",
+          "type": "string"
+        },
+        "type": {
+          "const": "thinking",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "thinking",
+        "signature"
+      ],
+      "title": "ThinkingBlock",
+      "type": "object"
+    },
+    "ThinkingDisabled": {
+      "additionalProperties": false,
+      "description": "No thinking, where the model allows it.",
+      "properties": {
+        "type": {
+          "const": "disabled",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ThinkingDisabled",
+      "type": "object"
+    },
+    "ThinkingEnabled": {
+      "additionalProperties": false,
+      "description": "Thinking with a token budget.",
+      "properties": {
+        "budget_tokens": {
+          "description": "Tokens the model may think for; below max_tokens.",
+          "minimum": 1024,
+          "title": "Budget Tokens",
+          "type": "integer"
+        },
+        "display": {
+          "anyOf": [
+            {
+              "enum": [
+                "summarized",
+                "omitted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How thinking text is returned.",
+          "title": "Display"
+        },
+        "type": {
+          "const": "enabled",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "budget_tokens"
+      ],
+      "title": "ThinkingEnabled",
+      "type": "object"
+    },
+    "Tool": {
+      "additionalProperties": false,
+      "description": "A tool the model may call.",
+      "properties": {
+        "cache_control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Make this tool a cache breakpoint."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the tool does; the model uses it to decide when to call.",
+          "title": "Description"
+        },
+        "input_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "JSON Schema for the tool's input (an object).",
+          "title": "Input Schema",
+          "type": "object"
+        },
+        "name": {
+          "description": "Letters, digits, _ and -; at most 64 characters.",
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "strict": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ask the API to make inputs match the schema exactly.",
+          "title": "Strict"
+        }
+      },
+      "required": [
+        "name",
+        "input_schema"
+      ],
+      "title": "Tool",
+      "type": "object"
+    },
+    "ToolChoiceAny": {
+      "additionalProperties": false,
+      "description": "The model must call some tool.",
+      "properties": {
+        "disable_parallel_tool_use": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exactly one tool call per turn.",
+          "title": "Disable Parallel Tool Use"
+        },
+        "type": {
+          "const": "any",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ToolChoiceAny",
+      "type": "object"
+    },
+    "ToolChoiceAuto": {
+      "additionalProperties": false,
+      "description": "The model decides whether to call tools.",
+      "properties": {
+        "disable_parallel_tool_use": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "At most one tool call per turn.",
+          "title": "Disable Parallel Tool Use"
+        },
+        "type": {
+          "const": "auto",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ToolChoiceAuto",
+      "type": "object"
+    },
+    "ToolChoiceNone": {
+      "additionalProperties": false,
+      "description": "The model must not call tools.",
+      "properties": {
+        "type": {
+          "const": "none",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ToolChoiceNone",
+      "type": "object"
+    },
+    "ToolChoiceTool": {
+      "additionalProperties": false,
+      "description": "The model must call the named tool.",
+      "properties": {
+        "disable_parallel_tool_use": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exactly one tool call per turn.",
+          "title": "Disable Parallel Tool Use"
+        },
+        "name": {
+          "description": "The tool to call; one of request.tools.",
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name"
+      ],
+      "title": "ToolChoiceTool",
+      "type": "object"
+    },
+    "ToolResultBlock": {
+      "additionalProperties": false,
+      "description": "The result of one tool call, sent back to the model in a user message.",
+      "properties": {
+        "cache_control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Make this block a cache breakpoint."
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "$ref": "#/$defs/TextBlock"
+              },
+              "type": "array"
+            }
+          ],
+          "default": "",
+          "description": "The result, as text or text blocks.",
+          "title": "Content"
+        },
+        "is_error": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Mark the call as failed; the content says why.",
+          "title": "Is Error"
+        },
+        "tool_use_id": {
+          "description": "Id of the tool_use block this answers.",
+          "minLength": 1,
+          "title": "Tool Use Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "tool_use_id"
+      ],
+      "title": "ToolResultBlock",
+      "type": "object"
+    },
+    "ToolUseBlock": {
+      "additionalProperties": false,
+      "description": "A tool call the model made in an earlier turn.",
+      "properties": {
+        "cache_control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Make this block a cache breakpoint."
+        },
+        "id": {
+          "description": "The call's id; the matching tool_result refers to it.",
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "The call's arguments.",
+          "title": "Input",
+          "type": "object"
+        },
+        "name": {
+          "description": "The tool called.",
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool_use",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "name"
+      ],
+      "title": "ToolUseBlock",
+      "type": "object"
+    },
+    "UserMessage": {
+      "additionalProperties": false,
+      "description": "A user turn: text, or blocks (text and tool results).",
+      "properties": {
+        "content": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "text": "#/$defs/TextBlock",
+                    "tool_result": "#/$defs/ToolResultBlock"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/TextBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/ToolResultBlock"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "description": "A string, or a list of text and tool_result blocks. Tool results come first.",
+          "title": "Content"
+        },
+        "role": {
+          "const": "user",
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "title": "UserMessage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Configuration for `otter anthropic-messages stream`.",
+  "properties": {
+    "client": {
+      "$ref": "#/$defs/ClientConfig"
+    },
+    "request": {
+      "$ref": "#/$defs/RequestConfig"
+    }
+  },
+  "required": [
+    "client",
+    "request"
+  ],
+  "title": "StreamConfig",
+  "type": "object"
+}

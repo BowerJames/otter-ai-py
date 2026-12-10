@@ -119,6 +119,8 @@ packages/
 ├── example/   otter-example  reference package: copy its structure, don't depend on it
 ├── chat-completions/  otter-chat-completions  streams chat completions via the openai SDK;
 │              the reference for a package with output events and external I/O
+├── anthropic-messages/  otter-anthropic-messages  streams Anthropic Messages API turns via the
+│              anthropic SDK (content blocks, thinking signatures, prompt-cache breakpoints)
 └── chat-completions-catalog/  otter-chat-completions-catalog  builds chat-completions streams
                from models.dev data by provider, model and thinking level; the reference for a
                package that uses another package, and for package data (built-in providers/)

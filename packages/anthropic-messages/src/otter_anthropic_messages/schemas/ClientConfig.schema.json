@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "description": "How to reach the API: the arguments to `AsyncAnthropic(...)`.",
+  "properties": {
+    "api_key": {
+      "description": "API key, as an environment variable reference like ${ANTHROPIC_API_KEY}.",
+      "pattern": "^\\$\\{[A-Z_][A-Z0-9_]*\\}$",
+      "title": "Api Key",
+      "type": "string"
+    },
+    "base_url": {
+      "description": "Base URL of the Messages API, without /v1/messages.",
+      "format": "uri",
+      "maxLength": 2083,
+      "minLength": 1,
+      "title": "Base Url",
+      "type": "string"
+    },
+    "max_retries": {
+      "default": 2,
+      "description": "Retries on connection errors, 429 and 5xx.",
+      "minimum": 0,
+      "title": "Max Retries",
+      "type": "integer"
+    },
+    "timeout": {
+      "default": 60,
+      "description": "Request timeout in seconds.",
+      "exclusiveMinimum": 0,
+      "title": "Timeout",
+      "type": "number"
+    }
+  },
+  "required": [
+    "base_url",
+    "api_key"
+  ],
+  "title": "ClientConfig",
+  "type": "object"
+}

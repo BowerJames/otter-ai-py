@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "description": "No thinking, where the model allows it.",
+  "properties": {
+    "type": {
+      "const": "disabled",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type"
+  ],
+  "title": "ThinkingDisabled",
+  "type": "object"
+}

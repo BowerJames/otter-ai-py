@@ -1,0 +1,228 @@
+{
+  "$defs": {
+    "CacheControl": {
+      "additionalProperties": false,
+      "description": "A prompt-cache breakpoint: the prompt up to and including this point is cached.",
+      "properties": {
+        "ttl": {
+          "anyOf": [
+            {
+              "enum": [
+                "5m",
+                "1h"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long the entry lives: 5m (the default when omitted) or 1h.",
+          "title": "Ttl"
+        },
+        "type": {
+          "const": "ephemeral",
+          "description": "The only cache type.",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "CacheControl",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "RedactedThinkingBlock": {
+      "additionalProperties": false,
+      "description": "Reasoning the API returned encrypted. Send it back exactly as received.",
+      "properties": {
+        "data": {
+          "description": "The encrypted reasoning.",
+          "title": "Data",
+          "type": "string"
+        },
+        "type": {
+          "const": "redacted_thinking",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ],
+      "title": "RedactedThinkingBlock",
+      "type": "object"
+    },
+    "TextBlock": {
+      "additionalProperties": false,
+      "description": "Text, from the user or the model, or a part of the system prompt.",
+      "properties": {
+        "cache_control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Make this block a cache breakpoint."
+        },
+        "text": {
+          "description": "The text.",
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "text",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "title": "TextBlock",
+      "type": "object"
+    },
+    "ThinkingBlock": {
+      "additionalProperties": false,
+      "description": "The model's reasoning in an earlier turn. Send it back exactly as the turn's `message` event gave it.",
+      "properties": {
+        "signature": {
+          "description": "The API's signature over the reasoning; must be sent back unchanged.",
+          "title": "Signature",
+          "type": "string"
+        },
+        "thinking": {
+          "description": "The reasoning text; empty when the API omits it.",
+          "title": "Thinking",
+          "type": "string"
+        },
+        "type": {
+          "const": "thinking",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "thinking",
+        "signature"
+      ],
+      "title": "ThinkingBlock",
+      "type": "object"
+    },
+    "ToolUseBlock": {
+      "additionalProperties": false,
+      "description": "A tool call the model made in an earlier turn.",
+      "properties": {
+        "cache_control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Make this block a cache breakpoint."
+        },
+        "id": {
+          "description": "The call's id; the matching tool_result refers to it.",
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "The call's arguments.",
+          "title": "Input",
+          "type": "object"
+        },
+        "name": {
+          "description": "The tool called.",
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool_use",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "name"
+      ],
+      "title": "ToolUseBlock",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "An earlier model turn, or the start of one to continue (a prefill, as the last message).",
+  "properties": {
+    "content": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "redacted_thinking": "#/$defs/RedactedThinkingBlock",
+                "text": "#/$defs/TextBlock",
+                "thinking": "#/$defs/ThinkingBlock",
+                "tool_use": "#/$defs/ToolUseBlock"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TextBlock"
+              },
+              {
+                "$ref": "#/$defs/ThinkingBlock"
+              },
+              {
+                "$ref": "#/$defs/RedactedThinkingBlock"
+              },
+              {
+                "$ref": "#/$defs/ToolUseBlock"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      ],
+      "description": "A string, or a list of text, thinking, redacted_thinking and tool_use blocks.",
+      "title": "Content"
+    },
+    "role": {
+      "const": "assistant",
+      "title": "Role",
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "content"
+  ],
+  "title": "AssistantMessage",
+  "type": "object"
+}

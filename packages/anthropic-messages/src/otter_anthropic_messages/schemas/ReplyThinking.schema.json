@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "signature": {
+      "title": "Signature",
+      "type": "string"
+    },
+    "thinking": {
+      "title": "Thinking",
+      "type": "string"
+    },
+    "type": {
+      "const": "thinking",
+      "default": "thinking",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "thinking",
+    "signature"
+  ],
+  "title": "ReplyThinking",
+  "type": "object"
+}

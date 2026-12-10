@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "data": {
+      "title": "Data",
+      "type": "string"
+    },
+    "type": {
+      "const": "redacted_thinking",
+      "default": "redacted_thinking",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "data"
+  ],
+  "title": "ReplyRedactedThinking",
+  "type": "object"
+}

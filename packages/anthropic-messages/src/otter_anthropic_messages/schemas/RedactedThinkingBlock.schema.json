@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "description": "Reasoning the API returned encrypted. Send it back exactly as received.",
+  "properties": {
+    "data": {
+      "description": "The encrypted reasoning.",
+      "title": "Data",
+      "type": "string"
+    },
+    "type": {
+      "const": "redacted_thinking",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "title": "RedactedThinkingBlock",
+  "type": "object"
+}

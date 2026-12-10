@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "description": "The next piece of a text block.",
+  "properties": {
+    "index": {
+      "description": "Which content block of the turn it belongs to.",
+      "minimum": 0,
+      "title": "Index",
+      "type": "integer"
+    },
+    "text": {
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    },
+    "type": {
+      "const": "text",
+      "default": "text",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "index",
+    "text"
+  ],
+  "title": "TextDelta",
+  "type": "object"
+}

@@ -1,0 +1,71 @@
+{
+  "$defs": {
+    "CacheControl": {
+      "additionalProperties": false,
+      "description": "A prompt-cache breakpoint: the prompt up to and including this point is cached.",
+      "properties": {
+        "ttl": {
+          "anyOf": [
+            {
+              "enum": [
+                "5m",
+                "1h"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long the entry lives: 5m (the default when omitted) or 1h.",
+          "title": "Ttl"
+        },
+        "type": {
+          "const": "ephemeral",
+          "description": "The only cache type.",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "CacheControl",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Text, from the user or the model, or a part of the system prompt.",
+  "properties": {
+    "cache_control": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CacheControl"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Make this block a cache breakpoint."
+    },
+    "text": {
+      "description": "The text.",
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    },
+    "type": {
+      "const": "text",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "text"
+  ],
+  "title": "TextBlock",
+  "type": "object"
+}

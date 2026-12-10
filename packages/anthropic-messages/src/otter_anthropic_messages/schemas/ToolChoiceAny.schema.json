@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "description": "The model must call some tool.",
+  "properties": {
+    "disable_parallel_tool_use": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Exactly one tool call per turn.",
+      "title": "Disable Parallel Tool Use"
+    },
+    "type": {
+      "const": "any",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type"
+  ],
+  "title": "ToolChoiceAny",
+  "type": "object"
+}
