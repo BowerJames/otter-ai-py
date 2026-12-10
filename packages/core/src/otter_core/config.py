@@ -23,6 +23,7 @@ __all__ = [
     "command_config_path",
     "component_config_path",
     "load_config",
+    "resolve_component",
 ]
 
 
@@ -139,3 +140,14 @@ def load_config[ConfigT: BaseConfig](path: str | Path, model: type[ConfigT]) -> 
         return model.model_validate(data)
     except ValidationError as exc:
         raise ConfigError(f"{path}: {exc}") from exc
+
+
+def resolve_component[ConfigT: BaseConfig](
+    value: str | ConfigT, model: type[ConfigT], *, package: str, kind: str, root: Path | None = None
+) -> ConfigT:
+    """The component a config field gives: written inline it is returned as is; a name or a path
+    is found by `component_config_path` and loaded as `model`. Resolve components in `cli.py`,
+    so services are handed the loaded settings (or what they build)."""
+    if isinstance(value, str):
+        return load_config(component_config_path(value, package=package, kind=kind, root=root), model)
+    return value

@@ -9,7 +9,7 @@ Recording is on when, first match wins:
 Otherwise it is off, nothing is written, and no local root is needed. Each run gets a folder:
 
     <root>/runs/<package>/<command>/<YYYYMMDD-HHMMSS>-<config name>-<8 random chars>/
-        config.json     the loaded config; secrets appear as "**********"
+        config.json     the loaded config as given (defaults left out); secrets appear as "**********"
         events.jsonl    one event per line, flushed as each is recorded
         run.json        a RunRecord: argv, timings, status and error
     <root>/runs/latest  symlink to the most recent run
@@ -156,7 +156,7 @@ def open_run(
         started_at=started,
         status="running",
     )
-    _write_json(path / "config.json", config.model_dump(mode="json"))
+    _write_json(path / "config.json", config.model_dump(mode="json", exclude_unset=True))
     _write_record(path, record)
     point_latest(runs, path)
     if announce is not None:

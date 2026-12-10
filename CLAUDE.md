@@ -46,6 +46,15 @@ A **command config** is the arguments of one service call; a **component config*
 argument of a build function (model-stream's `ModelConfig` for `build_model`). Commands and
 components are written by hand, data by commands; only `otter dev runs clean` removes runs.
 
+A command config names each dependency it needs rather than repeating its settings:
+`model: glm-chat` loads `local/components/<package>/model/glm-chat.yaml` (a path works too), and
+a mapping in its place is the component written inline, checked against the same model. Type
+such a field `Annotated[str, Field(min_length=1)] | TheComponentConfig`. In `cli.py`, resolve it
+with `otter_core.config.resolve_component(value, TheComponentConfig, package=..., kind=...)`,
+put the loaded component back into the config (`config.model_copy(update=...)`) before
+`open_run`, so the run record holds the settings used and not just their name, and hand the
+service what the component builds. For now a package's commands name only its own components.
+
 ## Run records
 
 In this repo every command run is recorded, so its output can be explored afterwards. The
@@ -135,8 +144,8 @@ packages/
 ├── model-stream/  otter-model-stream  one turn through any protocol, with the conversation and
 │              events in one neutral shape; an adapter per protocol over the two packages above;
 │              ModelConfig + build_model give a model for any conversation
-├── model-catalog/  otter-model-catalog  builds model-stream streams from models.dev data by
-│              provider, model, protocol and thinking level; the reference for a package that
+├── model-catalog/  otter-model-catalog  builds models from models.dev data by provider, model,
+│              protocol and thinking level (a model component); the reference for a package that
 │              uses another package, and for package data (built-in providers/)
 └── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; no CLI yet; owns
                the Model and Tool interfaces it consumes (interfaces.py)
@@ -186,7 +195,7 @@ formatting that other packages may reuse (chat-completions' text and JSON render
 A package may import another package's `config`, `events`, `interfaces`, `render` and
 `service`, never its `cli` (import-linter enforces it). Declare it as a workspace dependency. Build on the other
 package's models rather than copying them: model-catalog's config reuses model-stream's
-message, tool and caching models, and its service returns model-stream's `stream`.
+message, tool and caching models, and the models it builds stream through model-stream.
 
 Data that ships with a package (like model-catalog's built-in `providers/*.yaml`) lives inside
 `src/otter_<name>/`, is tracked, and has a test that loads every file. Local component files

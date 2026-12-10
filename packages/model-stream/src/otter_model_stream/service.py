@@ -117,7 +117,7 @@ class ConfigModel:
         try:
             return StreamConfig.model_validate(
                 {
-                    **self.config.model_dump(),
+                    "model": self.config.model_dump(),
                     "system_message": system_message,
                     "messages": list(messages),
                     "tools": list(tools),
@@ -146,18 +146,22 @@ def build_model(config: ModelConfig, *, client: Client | None = None) -> ConfigM
 
 
 def prepare(config: StreamConfig) -> PreparedConfig:
-    """The protocol package's StreamConfig for `config`, checked by that package's own models."""
-    if reserved := sorted(RESERVED_REQUEST_KEYS[config.protocol] & config.request.keys()):
+    """The protocol package's StreamConfig for `config`, checked by that package's own models.
+    `config.model` must be the model's settings: a component reference is resolved first."""
+    if isinstance(config.model, str):
+        raise ModelStreamError(f"model {config.model!r} is a reference; load the component it names first")
+    settings = config.model
+    if reserved := sorted(RESERVED_REQUEST_KEYS[settings.protocol] & settings.request.keys()):
         raise ModelStreamError(
-            f"request sets {', '.join(reserved)}; for {config.protocol} these come from system_message, messages, "
+            f"request sets {', '.join(reserved)}; for {settings.protocol} these come from system_message, messages, "
             "tools and caching"
         )
     try:
-        if config.protocol == "chat-completions":
-            return ChatStreamConfig.model_validate(_chat_config(config))
-        return AnthropicStreamConfig.model_validate(_anthropic_config(config))
+        if settings.protocol == "chat-completions":
+            return ChatStreamConfig.model_validate(_chat_config(config, settings))
+        return AnthropicStreamConfig.model_validate(_anthropic_config(config, settings))
     except ValidationError as exc:
-        raise ModelStreamError(f"the {config.protocol} settings are invalid: {exc}") from exc
+        raise ModelStreamError(f"the {settings.protocol} settings are invalid: {exc}") from exc
 
 
 async def stream(
@@ -195,7 +199,7 @@ CHAT_FINISH: dict[str, FinishReason] = {
 }
 
 
-def _chat_config(config: StreamConfig) -> JsonObject:
+def _chat_config(config: StreamConfig, settings: ModelConfig) -> JsonObject:
     messages: list[JsonValue] = []
     if config.system_message is not None:
         messages.append({"role": "system", "content": config.system_message})
@@ -208,10 +212,10 @@ def _chat_config(config: StreamConfig) -> JsonObject:
                 messages.append({"role": "tool", "tool_call_id": message.tool_call_id, "content": content})
             case AssistantMessage():
                 messages.append(_chat_assistant(message))
-    request: JsonObject = {**config.request, "messages": messages}
+    request: JsonObject = {**settings.request, "messages": messages}
     if config.tools:
         request["tools"] = [{"type": "function", "function": _tool_fields(tool, "parameters")} for tool in config.tools]
-    return {"client": config.client, "request": request}
+    return {"client": settings.client, "request": request}
 
 
 def _chat_assistant(message: AssistantMessage) -> JsonObject:
@@ -287,14 +291,14 @@ ANTHROPIC_FINISH: dict[str, FinishReason] = {
 }
 
 
-def _anthropic_config(config: StreamConfig) -> JsonObject:
-    caching = config.caching or Caching()
+def _anthropic_config(config: StreamConfig, settings: ModelConfig) -> JsonObject:
+    caching = settings.caching or Caching()
     tools: list[JsonObject] = []
     for tool in config.tools:
         fields = _tool_fields(tool, "input_schema")
         fields.setdefault("input_schema", {"type": "object", "properties": {}})
         tools.append(fields)
-    request: JsonObject = {**config.request, "messages": _anthropic_messages(config.messages)}
+    request: JsonObject = {**settings.request, "messages": _anthropic_messages(config.messages)}
     system_marker = _cache_control(caching.system)
     if config.system_message is not None:
         system: JsonObject = {"type": "text", "text": config.system_message}
@@ -307,7 +311,7 @@ def _anthropic_config(config: StreamConfig) -> JsonObject:
         request["tools"] = list[JsonValue](tools)
     if (conversation_marker := _cache_control(caching.conversation)) is not None:
         request["cache_control"] = conversation_marker
-    return {"client": config.client, "request": request}
+    return {"client": settings.client, "request": request}
 
 
 def _anthropic_messages(messages: list[UserMessage | AssistantMessage | ToolMessage]) -> list[JsonValue]:

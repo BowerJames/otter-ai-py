@@ -1,13 +1,8 @@
 # yaml-language-server: $schema=../../../src/otter_model_catalog/schemas/CatalogStreamConfig.schema.json
 #
-# Reference CatalogStreamConfig: the follow-up turn, with the tool results.
+# Reference CatalogStreamConfig: the follow-up turn, with the tool results, on the same model.
 
-
-# catalog: default
-provider: zai-coding-plan
-model: glm-5.4
-protocol: anthropic-messages
-thinking: low
+model: zai-anthropic
 
 system_message: >-
   You have no knowledge of current weather. For any question about current weather,

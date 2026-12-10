@@ -83,6 +83,56 @@
       "type": "object"
     },
     "JsonValue": {},
+    "ModelConfig": {
+      "additionalProperties": false,
+      "description": "A model, without any conversation: which protocol, and that protocol's own settings.\nA model component: local/components/model-stream/model/<name>.yaml holds one.",
+      "properties": {
+        "caching": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caching"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Prompt-cache breakpoints (anthropic-messages only)."
+        },
+        "client": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "The protocol's ClientConfig: base_url, api_key (an ${ENV_VAR} reference), timeout, max_retries.",
+          "title": "Client",
+          "type": "object"
+        },
+        "protocol": {
+          "description": "The protocol to use, named after its package.",
+          "enum": [
+            "chat-completions",
+            "anthropic-messages"
+          ],
+          "title": "Protocol",
+          "type": "string"
+        },
+        "request": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "The protocol's RequestConfig without the conversation (no system, messages or tools).",
+          "title": "Request",
+          "type": "object"
+        }
+      },
+      "required": [
+        "protocol",
+        "client",
+        "request"
+      ],
+      "title": "ModelConfig",
+      "type": "object"
+    },
     "ReasoningBlock": {
       "additionalProperties": false,
       "description": "The model's reasoning. Send it back as the `message` event gave it.",
@@ -342,28 +392,8 @@
     }
   },
   "additionalProperties": false,
-  "description": "Configuration for `otter model-stream stream`: a model, plus one turn's conversation.",
+  "description": "Configuration for `otter model-stream stream`: which model, plus one turn's conversation.",
   "properties": {
-    "caching": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Caching"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Prompt-cache breakpoints (anthropic-messages only)."
-    },
-    "client": {
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
-      "description": "The protocol's ClientConfig: base_url, api_key (an ${ENV_VAR} reference), timeout, max_retries.",
-      "title": "Client",
-      "type": "object"
-    },
     "messages": {
       "description": "The conversation so far, oldest first.",
       "items": {
@@ -390,22 +420,18 @@
       "title": "Messages",
       "type": "array"
     },
-    "protocol": {
-      "description": "The protocol to use, named after its package.",
-      "enum": [
-        "chat-completions",
-        "anthropic-messages"
+    "model": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/ModelConfig"
+        }
       ],
-      "title": "Protocol",
-      "type": "string"
-    },
-    "request": {
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
-      "description": "The protocol's RequestConfig without the conversation (no system, messages or tools).",
-      "title": "Request",
-      "type": "object"
+      "description": "The model: a model component's name (in local/components/model-stream/model/) or path, or its settings written inline.",
+      "title": "Model"
     },
     "system_message": {
       "anyOf": [
@@ -431,9 +457,7 @@
     }
   },
   "required": [
-    "protocol",
-    "client",
-    "request"
+    "model"
   ],
   "title": "StreamConfig",
   "type": "object"

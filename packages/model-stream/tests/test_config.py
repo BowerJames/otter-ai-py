@@ -7,27 +7,46 @@ from pydantic import ValidationError
 from otter_anthropic_messages.config import StreamConfig as AnthropicStreamConfig
 from otter_chat_completions.config import StreamConfig as ChatStreamConfig
 from otter_core.config import load_config
-from otter_model_stream.config import StreamConfig
+from otter_model_stream.config import ModelConfig, StreamConfig
 from otter_model_stream.service import ModelStreamError, prepare
 
 CONFIGS = Path(__file__).parents[1] / "configs" / "commands" / "stream"
+COMPONENTS = Path(__file__).parents[1] / "configs" / "components" / "model"
 CLIENT = {"base_url": "https://llm.test", "api_key": "${MODEL_STREAM_TEST_KEY}"}
 CALL = {"type": "tool_call", "id": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}
 
 
+MODEL_KEYS = {"protocol", "client", "request", "caching"}
+
+
 def config(protocol: str = "chat-completions", **fields: Any) -> StreamConfig:
+    """A stream config; `protocol`, `client`, `request` and `caching` go into its inline model."""
     request = {"model": "m"} if protocol == "chat-completions" else {"model": "m", "max_tokens": 4000}
-    return StreamConfig.model_validate(
-        {"protocol": protocol, "client": CLIENT, "request": request,
-         "messages": [{"role": "user", "content": "hi"}], **fields}
-    )
+    model = {"protocol": protocol, "client": CLIENT, "request": request}
+    model |= {key: value for key, value in fields.items() if key in MODEL_KEYS}
+    rest = {key: value for key, value in fields.items() if key not in MODEL_KEYS}
+    return StreamConfig.model_validate({"model": model, "messages": [{"role": "user", "content": "hi"}], **rest})
 
 
 @pytest.mark.parametrize("path", sorted(CONFIGS.glob("*.yaml")), ids=lambda p: p.name)
 def test_reference_configs_load_and_prepare(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tracked stream configs name tracked model components, or write their model inline."""
     monkeypatch.setenv("ZAI_CODING_API_KEY", "test-key")
-    prepared = prepare(load_config(path, StreamConfig))
+    loaded = load_config(path, StreamConfig)
+    if isinstance(loaded.model, str):
+        loaded = loaded.model_copy(update={"model": load_config(COMPONENTS / f"{loaded.model}.yaml", ModelConfig)})
+    prepared = prepare(loaded)
     assert isinstance(prepared, ChatStreamConfig | AnthropicStreamConfig)
+
+
+def test_model_is_a_reference_or_inline_settings() -> None:
+    by_name = StreamConfig.model_validate({"model": "glm-chat", "messages": [{"role": "user", "content": "hi"}]})
+    assert by_name.model == "glm-chat"
+    assert isinstance(config().model, ModelConfig)
+    with pytest.raises(ModelStreamError, match="'glm-chat' is a reference; load the component it names first"):
+        prepare(by_name)
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        StreamConfig.model_validate({"protocol": "chat-completions", "model": "x", "messages": []})
 
 
 @pytest.mark.parametrize(
@@ -74,7 +93,9 @@ def test_an_unanswered_call_in_the_last_message_is_allowed() -> None:
 )
 def test_conversation_keys_in_request_are_refused(protocol: str, key: str) -> None:
     loaded = config(protocol)
-    bad = loaded.model_copy(update={"request": {**loaded.request, key: []}})
+    assert isinstance(loaded.model, ModelConfig)
+    settings = loaded.model.model_copy(update={"request": {**loaded.model.request, key: []}})
+    bad = loaded.model_copy(update={"model": settings})
     with pytest.raises(ModelStreamError, match=f"request sets {key}"):
         prepare(bad)
 

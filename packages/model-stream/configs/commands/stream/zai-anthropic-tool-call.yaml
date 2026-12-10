@@ -1,20 +1,22 @@
-# Reference config (tracked; copy into local/model-stream/stream/ to use): the same neutral
-# conversation, sent over the Anthropic Messages protocol with prompt caching.
+# Reference config (tracked; copy into local/commands/model-stream/stream/ to use): the same
+# neutral conversation over the Anthropic Messages protocol with prompt caching. The model is
+# written inline here; a component name (`model: zai-anthropic`) works the same way.
 
-protocol: anthropic-messages
+model:
+  protocol: anthropic-messages
 
-client:
-  base_url: https://api.z.ai/api/anthropic
-  api_key: ${ZAI_CODING_API_KEY}
-  timeout: 120
+  client:
+    base_url: https://api.z.ai/api/anthropic
+    api_key: ${ZAI_CODING_API_KEY}
+    timeout: 120
 
-request:
-  model: glm-5.4
-  max_tokens: 1024
-  thinking: {type: disabled}
+  request:
+    model: glm-5.4
+    max_tokens: 1024
+    thinking: {type: disabled}
 
-caching: {system: 1h, conversation: 1h}    # anthropic-messages only: none | 5m | 1h each;
-                                           # the adapter places the cache_control markers
+  caching: {system: 1h, conversation: 1h}    # anthropic-messages only: none | 5m | 1h each;
+                                             # the adapter places the cache_control markers
 
 system_message: >-
   You have no knowledge of current weather. For any question about current weather,

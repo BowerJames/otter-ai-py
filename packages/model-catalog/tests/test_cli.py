@@ -13,21 +13,31 @@ from otter_core.runs.recorder import RECORD_ENV_VAR
 from otter_model_catalog import service
 from otter_model_catalog.cli import PACKAGE, app
 from otter_model_catalog.events import Resolution, UpdateSummary
-from otter_model_catalog.service import META_FILE, SnapshotMeta
-from otter_model_stream.config import StreamConfig
+from otter_model_catalog.service import META_FILE, CatalogError, SnapshotMeta
+from otter_model_stream.config import ModelConfig, StreamConfig
 from otter_model_stream.events import Finish, StreamEvent, TextDelta
 
 EVENTS: list[StreamEvent] = [TextDelta(text="Hello"), Finish(reason="stop", provider_reason="stop")]
 
-STREAM = """
+COMPONENT = """
 provider: zai-coding-plan
 model: glm-5.4
 thinking: medium
+"""
+
+STREAM = """
+model: glm
 system_message: Be brief.
 messages:
   - role: user
     content: hi
 """
+
+
+def settings(config: StreamConfig) -> ModelConfig:
+    """The model settings a stream was sent with (the CLI always resolves its model)."""
+    assert isinstance(config.model, ModelConfig)
+    return config.model
 
 
 @pytest.fixture
@@ -37,6 +47,8 @@ def root(tmp_path: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
     shutil.copytree(data_dir, root / "data" / PACKAGE)
     (root / "commands" / PACKAGE / "stream").mkdir(parents=True)
     (root / "commands" / PACKAGE / "stream" / "hi.yaml").write_text(STREAM, encoding="utf-8")
+    (root / "components" / PACKAGE / "model").mkdir(parents=True)
+    (root / "components" / PACKAGE / "model" / "glm.yaml").write_text(COMPONENT, encoding="utf-8")
     monkeypatch.setenv(ROOT_ENV_VAR, str(root))
     return root
 
@@ -70,8 +82,8 @@ async def test_stream_prints_the_thinking_choice(
         "[model-catalog: chat-completions (models.dev) · thinking: medium → effort: high]\n[finish: stop (stop)]\n"
     )
     [config] = sent
-    assert config.protocol == "chat-completions"
-    assert config.request["reasoning_effort"] == "high"
+    assert settings(config).protocol == "chat-completions"
+    assert settings(config).request["reasoning_effort"] == "high"
     assert config.system_message == "Be brief."
 
 
@@ -99,26 +111,58 @@ async def test_stream_records_the_resolution_then_events(
     assert json.loads(lines[0])["type"] == "resolution"
     assert [json.loads(line)["type"] for line in lines[1:]] == ["text", "finish"]
     assert "sk-test" not in (run_dir / "events.jsonl").read_text()
+    recorded = json.loads((run_dir / "config.json").read_text())
+    assert recorded["model"]["provider"] == "zai-coding-plan"  # the component, in place of its name
 
 
-async def test_stream_applies_a_local_catalog_file(root: Path, sent: list[StreamConfig]) -> None:
+async def test_stream_takes_a_model_written_inline(root: Path, sent: list[StreamConfig]) -> None:
+    inline = "model: {provider: zai-coding-plan, model: glm-5.4, thinking: none}\n"
+    (root / "commands" / PACKAGE / "stream" / "hi.yaml").write_text(inline + STREAM.replace("model: glm\n", ""), encoding="utf-8")
+    await run("stream", "hi")
+    assert settings(sent[0]).request["reasoning_effort"] == "low"
+
+
+async def test_tool_support_is_checked_before_a_run_is_recorded(
+    root: Path, sent: list[StreamConfig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(RECORD_ENV_VAR, "1")
+    (root / "components" / PACKAGE / "model" / "glm.yaml").write_text(
+        COMPONENT + "catalog: {models: {zai-coding-plan: {glm-5.4: {tool_call: false}}}}\n", encoding="utf-8"
+    )
+    tools = "tools: [{name: get_weather}]\n"
+    (root / "commands" / PACKAGE / "stream" / "hi.yaml").write_text(STREAM + tools, encoding="utf-8")
+    with pytest.raises(CatalogError, match="does not support tool calls"):
+        await run("stream", "hi")
+    assert not sent and not (root / "runs").exists()
+
+
+async def test_stream_applies_a_local_catalog_file(
+    root: Path, sent: list[StreamConfig], monkeypatch: pytest.MonkeyPatch
+) -> None:
     (root / "components" / PACKAGE / "catalog").mkdir(parents=True)
     (root / "components" / PACKAGE / "catalog" / "mine.yaml").write_text(
         "providers:\n  zai-coding-plan:\n    protocols:\n      chat-completions:\n        request: {max_tokens: 77}\n",
         encoding="utf-8",
     )
-    (root / "commands" / PACKAGE / "stream" / "hi.yaml").write_text("catalog: mine\n" + STREAM, encoding="utf-8")
+    (root / "components" / PACKAGE / "model" / "glm.yaml").write_text("catalog: mine\n" + COMPONENT, encoding="utf-8")
+    monkeypatch.setenv(RECORD_ENV_VAR, "1")
     await run("stream", "hi")
-    assert sent[0].request["max_tokens"] == 77
+    assert settings(sent[0]).request["max_tokens"] == 77
+    [run_dir] = (root / "runs" / PACKAGE / "stream").iterdir()
+    recorded = json.loads((run_dir / "config.json").read_text())["model"]["catalog"]
+    assert recorded["providers"]["zai-coding-plan"]["protocols"]["chat-completions"]["request"] == {"max_tokens": 77}
 
 
 async def test_stream_over_a_chosen_protocol(
     root: Path, sent: list[StreamConfig], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (root / "commands" / PACKAGE / "stream" / "hi.yaml").write_text("protocol: anthropic-messages\n" + STREAM, encoding="utf-8")
+    (root / "components" / PACKAGE / "model" / "glm.yaml").write_text(
+        "protocol: anthropic-messages\n" + COMPONENT, encoding="utf-8"
+    )
     await run("stream", "hi")
-    assert sent[0].protocol == "anthropic-messages"
-    assert sent[0].caching is not None and sent[0].caching.system == "1h"
+    assert settings(sent[0]).protocol == "anthropic-messages"
+    caching = settings(sent[0]).caching
+    assert caching is not None and caching.system == "1h"
     assert "[model-catalog: anthropic-messages (asked for) · thinking: medium → effort: high (budget 4095)" in (
         capsys.readouterr().err
     )

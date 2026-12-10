@@ -1,8 +1,8 @@
 """The catalog: models.dev data plus provider settings, turned into model-stream streams.
 
     catalog = load_catalog(data_dir, local_catalog)                # paths come from cli.py
-    streamer = catalog.streamer("zai-coding-plan", "glm-5.4", protocol="anthropic-messages", thinking="medium")
-    async with aclosing(streamer(messages=[...], tools=[...], system_message="...")) as events:
+    model = catalog.build_model(model_component)                   # or catalog.model("zai-coding-plan", "glm-5.4", ...)
+    async with aclosing(model.stream(system_message="...", messages=[...], tools=[...])) as events:
         async for event in events:                                  # model-stream's neutral events
             ...
 
@@ -33,6 +33,7 @@ from otter_model_catalog.config import (
     JsonObject,
     BudgetTokens,
     CatalogFile,
+    CatalogModelConfig,
     ProtocolSettings,
     ProviderConfig,
     ProviderOverride,
@@ -42,15 +43,7 @@ from otter_model_catalog.config import (
 )
 from otter_model_catalog.events import Resolution, ThinkingChoice, UpdateSummary
 from otter_model_stream import service as model_stream
-from otter_model_stream.config import (
-    PROTOCOLS,
-    AssistantMessage,
-    Protocol,
-    StreamConfig,
-    Tool,
-    ToolMessage,
-    UserMessage,
-)
+from otter_model_stream.config import PROTOCOLS, ModelConfig, Protocol, StreamConfig, Tool
 from otter_model_stream.events import StreamEvent
 
 __all__ = [
@@ -62,7 +55,7 @@ __all__ = [
     "ModelInfo",
     "ProviderInfo",
     "SnapshotMeta",
-    "Streamer",
+    "CatalogModel",
     "builtin_providers",
     "load_catalog",
     "resolve_thinking",
@@ -463,7 +456,19 @@ class Catalog:
             return api.removesuffix("/").removesuffix("/v1") if protocol == "anthropic-messages" else api
         raise CatalogError(f"models.dev gives no {protocol} URL for {provider_id}; set protocols.{protocol}.base_url")
 
-    def streamer(
+    def build_model(self, config: CatalogModelConfig, *, client: model_stream.Client | None = None) -> "CatalogModel":
+        """The model a model component picks. Its `catalog` is not read here: it is the catalog
+        component this Catalog was loaded with (see load_catalog)."""
+        return self.model(
+            config.provider,
+            config.model,
+            protocol=config.protocol,
+            thinking=config.thinking,
+            overrides=config.overrides,
+            client=client,
+        )
+
+    def model(
         self,
         provider: str,
         model: str,
@@ -471,10 +476,11 @@ class Catalog:
         protocol: Protocol | None = None,
         thinking: ThinkingLevel | None = None,
         overrides: StreamOverrides | None = None,
-    ) -> "Streamer":
-        """Build the stream function for `provider`'s `model`. Settings are layered: the URL, the
-        protocol's settings, the thinking level, then `overrides`. The result is checked as the
-        protocol's own config now, so mistakes (or an unset API key) fail here."""
+        client: model_stream.Client | None = None,
+    ) -> "CatalogModel":
+        """Build `provider`'s `model`. Settings are layered: the URL, the protocol's settings, the
+        thinking level, then `overrides`. The result is checked as the protocol's own config now,
+        so mistakes (or an unset API key) fail here. `client` is a pre-built SDK client (tests)."""
         model_info = self.model_info(provider, model)
         config = self.provider_config(provider)
         chosen, reason = self.choose_protocol(provider, model, protocol)
@@ -483,7 +489,7 @@ class Catalog:
         if overrides.caching is not None and chosen != "anthropic-messages":
             raise CatalogError(f"caching applies to anthropic-messages only, not {chosen}")
 
-        client: dict[str, JsonValue] = {
+        client_settings: dict[str, JsonValue] = {
             "base_url": self.base_url(provider, model, chosen),
             "api_key": settings.api_key or config.api_key,
             **(settings.client.model_dump(exclude_none=True) if settings.client else {}),
@@ -501,71 +507,72 @@ class Catalog:
             max_tokens=max_tokens if isinstance(max_tokens, int) else None,
         )
         request = _deep_merge(request, patch)
-        client = _deep_merge(client, overrides.client)
+        client_settings = _deep_merge(client_settings, overrides.client)
         request = _deep_merge(request, overrides.request)
 
-        streamer = Streamer(
-            resolution=Resolution(
-                provider=provider,
-                model=model,
-                protocol=chosen,
-                protocol_reason=reason,
-                thinking=choice,
-                client=client,
-                request=request,
-                caching=overrides.caching or settings.caching,
-            ),
-            supports_tools=model_info.tool_call,
+        resolution = Resolution(
+            provider=provider,
+            model=model,
+            protocol=chosen,
+            protocol_reason=reason,
+            thinking=choice,
+            client=client_settings,
+            request=request,
+            caching=overrides.caching or settings.caching,
         )
-        streamer.config(messages=[UserMessage(role="user", content="(settings check)")])
-        return streamer
+        where = f"{provider}/{model} over {chosen}"
+        try:
+            model_config = ModelConfig(
+                protocol=chosen, client=client_settings, request=request, caching=resolution.caching
+            )
+            built = model_stream.build_model(model_config, client=client)
+        except (ValidationError, model_stream.ModelStreamError) as exc:
+            raise CatalogError(f"{where}: the built model settings are invalid: {exc}") from exc
+        return CatalogModel(resolution=resolution, supports_tools=model_info.tool_call, built=built)
 
 
 @dataclass(frozen=True)
-class Streamer:
-    """A stream function with its settings built in. Call it with the conversation."""
+class CatalogModel:
+    """A model built from the catalog: it streams any conversation as model-stream's neutral
+    events, with the settings `resolution` describes. Wrap `stream(...)` in contextlib.aclosing."""
 
     resolution: Resolution
     supports_tools: bool
+    built: model_stream.ConfigModel
 
-    def config(
+    @property
+    def settings(self) -> ModelConfig:
+        """The model-stream model component this model is: settings without a conversation."""
+        return self.built.config
+
+    def stream_config(
         self,
         *,
-        messages: Sequence[UserMessage | AssistantMessage | ToolMessage],
+        system_message: str | None,
+        messages: Sequence[model_stream.ConversationMessage],
         tools: Sequence[Tool] = (),
-        system_message: str | None = None,
     ) -> StreamConfig:
-        """The model-stream StreamConfig for one call, checked against its protocol."""
+        """The model-stream StreamConfig for one turn, checked against its protocol."""
         where = f"{self.resolution.provider}/{self.resolution.model}"
         if tools and not self.supports_tools:
             raise CatalogError(f"{where} does not support tool calls (models.dev tool_call: false)")
-        fields: dict[str, object] = {
-            "protocol": self.resolution.protocol,
-            "client": self.resolution.client,
-            "request": self.resolution.request,
-            "caching": self.resolution.caching,
-            "system_message": system_message,
-            "tools": list(tools),
-            "messages": list(messages),
-        }
         try:
-            config = StreamConfig.model_validate(fields)
+            config = self.built.stream_config(system_message=system_message, messages=messages, tools=tools)
             model_stream.prepare(config)
-        except (ValidationError, model_stream.ModelStreamError) as exc:
-            raise CatalogError(f"{where} over {self.resolution.protocol}: the built stream config is invalid: {exc}") from exc
+        except model_stream.ModelStreamError as exc:
+            raise CatalogError(f"{where} over {self.resolution.protocol}: {exc}") from exc
         return config
 
-    def __call__(
+    def stream(
         self,
         *,
-        messages: Sequence[UserMessage | AssistantMessage | ToolMessage],
+        system_message: str | None,
+        messages: Sequence[model_stream.ConversationMessage],
         tools: Sequence[Tool] = (),
-        system_message: str | None = None,
-        client: model_stream.Client | None = None,
     ) -> AsyncGenerator[StreamEvent]:
-        """Stream one turn as model-stream's neutral events. Wrap the result in contextlib.aclosing."""
-        config = self.config(messages=messages, tools=tools, system_message=system_message)
-        return model_stream.stream(config, client=client)
+        """Stream one turn as model-stream's neutral events."""
+        config = self.stream_config(system_message=system_message, messages=messages, tools=tools)
+        return model_stream.stream(config, client=self.built.client)
 
 
 # --- Thinking ------------------------------------------------------------------------------

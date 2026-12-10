@@ -37,14 +37,14 @@ Handler = Callable[[httpx2.Request], httpx2.Response]
 
 def chat_config(**fields: Any) -> StreamConfig:
     return StreamConfig.model_validate(
-        {"protocol": "chat-completions", "client": CLIENT, "request": {"model": "m"},
+        {"model": {"protocol": "chat-completions", "client": CLIENT, "request": {"model": "m"}},
          "messages": [{"role": "user", "content": "hi"}], **fields}
     )
 
 
 def anthropic_config(**fields: Any) -> StreamConfig:
     return StreamConfig.model_validate(
-        {"protocol": "anthropic-messages", "client": CLIENT, "request": {"model": "m", "max_tokens": 4000},
+        {"model": {"protocol": "anthropic-messages", "client": CLIENT, "request": {"model": "m", "max_tokens": 4000}},
          "messages": [{"role": "user", "content": "hi"}], **fields}
     )
 

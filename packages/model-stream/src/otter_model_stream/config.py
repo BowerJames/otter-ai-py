@@ -172,7 +172,7 @@ def check_conversation(messages: list[UserMessage | AssistantMessage | ToolMessa
 
 class ModelConfig(BaseConfig):
     """A model, without any conversation: which protocol, and that protocol's own settings.
-    Model files in local/model-stream/model/ hold one."""
+    A model component: local/components/model-stream/model/<name>.yaml holds one."""
 
     protocol: Protocol = Field(description="The protocol to use, named after its package.")
     client: dict[str, JsonValue] = Field(
@@ -190,9 +190,15 @@ class ModelConfig(BaseConfig):
         return self
 
 
-class StreamConfig(ModelConfig):
-    """Configuration for `otter model-stream stream`: a model, plus one turn's conversation."""
+class StreamConfig(BaseConfig):
+    """Configuration for `otter model-stream stream`: which model, plus one turn's conversation."""
 
+    model: Annotated[str, Field(min_length=1)] | ModelConfig = Field(
+        description=(
+            "The model: a model component's name (in local/components/model-stream/model/) or path, "
+            "or its settings written inline."
+        )
+    )
     system_message: str | None = Field(default=None, min_length=1, description="Instructions for the model.")
     tools: list[Tool] = Field(default_factory=list, description="Tools the model may call.")
     messages: list[Message] = Field(default_factory=list, description="The conversation so far, oldest first.")

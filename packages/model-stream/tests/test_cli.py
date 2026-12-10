@@ -6,11 +6,12 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter
 
+from otter_core.config import ConfigError
 from otter_core.paths import ROOT_ENV_VAR
 from otter_core.runs.recorder import RECORD_ENV_VAR
 from otter_model_stream import service
 from otter_model_stream.cli import PACKAGE, app
-from otter_model_stream.config import StreamConfig
+from otter_model_stream.config import ModelConfig, StreamConfig
 from otter_model_stream.events import (
     Finish,
     Message,
@@ -37,22 +38,38 @@ EVENTS: list[StreamEvent] = [
            usage=Usage(input_tokens=4442, output_tokens=5, cache_read_tokens=4416)),
 ]
 
-CONFIG = """
+MODEL = """
 protocol: anthropic-messages
 client: {base_url: https://llm.test, api_key: "${TEST_KEY}"}
 request: {model: m, max_tokens: 100}
+"""
+
+CONVERSATION = """
 messages:
   - role: user
     content: weather?
 """
 
+INLINE_WITHOUT_MAX_TOKENS = """
+model:
+  protocol: anthropic-messages
+  client: {base_url: https://llm.test, api_key: "${TEST_KEY}"}
+  request: {model: m}
+"""
+
 
 @pytest.fixture
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A local root with a model component, a command naming it, one writing a bad model inline,
+    and one naming a component that doesn't exist."""
     root = tmp_path / "root"
-    (root / "commands" / PACKAGE / "stream").mkdir(parents=True)
-    (root / "commands" / PACKAGE / "stream" / "ask.yaml").write_text(CONFIG, encoding="utf-8")
-    (root / "commands" / PACKAGE / "stream" / "bad.yaml").write_text(CONFIG.replace(", max_tokens: 100", ""), encoding="utf-8")
+    commands = root / "commands" / PACKAGE / "stream"
+    commands.mkdir(parents=True)
+    (root / "components" / PACKAGE / "model").mkdir(parents=True)
+    (root / "components" / PACKAGE / "model" / "quick.yaml").write_text(MODEL, encoding="utf-8")
+    (commands / "ask.yaml").write_text("model: quick\n" + CONVERSATION, encoding="utf-8")
+    (commands / "bad.yaml").write_text(INLINE_WITHOUT_MAX_TOKENS + CONVERSATION, encoding="utf-8")
+    (commands / "lost.yaml").write_text("model: missing\n" + CONVERSATION, encoding="utf-8")
     monkeypatch.setenv(ROOT_ENV_VAR, str(root))
     monkeypatch.setenv("TEST_KEY", "sk-test")
     return root
@@ -86,7 +103,7 @@ async def test_stream_prints_text_tool_calls_and_summary(
         "[reasoning]\nCheck the weather.\n[/reasoning]\n"
         "[finish: tool_calls (tool_use) · tokens: 4442 in (4416 cached), 5 out]\n"
     )
-    assert sent[0].protocol == "anthropic-messages"
+    assert isinstance(sent[0].model, ModelConfig) and sent[0].model.protocol == "anthropic-messages"
 
 
 async def test_stream_json_prints_every_event(
@@ -117,7 +134,15 @@ async def test_stream_records_config_and_events(
     assert [json.loads(line)["type"] for line in (run_dir / "events.jsonl").read_text().splitlines()] == [
         "reasoning", "text", "tool_call", "message", "finish",
     ]
+    recorded = json.loads((run_dir / "config.json").read_text())
+    assert recorded["model"]["request"] == {"model": "m", "max_tokens": 100}  # the component, in place of its name
     assert "sk-test" not in (run_dir / "config.json").read_text()
+
+
+async def test_a_missing_component_is_named(root: Path, sent: list[StreamConfig]) -> None:
+    with pytest.raises(ConfigError, match=r"no config named 'missing' in .*components/model-stream/model \(available: quick\)"):
+        await run("stream", "lost")
+    assert not sent
 
 
 def test_summary_shows_cache_and_reasoning_parts_only_when_present() -> None:

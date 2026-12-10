@@ -1,17 +1,10 @@
 # yaml-language-server: $schema=../../../src/otter_model_catalog/schemas/CatalogStreamConfig.schema.json
 #
 # Reference CatalogStreamConfig: `uv run otter model-catalog stream <path to this file>`.
-# The first part picks the settings the catalog builds; the second part is the three
-# arguments of the stream function it returns.
+# It names the model to build, then gives the turn's conversation.
 
-provider: zai-coding-plan                  # models.dev provider id
-model: glm-5.4                             # models.dev model id
-# protocol: chat-completions               # omitted: models.dev's choice (chat-completions here)
-thinking: medium                           # none | minimal | low | medium | high | xhigh | max,
-                                           # mapped to the nearest the model supports (glm-5.4: high)
-overrides:                                 # optional, applied last over everything else
-  request:
-    temperature: 0.6
+model: zai-chat                            # a model component: components/model/zai-chat.yaml here,
+                                           # local/components/model-catalog/model/ when run
 
 system_message: You are a concise assistant.
 messages:

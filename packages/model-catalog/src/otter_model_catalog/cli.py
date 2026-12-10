@@ -1,12 +1,14 @@
 """Thin CLI adapter for the catalog. The gateway mounts `app` as `otter model-catalog`.
 
-- `update` refreshes the models.dev snapshot in local/model-catalog/data/.
+- `update` refreshes the models.dev snapshot in local/data/model-catalog/.
 - `list` and `show` read it; they and `stream` never touch the network for catalog data.
-- `stream <name>` builds a stream from local/model-catalog/stream/<name>.yaml, prints the
-  protocol and how thinking was mapped, then streams and records like `otter model-stream stream`.
+- `stream <name>` runs local/commands/model-catalog/stream/<name>.yaml: it builds the model its
+  `model` names (a component in local/components/model-catalog/model/, or written inline), prints
+  the protocol and how thinking was mapped, then streams and records like `otter model-stream
+  stream`. The run record keeps the config with each component in place of its name.
 
-`--catalog <name>` (or a config's `catalog: <name>`) applies local/model-catalog/catalog/<name>.yaml
-over the built-in providers and models.dev.
+`--catalog <name>` (or a model component's `catalog: <name>`) applies the catalog component
+local/components/model-catalog/catalog/<name>.yaml over the built-in providers and models.dev.
 """
 
 import json
@@ -18,11 +20,17 @@ from typing import Annotated
 
 import cyclopts
 
-from otter_core.config import command_config_path, component_config_path, load_config
+from otter_core.config import command_config_path, load_config, resolve_component
 from otter_core.paths import data_dir
 from otter_core.runs.recorder import open_run, runs_dir
 from otter_model_catalog import service
-from otter_model_catalog.config import THINKING_LEVELS, CatalogFile, CatalogStreamConfig, ThinkingSettings
+from otter_model_catalog.config import (
+    THINKING_LEVELS,
+    CatalogFile,
+    CatalogModelConfig,
+    CatalogStreamConfig,
+    ThinkingSettings,
+)
 from otter_model_catalog.events import Resolution, ThinkingChoice
 from otter_model_catalog.service import Catalog, ModelInfo
 from otter_model_stream.config import PROTOCOLS
@@ -157,16 +165,19 @@ async def stream(config: str, *, as_json: Annotated[bool, cyclopts.Parameter(nam
     Parameters
     ----------
     config
-        Config name, looked up in local/model-catalog/stream/, or a path to a config file.
+        Config name, looked up in local/commands/model-catalog/stream/, or a path to a config file.
     as_json
         Print the resolution and every event as one line of JSON on stdout.
     """
     loaded = load_config(command_config_path(config, package=PACKAGE, command="stream"), CatalogStreamConfig)
-    catalog = _catalog(loaded.catalog)
-    streamer = catalog.streamer(
-        loaded.provider, loaded.model, protocol=loaded.protocol, thinking=loaded.thinking, overrides=loaded.overrides
-    )
-    resolution = streamer.resolution
+    component = resolve_component(loaded.model, CatalogModelConfig, package=PACKAGE, kind="model")
+    if component.catalog is not None:
+        catalog_file = resolve_component(component.catalog, CatalogFile, package=PACKAGE, kind="catalog")
+        component = component.model_copy(update={"catalog": catalog_file})
+    loaded = loaded.model_copy(update={"model": component})
+    model = _catalog(component.catalog).build_model(component)
+    model.stream_config(system_message=loaded.system_message, messages=loaded.messages, tools=loaded.tools)
+    resolution = model.resolution
     if as_json:
         print(resolution.model_dump_json(), flush=True)
     else:
@@ -176,7 +187,7 @@ async def stream(config: str, *, as_json: Annotated[bool, cyclopts.Parameter(nam
         runs_dir(), package=PACKAGE, command="stream", ref=config, config=loaded, argv=sys.argv, announce=sys.stderr
     ) as run:
         run.record(resolution)
-        call = streamer(messages=loaded.messages, tools=loaded.tools, system_message=loaded.system_message)
+        call = model.stream(system_message=loaded.system_message, messages=loaded.messages, tools=loaded.tools)
         async with aclosing(call) as events:
             async for event in events:
                 run.record(event)
@@ -187,10 +198,8 @@ def _data_dir() -> Path:
     return data_dir(PACKAGE)
 
 
-def _catalog(name: str | None) -> Catalog:
-    local = (
-        load_config(component_config_path(name, package=PACKAGE, kind="catalog"), CatalogFile) if name is not None else None
-    )
+def _catalog(ref: str | CatalogFile | None) -> Catalog:
+    local = resolve_component(ref, CatalogFile, package=PACKAGE, kind="catalog") if ref is not None else None
     catalog = service.load_catalog(_data_dir(), local)
     age = catalog.age()
     if age > service.STALE_AFTER:

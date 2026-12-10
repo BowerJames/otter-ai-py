@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from otter_core.config import ConfigError, command_config_path, component_config_path
+from otter_core.config import BaseConfig, ConfigError, command_config_path, component_config_path, resolve_component
 from otter_core.paths import ROOT_ENV_VAR, data_dir
 
 
@@ -75,3 +75,16 @@ def test_other_commands_configs_are_not_found(tmp_path: Path) -> None:
 def test_data_dir_is_per_package_under_data(tmp_path: Path) -> None:
     assert data_dir("pkg", root=tmp_path) == tmp_path / "data" / "pkg"
     assert not (tmp_path / "data").exists()
+
+
+class Part(BaseConfig):
+    x: int
+
+
+def test_a_component_reference_is_loaded_and_an_inline_one_kept(tmp_path: Path) -> None:
+    make_config(tmp_path, "one.yaml", "components", "pkg", "part")
+    assert resolve_component("one", Part, package="pkg", kind="part", root=tmp_path) == Part(x=1)
+    inline = Part(x=2)
+    assert resolve_component(inline, Part, package="pkg", kind="part", root=tmp_path) is inline
+    with pytest.raises(ConfigError, match="no config named 'two'"):
+        resolve_component("two", Part, package="pkg", kind="part", root=tmp_path)

@@ -2,9 +2,10 @@
 
 models.dev says what each model supports; a ProviderConfig says how to use a provider, with one
 section per protocol it speaks. Built-in ProviderConfigs ship in providers/<provider id>.yaml. A
-local CatalogFile can change them, add providers, and add or correct models. A
-CatalogStreamConfig picks a provider, model, protocol and thinking level, and holds the
-conversation the stream function takes, in model-stream's neutral shape.
+local CatalogFile (a catalog component) can change them, add providers, and add or correct
+models. A CatalogModelConfig (a model component) picks a provider, model, protocol and thinking
+level; a CatalogStreamConfig names one and holds a turn's conversation, in model-stream's
+neutral shape.
 
 Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
 run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
@@ -29,6 +30,7 @@ __all__ = [
     "THINKING_LEVELS",
     "BudgetTokens",
     "CatalogFile",
+    "CatalogModelConfig",
     "CatalogStreamConfig",
     "ClientSettings",
     "ModelEntry",
@@ -240,15 +242,17 @@ class StreamOverrides(BaseConfig):
 ConversationMessage = Annotated[UserMessage | AssistantMessage | ToolMessage, Field(discriminator="role")]
 
 
-class CatalogStreamConfig(BaseConfig):
-    """Configuration for `otter model-catalog stream`: which stream to build, then the stream
-    function's three arguments."""
+class CatalogModelConfig(BaseConfig):
+    """A model component: which model to build from the catalog. Building it layers the
+    provider's settings, the protocol, the thinking level and the overrides into a model that
+    streams any conversation. local/components/model-catalog/model/<name>.yaml holds one."""
 
-    catalog: str | None = Field(
+    catalog: Annotated[str, Field(min_length=1)] | CatalogFile | None = Field(
         default=None,
         description=(
-            "A local catalog file applied over the built-ins: a name in local/model-catalog/catalog/, "
-            "or a path. Omit for the built-ins alone."
+            "A catalog component applied over the built-ins: its name (in "
+            "local/components/model-catalog/catalog/) or path, or the catalog written inline. "
+            "Omit for the built-ins alone."
         ),
     )
     provider: str = Field(min_length=1, description="Provider id, e.g. zai-coding-plan.")
@@ -261,6 +265,17 @@ class CatalogStreamConfig(BaseConfig):
         description="Thinking level, mapped to the nearest the model supports. Omit to send nothing.",
     )
     overrides: StreamOverrides = Field(default_factory=StreamOverrides, description="Settings applied last.")
+
+
+class CatalogStreamConfig(BaseConfig):
+    """Configuration for `otter model-catalog stream`: which model, plus one turn's conversation."""
+
+    model: Annotated[str, Field(min_length=1)] | CatalogModelConfig = Field(
+        description=(
+            "The model: a model component's name (in local/components/model-catalog/model/) or path, "
+            "or its fields written inline."
+        )
+    )
     system_message: str | None = Field(default=None, min_length=1, description="Instructions for the model.")
     tools: list[Tool] = Field(default_factory=list, description="Tools the model may call.")
     messages: list[ConversationMessage] = Field(

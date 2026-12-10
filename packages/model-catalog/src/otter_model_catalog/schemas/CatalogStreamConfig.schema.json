@@ -52,6 +52,56 @@
       "title": "AssistantMessage",
       "type": "object"
     },
+    "BudgetTokens": {
+      "additionalProperties": false,
+      "description": "The token budget for each level of the shared scale, for models whose thinking is a\nbudget; clamped to the model's own range and below the request's max_tokens.",
+      "properties": {
+        "high": {
+          "default": 16384,
+          "description": "Budget for thinking: high.",
+          "minimum": 1,
+          "title": "High",
+          "type": "integer"
+        },
+        "low": {
+          "default": 2048,
+          "description": "Budget for thinking: low.",
+          "minimum": 1,
+          "title": "Low",
+          "type": "integer"
+        },
+        "max": {
+          "default": 65536,
+          "description": "Budget for thinking: max.",
+          "minimum": 1,
+          "title": "Max",
+          "type": "integer"
+        },
+        "medium": {
+          "default": 8192,
+          "description": "Budget for thinking: medium.",
+          "minimum": 1,
+          "title": "Medium",
+          "type": "integer"
+        },
+        "minimal": {
+          "default": 1024,
+          "description": "Budget for thinking: minimal.",
+          "minimum": 1,
+          "title": "Minimal",
+          "type": "integer"
+        },
+        "xhigh": {
+          "default": 32768,
+          "description": "Budget for thinking: xhigh.",
+          "minimum": 1,
+          "title": "Xhigh",
+          "type": "integer"
+        }
+      },
+      "title": "BudgetTokens",
+      "type": "object"
+    },
     "Caching": {
       "additionalProperties": false,
       "description": "Where prompt-cache breakpoints go. anthropic-messages only: other protocols' providers\ncache on their own, and a config for them must leave this out.",
@@ -82,7 +132,468 @@
       "title": "Caching",
       "type": "object"
     },
+    "CatalogFile": {
+      "additionalProperties": false,
+      "description": "A local catalog file, applied over the built-in providers and models.dev.",
+      "properties": {
+        "budget_tokens": {
+          "$ref": "#/$defs/BudgetTokens",
+          "description": "Token budgets for the shared scale."
+        },
+        "models": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/ModelEntry"
+            },
+            "type": "object"
+          },
+          "description": "By provider id, then model id: models to add or correct.",
+          "title": "Models",
+          "type": "object"
+        },
+        "providers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProviderOverride"
+          },
+          "description": "By provider id: changes to merge, or a new provider.",
+          "title": "Providers",
+          "type": "object"
+        }
+      },
+      "title": "CatalogFile",
+      "type": "object"
+    },
+    "CatalogModelConfig": {
+      "additionalProperties": false,
+      "description": "A model component: which model to build from the catalog. Building it layers the\nprovider's settings, the protocol, the thinking level and the overrides into a model that\nstreams any conversation. local/components/model-catalog/model/<name>.yaml holds one.",
+      "properties": {
+        "catalog": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/CatalogFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A catalog component applied over the built-ins: its name (in local/components/model-catalog/catalog/) or path, or the catalog written inline. Omit for the built-ins alone.",
+          "title": "Catalog"
+        },
+        "model": {
+          "description": "Model id, e.g. glm-5.4.",
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "overrides": {
+          "$ref": "#/$defs/StreamOverrides",
+          "description": "Settings applied last."
+        },
+        "protocol": {
+          "anyOf": [
+            {
+              "enum": [
+                "chat-completions",
+                "anthropic-messages"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The protocol to use; omit for the one models.dev gives the model.",
+          "title": "Protocol"
+        },
+        "provider": {
+          "description": "Provider id, e.g. zai-coding-plan.",
+          "minLength": 1,
+          "title": "Provider",
+          "type": "string"
+        },
+        "thinking": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Thinking level, mapped to the nearest the model supports. Omit to send nothing.",
+          "title": "Thinking"
+        }
+      },
+      "required": [
+        "provider",
+        "model"
+      ],
+      "title": "CatalogModelConfig",
+      "type": "object"
+    },
+    "ClientSettings": {
+      "additionalProperties": false,
+      "description": "Client settings other than base_url and api_key, for any protocol.",
+      "properties": {
+        "max_retries": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Retries on connection errors, 429 and 5xx.",
+          "title": "Max Retries"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Request timeout in seconds.",
+          "title": "Timeout"
+        }
+      },
+      "title": "ClientSettings",
+      "type": "object"
+    },
     "JsonValue": {},
+    "ModelEntry": {
+      "additionalProperties": false,
+      "description": "A model to add, or corrections to one models.dev lists, in models.dev's field names.\nOnly the fields given change.",
+      "properties": {
+        "limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Token limits."
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Display name.",
+          "title": "Name"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model's own protocol or URL."
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether the model reasons.",
+          "title": "Reasoning"
+        },
+        "reasoning_options": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ThinkingOption"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Its thinking options.",
+          "title": "Reasoning Options"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "e.g. deprecated.",
+          "title": "Status"
+        },
+        "tool_call": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether it can call tools.",
+          "title": "Tool Call"
+        }
+      },
+      "title": "ModelEntry",
+      "type": "object"
+    },
+    "ModelLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Context window, in tokens.",
+          "title": "Context"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Most tokens one turn can generate.",
+          "title": "Output"
+        }
+      },
+      "title": "ModelLimits",
+      "type": "object"
+    },
+    "ModelProtocol": {
+      "additionalProperties": false,
+      "properties": {
+        "api": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model's own API URL.",
+          "title": "Api"
+        },
+        "npm": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The model's own models.dev npm package (its protocol).",
+          "title": "Npm"
+        }
+      },
+      "title": "ModelProtocol",
+      "type": "object"
+    },
+    "ProtocolSettings": {
+      "additionalProperties": false,
+      "description": "How to use a provider over one protocol. Every field is optional, so the same model\nserves a local file that changes just one setting.",
+      "properties": {
+        "api_key": {
+          "anyOf": [
+            {
+              "pattern": "^\\$\\{[A-Z_][A-Z0-9_]*\\}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "API key reference, if it differs from the provider's.",
+          "title": "Api Key"
+        },
+        "base_url": {
+          "anyOf": [
+            {
+              "format": "uri",
+              "maxLength": 2083,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The API URL; omit to use the one models.dev gives for this protocol.",
+          "title": "Base Url"
+        },
+        "caching": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caching"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Default cache breakpoints (anthropic-messages only)."
+        },
+        "client": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClientSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Client settings."
+        },
+        "request": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The protocol's request settings every stream starts from.",
+          "title": "Request"
+        },
+        "thinking": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThinkingSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How each kind of thinking option is sent."
+        },
+        "thinking_options": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ThinkingOption"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Thinking options this endpoint adds to every model's models.dev options; one here replaces a models.dev option of the same type.",
+          "title": "Thinking Options"
+        }
+      },
+      "title": "ProtocolSettings",
+      "type": "object"
+    },
+    "ProviderOverride": {
+      "additionalProperties": false,
+      "description": "Local changes to one provider: set fields replace the built-in ones, and mappings merge\nkey by key. For a provider with no built-in settings, give its full settings.",
+      "properties": {
+        "api_key": {
+          "anyOf": [
+            {
+              "pattern": "^\\$\\{[A-Z_][A-Z0-9_]*\\}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "API key reference.",
+          "title": "Api Key"
+        },
+        "protocols": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProtocolSettings"
+          },
+          "description": "Changes to merge into each protocol's settings, or new protocols.",
+          "propertyNames": {
+            "enum": [
+              "chat-completions",
+              "anthropic-messages"
+            ]
+          },
+          "title": "Protocols",
+          "type": "object"
+        }
+      },
+      "title": "ProviderOverride",
+      "type": "object"
+    },
     "ReasoningBlock": {
       "additionalProperties": false,
       "description": "The model's reasoning. Send it back as the `message` event gave it.",
@@ -204,6 +715,143 @@
         "text"
       ],
       "title": "TextBlock",
+      "type": "object"
+    },
+    "ThinkingOption": {
+      "additionalProperties": false,
+      "description": "A thinking option, in models.dev's `reasoning_options` shape.",
+      "properties": {
+        "max": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For budget_tokens: the largest budget.",
+          "title": "Max"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For budget_tokens: the smallest budget.",
+          "title": "Min"
+        },
+        "type": {
+          "description": "The kind of option.",
+          "enum": [
+            "effort",
+            "toggle",
+            "budget_tokens"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "values": {
+          "description": "For effort: the values offered.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ThinkingOption",
+      "type": "object"
+    },
+    "ThinkingSettings": {
+      "additionalProperties": false,
+      "description": "How one protocol is asked for each kind of thinking option. Each is a patch merged into\nthe request. A kind left unset is never sent, so models that only offer that kind get no\nthinking settings from the catalog.",
+      "properties": {
+        "budget_tokens": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For `budget_tokens` options; the string ${budget} is replaced by the chosen budget.",
+          "title": "Budget Tokens"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For `effort` options; the string ${effort} is replaced by the chosen value. In any of these patches, ${budget} is replaced by the level's token budget.",
+          "title": "Effort"
+        },
+        "toggle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToggleSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For `toggle` options."
+        }
+      },
+      "title": "ThinkingSettings",
+      "type": "object"
+    },
+    "ToggleSettings": {
+      "additionalProperties": false,
+      "description": "How to turn thinking on and off, for models whose options include `toggle`.",
+      "properties": {
+        "disable": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Merged into the request to turn thinking off.",
+          "title": "Disable",
+          "type": "object"
+        },
+        "enable": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Merged into the request to turn thinking on.",
+          "title": "Enable",
+          "type": "object"
+        }
+      },
+      "required": [
+        "enable",
+        "disable"
+      ],
+      "title": "ToggleSettings",
       "type": "object"
     },
     "Tool": {
@@ -378,21 +1026,8 @@
     }
   },
   "additionalProperties": false,
-  "description": "Configuration for `otter model-catalog stream`: which stream to build, then the stream\nfunction's three arguments.",
+  "description": "Configuration for `otter model-catalog stream`: which model, plus one turn's conversation.",
   "properties": {
-    "catalog": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "A local catalog file applied over the built-ins: a name in local/model-catalog/catalog/, or a path. Omit for the built-ins alone.",
-      "title": "Catalog"
-    },
     "messages": {
       "description": "The conversation: user, assistant and tool messages, oldest first.",
       "items": {
@@ -420,37 +1055,17 @@
       "type": "array"
     },
     "model": {
-      "description": "Model id, e.g. glm-5.4.",
-      "minLength": 1,
-      "title": "Model",
-      "type": "string"
-    },
-    "overrides": {
-      "$ref": "#/$defs/StreamOverrides",
-      "description": "Settings applied last."
-    },
-    "protocol": {
       "anyOf": [
         {
-          "enum": [
-            "chat-completions",
-            "anthropic-messages"
-          ],
+          "minLength": 1,
           "type": "string"
         },
         {
-          "type": "null"
+          "$ref": "#/$defs/CatalogModelConfig"
         }
       ],
-      "default": null,
-      "description": "The protocol to use; omit for the one models.dev gives the model.",
-      "title": "Protocol"
-    },
-    "provider": {
-      "description": "Provider id, e.g. zai-coding-plan.",
-      "minLength": 1,
-      "title": "Provider",
-      "type": "string"
+      "description": "The model: a model component's name (in local/components/model-catalog/model/) or path, or its fields written inline.",
+      "title": "Model"
     },
     "system_message": {
       "anyOf": [
@@ -466,28 +1081,6 @@
       "description": "Instructions for the model.",
       "title": "System Message"
     },
-    "thinking": {
-      "anyOf": [
-        {
-          "enum": [
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Thinking level, mapped to the nearest the model supports. Omit to send nothing.",
-      "title": "Thinking"
-    },
     "tools": {
       "description": "Tools the model may call.",
       "items": {
@@ -498,7 +1091,6 @@
     }
   },
   "required": [
-    "provider",
     "model"
   ],
   "title": "CatalogStreamConfig",

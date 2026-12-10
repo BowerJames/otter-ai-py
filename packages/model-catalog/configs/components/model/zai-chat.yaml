@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=../../../src/otter_model_catalog/schemas/CatalogModelConfig.schema.json
+#
+# Reference model component (tracked; copy into local/components/model-catalog/model/ to use):
+# GLM from the catalog, over the protocol models.dev gives it.
+
+provider: zai-coding-plan                  # models.dev provider id
+model: glm-5.4                             # models.dev model id
+# protocol: chat-completions               # omitted: models.dev's choice (chat-completions here)
+thinking: medium                           # none | minimal | low | medium | high | xhigh | max,
+                                           # mapped to the nearest the model supports (glm-5.4: high)
+overrides:                                 # optional, applied last over everything else
+  request:
+    temperature: 0.6

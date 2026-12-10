@@ -3,15 +3,7 @@
 # Reference CatalogStreamConfig: Z.ai over its Anthropic endpoint, with a tool, thinking and caching.
 # Run with `uv run otter model-catalog stream <path to this file>`.
 
-# catalog: default                         # optional: a local catalog file applied over the built-ins
-provider: zai-coding-plan
-model: glm-5.4
-protocol: anthropic-messages               # chat-completions | anthropic-messages
-thinking: low
-
-overrides:                                 # optional, applied last
-  request: {max_tokens: 2048}              # merged into the protocol's own request settings
-  caching: {system: 1h, conversation: 1h}  # replaces the provider's caching defaults
+model: zai-anthropic                       # components/model/zai-anthropic.yaml
 
 system_message: >-
   You have no knowledge of current weather. For any question about current weather,

@@ -19,6 +19,7 @@ ID_PATTERN = re.compile(r"^\d{8}-\d{6}-[a-z0-9-]+-[a-z0-9]{8}$")
 class Config(BaseModel):
     model: str
     api_key: SecretStr
+    temperature: float = 1.0
 
 
 class Event(BaseModel):
@@ -128,6 +129,7 @@ def test_run_writes_config_events_and_record(tmp_path: Path) -> None:
     assert path.name.split("-")[2:-1] == ["my", "config"]
     assert out.getvalue() == f"[run: {path}]\n[run ok: {path}]\n"
     assert (path / "events.jsonl").read_text().splitlines() == ['{"text":"a"}', '{"text":"b"}']
+    # only what was given: an unset default left out would replay the same, one filled in might not
     assert json.loads((path / "config.json").read_text()) == {"model": "m", "api_key": "**********"}
     assert "sk-secret" not in "".join(p.read_text() for p in path.iterdir())
 
