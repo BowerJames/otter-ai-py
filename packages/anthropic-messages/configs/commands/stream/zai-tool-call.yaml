@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_anthropic_messages/schemas/StreamConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_anthropic_messages/schemas/StreamConfig.schema.json
 #
 # Reference StreamConfig: `uv run otter anthropic-messages stream <path to this file>`.
 # Mirrors the Anthropic Messages API (POST /v1/messages); field names are the API's own.

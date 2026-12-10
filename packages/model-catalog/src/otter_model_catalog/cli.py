@@ -18,8 +18,8 @@ from typing import Annotated
 
 import cyclopts
 
-from otter_core.config import config_path, load_config
-from otter_core.paths import root_dir
+from otter_core.config import command_config_path, component_config_path, load_config
+from otter_core.paths import data_dir
 from otter_core.runs.recorder import open_run, runs_dir
 from otter_model_catalog import service
 from otter_model_catalog.config import THINKING_LEVELS, CatalogFile, CatalogStreamConfig, ThinkingSettings
@@ -161,7 +161,7 @@ async def stream(config: str, *, as_json: Annotated[bool, cyclopts.Parameter(nam
     as_json
         Print the resolution and every event as one line of JSON on stdout.
     """
-    loaded = load_config(config_path(config, package=PACKAGE, folder="stream"), CatalogStreamConfig)
+    loaded = load_config(command_config_path(config, package=PACKAGE, command="stream"), CatalogStreamConfig)
     catalog = _catalog(loaded.catalog)
     streamer = catalog.streamer(
         loaded.provider, loaded.model, protocol=loaded.protocol, thinking=loaded.thinking, overrides=loaded.overrides
@@ -184,12 +184,12 @@ async def stream(config: str, *, as_json: Annotated[bool, cyclopts.Parameter(nam
 
 
 def _data_dir() -> Path:
-    return root_dir() / PACKAGE / "data"
+    return data_dir(PACKAGE)
 
 
 def _catalog(name: str | None) -> Catalog:
     local = (
-        load_config(config_path(name, package=PACKAGE, folder="catalog"), CatalogFile) if name is not None else None
+        load_config(component_config_path(name, package=PACKAGE, kind="catalog"), CatalogFile) if name is not None else None
     )
     catalog = service.load_catalog(_data_dir(), local)
     age = catalog.age()

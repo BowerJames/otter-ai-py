@@ -12,7 +12,7 @@ import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, SecretStr, ValidationError, WithJsonSchema
 
 from otter_core.errors import ConfigError
-from otter_core.paths import resolve_root
+from otter_core.paths import COMMANDS_DIR, COMPONENTS_DIR, resolve_root
 
 __all__ = [
     "ENV_REFERENCE_PATTERN",
@@ -20,7 +20,8 @@ __all__ = [
     "BaseConfig",
     "ConfigError",
     "EnvSecret",
-    "config_path",
+    "command_config_path",
+    "component_config_path",
     "load_config",
 ]
 
@@ -79,18 +80,28 @@ _PARSERS: dict[str, Callable[[str], object]] = {
 SUPPORTED_SUFFIXES: tuple[str, ...] = tuple(_PARSERS)
 
 
-def config_path(ref: str, *, package: str, folder: str, root: Path | None = None) -> Path:
-    """Locate the config that `ref` names, e.g. for `otter <package> <command> <ref>`.
+def command_config_path(ref: str, *, package: str, command: str, root: Path | None = None) -> Path:
+    """Locate the input config `ref` names for `otter <package> <command> <ref>`.
 
     A ref that contains a path separator or ends in a supported suffix is a path and is
-    returned as given. Otherwise it is a config name, found as
-    `<local root>/<package>/<folder>/<ref>.<suffix>` for exactly one supported suffix. There is
-    one folder per config model: for a command's config it is the command's name.
+    returned as given. Otherwise it is a name, found as
+    `<local root>/commands/<package>/<command>/<ref>.<suffix>` for exactly one supported suffix.
     """
+    return _named_config(ref, lambda base: base / COMMANDS_DIR / package / command, root)
+
+
+def component_config_path(ref: str, *, package: str, kind: str, root: Path | None = None) -> Path:
+    """Locate the component config `ref` names: the settings for building one dependency of a
+    command (a model, a catalog layer), found as `<local root>/components/<package>/<kind>/`.
+    Paths are told from names as in `command_config_path`."""
+    return _named_config(ref, lambda base: base / COMPONENTS_DIR / package / kind, root)
+
+
+def _named_config(ref: str, folder: Callable[[Path], Path], root: Path | None) -> Path:
     as_path = Path(ref)
     if len(as_path.parts) > 1 or as_path.suffix.lower() in SUPPORTED_SUFFIXES:
         return as_path
-    directory = (root if root is not None else resolve_root().path) / package / folder
+    directory = folder(root if root is not None else resolve_root().path)
     matches = [directory / f"{ref}{suffix}" for suffix in SUPPORTED_SUFFIXES]
     found = [path for path in matches if path.is_file()]
     if len(found) == 1:

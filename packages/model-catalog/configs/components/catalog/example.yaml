@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_model_catalog/schemas/CatalogFile.schema.json
+# yaml-language-server: $schema=../../../src/otter_model_catalog/schemas/CatalogFile.schema.json
 #
 # Reference local catalog file: copy to local/model-catalog/catalog/<name>.yaml and use it
 # with `catalog: <name>` in a stream config, or `--catalog <name>` with list and show.

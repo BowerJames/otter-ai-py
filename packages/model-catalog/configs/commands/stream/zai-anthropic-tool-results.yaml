@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_model_catalog/schemas/CatalogStreamConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_model_catalog/schemas/CatalogStreamConfig.schema.json
 #
 # Reference CatalogStreamConfig: the follow-up turn, with the tool results.
 

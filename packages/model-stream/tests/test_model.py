@@ -11,7 +11,7 @@ from otter_model_stream.config import ModelConfig, Tool, UserMessage
 from otter_model_stream.events import Finish, TextDelta
 from otter_model_stream.service import ModelStreamError, build_model
 
-CONFIGS = Path(__file__).parents[1] / "configs" / "model"
+CONFIGS = Path(__file__).parents[1] / "configs" / "components" / "model"
 FIXTURE = Path(__file__).parent / "fixtures" / "zai_tool_use.sse"
 CLIENT = {"base_url": "https://llm.test", "api_key": "${MODEL_STREAM_TEST_KEY}"}
 ANTHROPIC = {"protocol": "anthropic-messages", "client": CLIENT, "request": {"model": "m", "max_tokens": 4000}}

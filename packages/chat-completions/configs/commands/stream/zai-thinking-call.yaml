@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_chat_completions/schemas/StreamConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_chat_completions/schemas/StreamConfig.schema.json
 #
 # Reference StreamConfig with thinking and tools: `uv run otter chat-completions stream <path to this file>`.
 # The model should reason about which capitals it needs, then call get_weather for each.

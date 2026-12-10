@@ -10,7 +10,7 @@ from otter_core.config import load_config
 from otter_model_stream.config import StreamConfig
 from otter_model_stream.service import ModelStreamError, prepare
 
-CONFIGS = Path(__file__).parents[1] / "configs" / "stream"
+CONFIGS = Path(__file__).parents[1] / "configs" / "commands" / "stream"
 CLIENT = {"base_url": "https://llm.test", "api_key": "${MODEL_STREAM_TEST_KEY}"}
 CALL = {"type": "tool_call", "id": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}
 

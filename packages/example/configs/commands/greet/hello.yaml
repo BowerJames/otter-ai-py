@@ -1,0 +1,3 @@
+# yaml-language-server: $schema=../../../src/otter_example/schemas/GreetConfig.schema.json
+name: otter
+times: 2

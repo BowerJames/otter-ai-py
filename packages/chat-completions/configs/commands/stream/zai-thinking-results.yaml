@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_chat_completions/schemas/StreamConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_chat_completions/schemas/StreamConfig.schema.json
 #
 # Reference StreamConfig continuing zai-thinking-call.yaml: `uv run otter chat-completions stream <path to this file>`.
 # The assistant message is that run's `message` event, copied unchanged (reasoning included);

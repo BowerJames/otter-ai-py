@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_chat_completions/schemas/StreamConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_chat_completions/schemas/StreamConfig.schema.json
 #
 # Reference StreamConfig: Z.ai GLM Coding Plan through its OpenAI-compatible endpoint.
 # Copy to local/chat-completions/stream/<name>.yaml and run

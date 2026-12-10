@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_anthropic_messages/schemas/StreamConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_anthropic_messages/schemas/StreamConfig.schema.json
 #
 # Reference StreamConfig: a question that needs a moment's thought, with thinking enabled.
 # The reply's `message` event carries the thinking

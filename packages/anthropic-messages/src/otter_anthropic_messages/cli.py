@@ -19,7 +19,7 @@ import cyclopts
 from otter_anthropic_messages import service
 from otter_anthropic_messages.config import StreamConfig
 from otter_anthropic_messages.render import renderer_for
-from otter_core.config import config_path, load_config
+from otter_core.config import command_config_path, load_config
 from otter_core.runs.recorder import open_run, runs_dir
 
 PACKAGE = "anthropic-messages"
@@ -38,7 +38,7 @@ async def stream(config: str, *, as_json: Annotated[bool, cyclopts.Parameter(nam
     as_json
         Print every event as one line of JSON on stdout, for scripts and agents.
     """
-    loaded = load_config(config_path(config, package=PACKAGE, folder="stream"), StreamConfig)
+    loaded = load_config(command_config_path(config, package=PACKAGE, command="stream"), StreamConfig)
     renderer = renderer_for(as_json=as_json)
     with open_run(
         runs_dir(), package=PACKAGE, command="stream", ref=config, config=loaded, argv=sys.argv, announce=sys.stderr

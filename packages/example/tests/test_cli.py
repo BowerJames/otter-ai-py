@@ -14,7 +14,7 @@ async def test_greet_by_config_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv(ROOT_ENV_VAR, str(tmp_path))
-    config_dir = tmp_path / "example" / "greet"
+    config_dir = tmp_path / "commands" / "example" / "greet"
     config_dir.mkdir(parents=True)
     (config_dir / "tester.yaml").write_text("name: tester\ntimes: 2\n", encoding="utf-8")
 
@@ -40,6 +40,6 @@ async def test_greet_rejects_invalid_config(tmp_path: Path) -> None:
         await app.run_async(["greet", str(config)], result_action="return_value")
 
 
-@pytest.mark.parametrize("path", sorted((REFERENCE_CONFIGS / "greet").iterdir()), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", sorted((REFERENCE_CONFIGS / "commands" / "greet").iterdir()), ids=lambda p: p.name)
 def test_reference_greet_configs_are_valid(path: Path) -> None:
     load_config(path, GreetConfig)

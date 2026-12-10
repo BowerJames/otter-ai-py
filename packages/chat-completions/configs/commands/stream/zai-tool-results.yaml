@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_chat_completions/schemas/StreamConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_chat_completions/schemas/StreamConfig.schema.json
 #
 # Reference StreamConfig with tools: `uv run otter chat-completions stream <path to this file>`.
 # The conversation already holds the model's tool calls and our results, so the next

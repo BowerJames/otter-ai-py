@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_model_catalog/schemas/CatalogStreamConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_model_catalog/schemas/CatalogStreamConfig.schema.json
 #
 # Reference CatalogStreamConfig: `uv run otter model-catalog stream <path to this file>`.
 # The first part picks the settings the catalog builds; the second part is the three

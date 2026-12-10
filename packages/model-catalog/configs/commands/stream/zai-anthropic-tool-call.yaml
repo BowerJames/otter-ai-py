@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_model_catalog/schemas/CatalogStreamConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_model_catalog/schemas/CatalogStreamConfig.schema.json
 #
 # Reference CatalogStreamConfig: Z.ai over its Anthropic endpoint, with a tool, thinking and caching.
 # Run with `uv run otter model-catalog stream <path to this file>`.

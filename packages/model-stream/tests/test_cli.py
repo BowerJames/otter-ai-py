@@ -50,9 +50,9 @@ messages:
 @pytest.fixture
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "root"
-    (root / PACKAGE / "stream").mkdir(parents=True)
-    (root / PACKAGE / "stream" / "ask.yaml").write_text(CONFIG, encoding="utf-8")
-    (root / PACKAGE / "stream" / "bad.yaml").write_text(CONFIG.replace(", max_tokens: 100", ""), encoding="utf-8")
+    (root / "commands" / PACKAGE / "stream").mkdir(parents=True)
+    (root / "commands" / PACKAGE / "stream" / "ask.yaml").write_text(CONFIG, encoding="utf-8")
+    (root / "commands" / PACKAGE / "stream" / "bad.yaml").write_text(CONFIG.replace(", max_tokens: 100", ""), encoding="utf-8")
     monkeypatch.setenv(ROOT_ENV_VAR, str(root))
     monkeypatch.setenv("TEST_KEY", "sk-test")
     return root

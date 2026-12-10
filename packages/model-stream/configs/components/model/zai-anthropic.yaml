@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_model_stream/schemas/ModelConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_model_stream/schemas/ModelConfig.schema.json
 #
 # Reference ModelConfig (tracked): Z.ai over its Anthropic endpoint, with thinking and caching.
 # Copy into local/model-stream/model/ to use. A model holds no conversation.

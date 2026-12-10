@@ -52,12 +52,12 @@ def test_builtin_providers_cover_their_models_thinking_options(models_dev: dict[
             assert kinds <= sendable, f"{provider_id} {protocol}: can't send {kinds - sendable} thinking"
 
 
-@pytest.mark.parametrize("path", sorted((REFERENCE_CONFIGS / "stream").iterdir()), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", sorted((REFERENCE_CONFIGS / "commands" / "stream").iterdir()), ids=lambda p: p.name)
 def test_reference_stream_configs_are_valid(path: Path) -> None:
     load_config(path, CatalogStreamConfig)
 
 
-@pytest.mark.parametrize("path", sorted((REFERENCE_CONFIGS / "catalog").iterdir()), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", sorted((REFERENCE_CONFIGS / "components" / "catalog").iterdir()), ids=lambda p: p.name)
 def test_reference_catalog_files_are_valid(path: Path) -> None:
     load_config(path, CatalogFile)
 

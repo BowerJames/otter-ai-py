@@ -34,9 +34,9 @@ messages:
 def root(tmp_path: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A local root whose catalog data folder holds the fixture snapshot."""
     root = tmp_path / "root"
-    shutil.copytree(data_dir, root / PACKAGE / "data")
-    (root / PACKAGE / "stream").mkdir()
-    (root / PACKAGE / "stream" / "hi.yaml").write_text(STREAM, encoding="utf-8")
+    shutil.copytree(data_dir, root / "data" / PACKAGE)
+    (root / "commands" / PACKAGE / "stream").mkdir(parents=True)
+    (root / "commands" / PACKAGE / "stream" / "hi.yaml").write_text(STREAM, encoding="utf-8")
     monkeypatch.setenv(ROOT_ENV_VAR, str(root))
     return root
 
@@ -102,12 +102,12 @@ async def test_stream_records_the_resolution_then_events(
 
 
 async def test_stream_applies_a_local_catalog_file(root: Path, sent: list[StreamConfig]) -> None:
-    (root / PACKAGE / "catalog").mkdir()
-    (root / PACKAGE / "catalog" / "mine.yaml").write_text(
+    (root / "components" / PACKAGE / "catalog").mkdir(parents=True)
+    (root / "components" / PACKAGE / "catalog" / "mine.yaml").write_text(
         "providers:\n  zai-coding-plan:\n    protocols:\n      chat-completions:\n        request: {max_tokens: 77}\n",
         encoding="utf-8",
     )
-    (root / PACKAGE / "stream" / "hi.yaml").write_text("catalog: mine\n" + STREAM, encoding="utf-8")
+    (root / "commands" / PACKAGE / "stream" / "hi.yaml").write_text("catalog: mine\n" + STREAM, encoding="utf-8")
     await run("stream", "hi")
     assert sent[0].request["max_tokens"] == 77
 
@@ -115,7 +115,7 @@ async def test_stream_applies_a_local_catalog_file(root: Path, sent: list[Stream
 async def test_stream_over_a_chosen_protocol(
     root: Path, sent: list[StreamConfig], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (root / PACKAGE / "stream" / "hi.yaml").write_text("protocol: anthropic-messages\n" + STREAM, encoding="utf-8")
+    (root / "commands" / PACKAGE / "stream" / "hi.yaml").write_text("protocol: anthropic-messages\n" + STREAM, encoding="utf-8")
     await run("stream", "hi")
     assert sent[0].protocol == "anthropic-messages"
     assert sent[0].caching is not None and sent[0].caching.system == "1h"
@@ -158,7 +158,7 @@ async def test_show_unconfigured_provider(root: Path, capsys: pytest.CaptureFixt
 async def test_stale_snapshot_warns(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
     old = datetime.now(UTC) - timedelta(days=10)
     meta = SnapshotMeta(source="x", fetched_at=old, checked_at=old)
-    (root / PACKAGE / "data" / META_FILE).write_text(meta.model_dump_json(), encoding="utf-8")
+    (root / "data" / PACKAGE / META_FILE).write_text(meta.model_dump_json(), encoding="utf-8")
     await run("list")
     assert "[catalog: models.dev was last checked 10 days ago; run `otter model-catalog update`]" in (
         capsys.readouterr().err
@@ -169,7 +169,7 @@ async def test_update_prints_changes(
     root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     async def fake_update(data_dir: Path) -> UpdateSummary:
-        assert data_dir == (root / PACKAGE / "data").resolve()
+        assert data_dir == (root / "data" / PACKAGE).resolve()
         return UpdateSummary(source="x", modified=True, fetched_at=datetime(2026, 12, 9, 12, tzinfo=UTC),
                              providers=2, models=3, added=["p/new"], removed=["p/old"], deprecated=["p/aging"])
 

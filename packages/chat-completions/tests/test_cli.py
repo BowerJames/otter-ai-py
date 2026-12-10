@@ -80,7 +80,7 @@ async def test_json_output(seen: list[StreamConfig], config_file: Path, capsys: 
 
 async def test_config_by_name(seen: list[StreamConfig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(ROOT_ENV_VAR, str(tmp_path))
-    config_dir = tmp_path / "chat-completions" / "stream"
+    config_dir = tmp_path / "commands" / "chat-completions" / "stream"
     config_dir.mkdir(parents=True)
     (config_dir / "named.yaml").write_text(CONFIG, encoding="utf-8")
 
@@ -122,8 +122,8 @@ async def test_recorded_run_holds_config_and_events(
     seen: list[StreamConfig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = tmp_path / "root"
-    (root / "chat-completions" / "stream").mkdir(parents=True)
-    (root / "chat-completions" / "stream" / "my-run.yaml").write_text(CONFIG, encoding="utf-8")
+    (root / "commands" / "chat-completions" / "stream").mkdir(parents=True)
+    (root / "commands" / "chat-completions" / "stream" / "my-run.yaml").write_text(CONFIG, encoding="utf-8")
     monkeypatch.setenv(ROOT_ENV_VAR, str(root))
     monkeypatch.setenv(RECORD_ENV_VAR, "1")
 

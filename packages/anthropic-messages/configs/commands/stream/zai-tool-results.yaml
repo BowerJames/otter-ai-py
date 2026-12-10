@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../src/otter_anthropic_messages/schemas/StreamConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_anthropic_messages/schemas/StreamConfig.schema.json
 #
 # Reference follow-up turn: the assistant's tool calls (as the `message` event would give them)
 # and our results. Same tools and system as zai-tool-call.yaml, so their cache entry is reused.

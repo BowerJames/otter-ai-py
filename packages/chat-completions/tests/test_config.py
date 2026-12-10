@@ -31,7 +31,7 @@ def write(tmp_path: Path, text: str) -> Path:
     return path
 
 
-@pytest.mark.parametrize("path", sorted((REFERENCE_CONFIGS / "stream").iterdir()), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", sorted((REFERENCE_CONFIGS / "commands" / "stream").iterdir()), ids=lambda p: p.name)
 def test_reference_stream_configs_are_valid(path: Path) -> None:
     config = load_config(path, StreamConfig)
     assert config.client.api_key.get_secret_value() == "sk-test"
