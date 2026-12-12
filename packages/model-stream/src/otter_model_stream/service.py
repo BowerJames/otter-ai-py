@@ -18,6 +18,16 @@ fit it. Agent-loop's `Model` is a callable, so the `model` factory (a component
 Each protocol has an adapter with two halves: `prepare` turns the neutral conversation into the
 protocol package's own StreamConfig (checked there), and the protocol's events are turned into
 neutral ones as they arrive. The protocol packages do the actual streaming.
+
+`neutral_streamer(streamer)` does the same for a protocol package's own streamer, built as a
+component of its own:
+
+    component: otter_model_stream:neutral_streamer
+    config:
+      streamer: !ref chat_completions:streamer:glm    # or an anthropic-messages streamer
+
+Called like any model, it turns the neutral conversation and tools into the streamer's protocol,
+and the streamer's events back into neutral ones.
 """
 
 import json
@@ -28,14 +38,20 @@ from typing import Annotated, Literal
 
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
-from pydantic import Field, JsonValue, ValidationError
+from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 import otter_anthropic_messages.events as am_events
 import otter_anthropic_messages.service as am_service
 import otter_chat_completions.events as cc_events
 import otter_chat_completions.service as cc_service
+from otter_anthropic_messages.config import Message as AnthropicMessage
 from otter_anthropic_messages.config import StreamConfig as AnthropicStreamConfig
+from otter_anthropic_messages.config import Tool as AnthropicTool
+from otter_anthropic_messages.service import AnthropicMessagesStreamer
+from otter_chat_completions.config import Message as ChatMessage
 from otter_chat_completions.config import StreamConfig as ChatStreamConfig
+from otter_chat_completions.config import Tool as ChatTool
+from otter_chat_completions.service import ChatCompletionsStreamer
 from otter_core.errors import OtterError
 from otter_model_stream.config import Protocol as ProtocolName
 from otter_model_stream.config import (
@@ -72,8 +88,10 @@ __all__ = [
     "ConfigModel",
     "ConversationMessage",
     "ModelStreamError",
+    "NeutralStreamer",
     "PreparedConfig",
     "build_model",
+    "neutral_streamer",
     "prepare",
     "stream",
 ]
@@ -170,6 +188,73 @@ def model(
     return build_model(config).stream
 
 
+ProtocolStreamer = ChatCompletionsStreamer | AnthropicMessagesStreamer
+"""A protocol package's own streamer, which a NeutralStreamer adapts."""
+
+_CHAT_MESSAGES = TypeAdapter(list[ChatMessage])
+_CHAT_TOOLS = TypeAdapter(list[ChatTool])
+_ANTHROPIC_MESSAGES = TypeAdapter(list[AnthropicMessage])
+_ANTHROPIC_TOOLS = TypeAdapter(list[AnthropicTool])
+
+
+class NeutralStreamer:
+    """A model over a protocol package's streamer: the neutral conversation goes in, neutral events
+    come out. Built by neutral_streamer; closing it closes the streamer."""
+
+    def __init__(self, streamer: ProtocolStreamer) -> None:
+        self._streamer = streamer
+
+    async def __call__(
+        self,
+        *,
+        system_message: str | None,
+        messages: Sequence[ConversationMessage],
+        tools: Sequence[Tool] = (),
+    ) -> AsyncGenerator[StreamEvent]:
+        """Stream one turn through the streamer's protocol, as neutral events."""
+        streamer = self._streamer
+        if isinstance(streamer, ChatCompletionsStreamer):
+            chat_messages = _convert(_CHAT_MESSAGES, _chat_messages(messages), "chat-completions messages")
+            chat_tools = _convert(_CHAT_TOOLS, _chat_tools(tools), "chat-completions tools")
+            async with aclosing(
+                streamer(system_message=system_message, messages=chat_messages, tools=chat_tools)
+            ) as chat_events:
+                async for chat_event in chat_events:
+                    if (event := _from_chat(chat_event)) is not None:
+                        yield event
+        else:
+            anthropic_messages = _convert(
+                _ANTHROPIC_MESSAGES, _anthropic_messages(list(messages)), "anthropic-messages messages"
+            )
+            anthropic_tools = _convert(_ANTHROPIC_TOOLS, _anthropic_tools(tools), "anthropic-messages tools")
+            async with aclosing(
+                streamer(system_message=system_message, messages=anthropic_messages, tools=anthropic_tools)
+            ) as anthropic_events:
+                async for anthropic_event in anthropic_events:
+                    yield _from_anthropic(anthropic_event)
+
+    async def aclose(self) -> None:
+        """Close the streamer, and with it its SDK client."""
+        await self._streamer.aclose()
+
+
+def neutral_streamer(
+    streamer: Annotated[
+        ProtocolStreamer,
+        Field(description="A protocol package's streamer: chat-completions or anthropic-messages."),
+    ],
+) -> NeutralStreamer:
+    """A model that streams turns of the neutral conversation through `streamer`'s protocol."""
+    return NeutralStreamer(streamer)
+
+
+def _convert[T](adapter: TypeAdapter[list[T]], value: list[JsonValue], what: str) -> list[T]:
+    try:
+        return adapter.validate_python(value)
+    except ValidationError as exc:
+        raise ModelStreamError(f"the conversation can't be expressed as {what}: {exc}") from exc
+
+
 def prepare(config: StreamConfig) -> PreparedConfig:
     """The protocol package's StreamConfig for `config`, checked by that package's own models.
     """
@@ -226,7 +311,16 @@ def _chat_config(config: StreamConfig, settings: ModelConfig) -> JsonObject:
     messages: list[JsonValue] = []
     if config.system_message is not None:
         messages.append({"role": "system", "content": config.system_message})
-    for message in config.messages:
+    messages.extend(_chat_messages(config.messages))
+    request: JsonObject = {**settings.request, "messages": messages}
+    if config.tools:
+        request["tools"] = _chat_tools(config.tools)
+    return {"client": settings.client, "request": request}
+
+
+def _chat_messages(conversation: Sequence[ConversationMessage]) -> list[JsonValue]:
+    messages: list[JsonValue] = []
+    for message in conversation:
         match message:
             case UserMessage():
                 messages.append({"role": "user", "content": message.content})
@@ -235,10 +329,11 @@ def _chat_config(config: StreamConfig, settings: ModelConfig) -> JsonObject:
                 messages.append({"role": "tool", "tool_call_id": message.tool_call_id, "content": content})
             case AssistantMessage():
                 messages.append(_chat_assistant(message))
-    request: JsonObject = {**settings.request, "messages": messages}
-    if config.tools:
-        request["tools"] = [{"type": "function", "function": _tool_fields(tool, "parameters")} for tool in config.tools]
-    return {"client": settings.client, "request": request}
+    return messages
+
+
+def _chat_tools(tools: Sequence[Tool]) -> list[JsonValue]:
+    return [{"type": "function", "function": _tool_fields(tool, "parameters")} for tool in tools]
 
 
 def _chat_assistant(message: AssistantMessage) -> JsonObject:
@@ -316,11 +411,7 @@ ANTHROPIC_FINISH: dict[str, FinishReason] = {
 
 def _anthropic_config(config: StreamConfig, settings: ModelConfig) -> JsonObject:
     caching = settings.caching or Caching()
-    tools: list[JsonObject] = []
-    for tool in config.tools:
-        fields = _tool_fields(tool, "input_schema")
-        fields.setdefault("input_schema", {"type": "object", "properties": {}})
-        tools.append(fields)
+    tools = _anthropic_tool_fields(config.tools)
     request: JsonObject = {**settings.request, "messages": _anthropic_messages(config.messages)}
     system_marker = _cache_control(caching.system)
     if config.system_message is not None:
@@ -335,6 +426,19 @@ def _anthropic_config(config: StreamConfig, settings: ModelConfig) -> JsonObject
     if (conversation_marker := _cache_control(caching.conversation)) is not None:
         request["cache_control"] = conversation_marker
     return {"client": settings.client, "request": request}
+
+
+def _anthropic_tool_fields(tools: Sequence[Tool]) -> list[JsonObject]:
+    converted: list[JsonObject] = []
+    for tool in tools:
+        fields = _tool_fields(tool, "input_schema")
+        fields.setdefault("input_schema", {"type": "object", "properties": {}})
+        converted.append(fields)
+    return converted
+
+
+def _anthropic_tools(tools: Sequence[Tool]) -> list[JsonValue]:
+    return list[JsonValue](_anthropic_tool_fields(tools))
 
 
 def _anthropic_messages(messages: list[UserMessage | AssistantMessage | ToolMessage]) -> list[JsonValue]:

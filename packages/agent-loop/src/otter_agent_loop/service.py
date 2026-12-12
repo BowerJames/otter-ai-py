@@ -12,17 +12,17 @@ conversation, and the next turn starts. A turn without tool calls ends the run.
 Tools fail by returning a ToolOutput with is_error=True; an unknown tool name or a timeout is
 reported to the model the same way. A tool that raises has a bug: the exception stops the run.
 
-As a component, the `agent` factory gives an Agent: a model, its toolsets, the limits and the
+As a component, the `agent` factory gives an Agent: a model, its tools, the limits and the
 instructions, ready to continue any conversation with `run` (an action):
 
     component: otter_agent_loop:agent
     config:
-      model: !ref models:catalog:glm-chat
-      tools: [!ref toolsets:repo]
-      system_message: Answer from the files.
+      model: !ref models:neutral_streamer:glm-chat
+      tools: [!ref tools:cel_tool:add-tool]
+      system_message: Use the add tool for arithmetic.
 
     method: run
-    args: {messages: [{role: user, content: What is in the root folder?}]}
+    args: {messages: [{role: user, content: What is 5 + 6?}]}
 """
 
 import asyncio
@@ -140,14 +140,13 @@ class Agent:
 
 def agent(
     model: Annotated[Model, Field(description="A model component: anything that streams a turn when called.")],
-    tools: Annotated[
-        list[Sequence[Tool]], Field(description="Toolset components; their tools' names must be unique.")
-    ] = [],  # noqa: B006  # validated into a fresh list for each component
+    tools: Annotated[list[Tool], Field(description="Tool components; their names must be unique.")] = [],  # noqa: B006  # validated into a fresh list for each component
     system_message: Annotated[str | None, Field(min_length=1, description="Instructions for the model.")] = None,
     limits: Annotated[Limits, Field(description="What each run may use before it stops.")] = Limits(),
 ) -> Agent:
-    """An agent: a model and its toolsets, run in a loop until the model answers."""
-    return Agent(model, [tool for toolset in tools for tool in toolset], system_message=system_message, limits=limits)
+    """An agent: a model and its tools, run in a loop until the model answers."""
+    return Agent(model, tools, system_message=system_message, limits=limits)
+
 
 def _by_name(tools: Sequence[Tool]) -> dict[str, Tool]:
     by_name: dict[str, Tool] = {}

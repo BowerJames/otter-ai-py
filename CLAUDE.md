@@ -1,6 +1,6 @@
 # otter_ai
 
-A uv workspace of Python packages: models, toolsets and agents, each built by plain functions
+A uv workspace of Python packages: models, tools and agents, each built by plain functions
 (factories) from typed arguments. We observe what they build with **otter-dev**, a separate tool
 (github.com/BowerJames/otter-dev, checked out at `../otter_dev` and installed here editable): a
 **component** file names a factory by import path and gives its arguments, an **action** file
@@ -66,7 +66,7 @@ args:                            # by name, or a list in order
   inputs: every path in a config is absolute (`otter_core.config.AbsolutePath`).
 - What a call returns decides how it is observed: awaitables are awaited, async and sync iterators
   run to the end (one item each), anything else is the result. Behaviour over time is observed by
-  repeating actions on the same instance (`-a stream:empty` three times).
+  repeating actions on the same instance (`-a stream:greet` three times).
 
 ## Run files
 
@@ -91,7 +91,7 @@ with jq (a system tool, installed here; not managed by uv), e.g. the message eve
 ```python
 def agent(
     model: Annotated[Model, Field(description="A model: anything that streams a turn when called.")],
-    tools: Annotated[list[Sequence[Tool]], Field(description="Toolsets.")] = [],
+    tools: Annotated[list[Tool], Field(description="Tools.")] = [],
     limits: Annotated[Limits, Field(description="...")] = Limits(),
 ) -> Agent: ...
 ```
@@ -153,7 +153,8 @@ packages/
 │              anthropic SDK (content blocks, thinking signatures, prompt-cache breakpoints);
 │              `anthropic_messages_streamer` builds a model (messages in the protocol's own shape)
 ├── model-stream/  otter-model-stream  one turn through any protocol, with the conversation and
-│              events in one neutral shape; `model` builds a model for any conversation
+│              events in one neutral shape; `neutral_streamer` adapts a protocol package's streamer
+│              (`streamer: !ref ...`) into a model; `model` builds one from protocol settings
 ├── model-catalog/  otter-model-catalog  models from models.dev data by provider, model, protocol and
 │              thinking level (`catalog`, `model` factories; `update` fetches the snapshot);
 │              the reference for package data (built-in providers/)
