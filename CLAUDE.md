@@ -148,7 +148,8 @@ packages/
 │              OtterError; imports no other otter package
 ├── example/   otter-example  reference package: copy its structure, don't depend on it
 ├── chat-completions/  otter-chat-completions  streams chat completions via the openai SDK;
-│              the reference for external I/O (no factories: models use it through model-stream)
+│              `chat_completions_streamer` builds a model (messages in the protocol's own shape);
+│              the reference for external I/O
 ├── anthropic-messages/  otter-anthropic-messages  streams Anthropic Messages API turns via the
 │              anthropic SDK (content blocks, thinking signatures, prompt-cache breakpoints)
 ├── model-stream/  otter-model-stream  one turn through any protocol, with the conversation and

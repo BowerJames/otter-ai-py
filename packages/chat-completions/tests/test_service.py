@@ -24,7 +24,14 @@ from otter_chat_completions.events import (
     ToolCallDelta,
     Usage,
 )
-from otter_chat_completions.service import ChatCompletionsError, make_client, stream
+from otter_chat_completions.config import RequestSettings, Tool, UserMessage
+from otter_chat_completions.service import (
+    ChatCompletionsError,
+    ChatCompletionsStreamer,
+    chat_completions_streamer,
+    make_client,
+    stream,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 BASE_URL = "https://llm.test/v1"
@@ -466,3 +473,120 @@ async def test_raw_argument_text_is_sent_unchanged() -> None:
     )
     await collect(config, handler)
     assert json.loads(requests[0].content)["messages"][0]["tool_calls"][0]["function"]["arguments"] == raw
+
+
+# --- The streamer ------------------------------------------------------------------------------
+
+
+def streamer(handler: Handler, **settings: Any) -> ChatCompletionsStreamer:
+    return ChatCompletionsStreamer(mock_client(handler), BASE_URL, RequestSettings(model="test-model", **settings))
+
+
+HI = [UserMessage(role="user", content="hi")]
+
+
+async def test_streamer_sends_the_system_message_first_then_the_messages() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(content="Hello", finish="stop")))
+
+    events = [e async for e in streamer(handler)(system_message="Be brief.", messages=HI)]
+
+    assert json.loads(requests[0].content) == {
+        "model": "test-model",
+        "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hi"}],
+        "stream": True,
+    }
+    assert [type(e) for e in events] == [TextDelta, Message, Finish]
+
+
+async def test_streamer_sends_no_system_message_when_none_is_given() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(finish="stop")))
+
+    [e async for e in streamer(handler)(system_message=None, messages=HI)]
+
+    assert json.loads(requests[0].content)["messages"] == [{"role": "user", "content": "hi"}]
+
+
+async def test_streamer_sends_its_settings_and_the_calls_tools() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(finish="stop")))
+
+    model = streamer(handler, temperature=0.5, tool_choice="auto", extra_body={"thinking": {"type": "enabled"}})
+    tool = Tool.model_validate(WEATHER_TOOL)
+    [e async for e in model(system_message=None, messages=HI, tools=[tool])]
+
+    body = json.loads(requests[0].content)
+    assert body["temperature"] == 0.5
+    assert body["tool_choice"] == "auto"
+    assert body["thinking"] == {"type": "enabled"}
+    assert [t["function"]["name"] for t in body["tools"]] == ["get_weather"]
+
+
+async def test_streamer_reuses_one_client_and_aclose_closes_it() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(finish="stop")))
+
+    model = streamer(handler)
+    for _ in range(2):
+        [e async for e in model(system_message=None, messages=HI)]
+    await model.aclose()
+
+    assert len(requests) == 2
+    assert model._client.is_closed()
+
+
+async def test_streamer_sends_an_empty_conversation_as_given() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return sse_response(sse(chunk(finish="stop")))
+
+    [e async for e in streamer(handler)(system_message=None, messages=[])]
+    [e async for e in streamer(handler)(system_message="", messages=[])]
+
+    assert json.loads(requests[0].content)["messages"] == []
+    assert json.loads(requests[1].content)["messages"] == [{"role": "system", "content": ""}]
+
+
+async def test_streamer_errors_name_its_base_url() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(401, json={"error": {"message": "bad key"}})
+
+    with pytest.raises(ChatCompletionsError, match=rf"^{BASE_URL}: HTTP 401: bad key$"):
+        [e async for e in streamer(handler)(system_message=None, messages=HI)]
+
+
+async def test_factory_builds_the_client_and_settings() -> None:
+    model = chat_completions_streamer(
+        base_url=HttpUrl(BASE_URL),
+        api_key=SecretStr("factory-key"),
+        model="glm-5.4",
+        timeout=5,
+        max_retries=0,
+        reasoning_effort="low",
+        stream_options=StreamOptions(include_usage=True),
+    )
+    try:
+        assert model._client.api_key == "factory-key"
+        assert str(model._client.base_url).rstrip("/") == BASE_URL
+        assert (model._client.timeout, model._client.max_retries) == (5, 0)
+        assert model._settings.model == "glm-5.4"
+        assert model._settings.reasoning_effort == "low"
+        assert model._settings.temperature is None
+        assert model._settings.extra_body == {}
+    finally:
+        await model.aclose()

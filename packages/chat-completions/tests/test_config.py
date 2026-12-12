@@ -62,7 +62,6 @@ def test_extra_body_accepts_nested_json(tmp_path: Path) -> None:
     ("old", "new", "message"),
     [
         ("role: user", "role: bot", "role"),
-        ("content: hi", 'content: ""', "content"),
         ("model: test-model", "model: test-model\n  temperature: 3", "temperature"),
         ("model: test-model", "model: test-model\n  stop: [a, b, c, d, e]", "stop"),
         ("model: test-model", "model: test-model\n  max_tokens: 0", "max_tokens"),
@@ -78,10 +77,12 @@ def test_invalid_configs_are_rejected(tmp_path: Path, old: str, new: str, messag
         load_config(write(tmp_path, VALID.replace(old, new)), StreamConfig)
 
 
-def test_empty_messages_are_rejected(tmp_path: Path) -> None:
-    text = VALID.split("  messages:")[0] + "  messages: []\n"
-    with pytest.raises(ConfigError, match="messages"):
-        load_config(write(tmp_path, text), StreamConfig)
+def test_empty_messages_and_empty_content_load(tmp_path: Path) -> None:
+    # only the SDK or the API refuses a conversation; the config takes it as given
+    empty = load_config(write(tmp_path, VALID.split("  messages:")[0] + "  messages: []\n"), StreamConfig)
+    assert empty.request.messages == []
+    blank = load_config(write(tmp_path, VALID.replace("content: hi", 'content: ""')), StreamConfig)
+    assert blank.request.messages[0].content == ""
 
 
 TOOL_CONVERSATION = """
@@ -129,15 +130,8 @@ def test_tool_conversation_loads(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("old", "new", "message"),
     [
-        ("tool_call_id: call_1", "tool_call_id: call_2", "'call_2' does not match any tool call"),
-        ("    - role: assistant\n      tool_calls:", "    - role: assistant\n      tool_calls: []\n      x:", "tool_calls"),
+        ("    - role: assistant\n      tool_calls:", "    - role: assistant\n      tool_calls: []\n      x:", "x"),
         ("  tool_choice: auto", "  tool_choice: sometimes", "tool_choice"),
-        ("        name: get_weather\n        parameters", "        name: get weather\n        parameters", "name"),
-        (
-            "  tool_choice: auto",
-            "    - function: {name: get_weather}\n  tool_choice: auto",
-            "tool names must be unique; repeated: get_weather",
-        ),
         ("      content: 14°C, light rain", "", "content"),
         ("          function:", "          type: custom\n          function:", "type"),
     ],
@@ -148,23 +142,27 @@ def test_invalid_tool_configs_are_rejected(tmp_path: Path, old: str, new: str, m
         load_config(write(tmp_path, TOOL_CONVERSATION.replace(old, new)), StreamConfig)
 
 
-def test_assistant_message_needs_content_or_tool_calls(tmp_path: Path) -> None:
-    text = VALID + "    - role: assistant\n"
-    with pytest.raises(ConfigError, match="needs content, tool_calls, or both"):
-        load_config(write(tmp_path, text), StreamConfig)
+@pytest.mark.parametrize(
+    "addition",
+    [
+        "    - role: assistant\n",  # neither content nor tool calls
+        "    - role: tool\n      tool_call_id: call_1\n      content: early\n",  # answers no earlier call
+        "    - role: assistant\n      tool_calls:\n"
+        + "        - id: call_1\n          function: {name: f}\n" * 2,  # the same call id twice
+        "    - role: assistant\n      reasoning_content: ''\n      content: ''\n",  # empty text
+    ],
+)
+def test_conversations_the_api_may_refuse_still_load(tmp_path: Path, addition: str) -> None:
+    load_config(write(tmp_path, VALID + addition), StreamConfig)
 
 
-def test_tool_result_before_its_call_is_rejected(tmp_path: Path) -> None:
-    text = VALID + "    - role: tool\n      tool_call_id: call_1\n      content: early\n"
-    with pytest.raises(ConfigError, match="earlier assistant message"):
-        load_config(write(tmp_path, text), StreamConfig)
-
-
-def test_repeated_tool_call_ids_are_rejected(tmp_path: Path) -> None:
-    call = "        - id: call_1\n          function: {name: f}\n"
-    text = VALID + "    - role: assistant\n      tool_calls:\n" + call + call
-    with pytest.raises(ConfigError, match="'call_1' is used twice"):
-        load_config(write(tmp_path, text), StreamConfig)
+def test_tools_the_api_may_refuse_still_load(tmp_path: Path) -> None:
+    text = TOOL_CONVERSATION.replace(
+        "        name: get_weather\n        parameters", "        name: get weather\n        parameters"
+    ).replace("  tool_choice: auto", "    - function: {name: get weather}\n  tool_choice: auto")
+    config = load_config(write(tmp_path, text), StreamConfig)
+    assert config.request.tools is not None
+    assert [tool.function.name for tool in config.request.tools] == ["get weather", "get weather"]
 
 
 def test_reasoning_fields_load(tmp_path: Path) -> None:
@@ -191,9 +189,3 @@ def test_reasoning_fields_load(tmp_path: Path) -> None:
 def test_invalid_reasoning_effort_is_rejected(tmp_path: Path, addition: str, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         load_config(write(tmp_path, VALID + addition), StreamConfig)
-
-
-def test_empty_reasoning_content_is_rejected(tmp_path: Path) -> None:
-    text = VALID + "    - role: assistant\n      reasoning_content: ''\n      content: hi\n"
-    with pytest.raises(ConfigError, match="reasoning_content"):
-        load_config(write(tmp_path, text), StreamConfig)
