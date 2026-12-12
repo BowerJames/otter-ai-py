@@ -146,7 +146,6 @@ api_key: ${OPENROUTER_API_KEY}     # the only accepted form; a literal key is a 
 packages/
 ├── core/      otter-core     shared foundations: BaseConfig, EnvSecret, AbsolutePath, load_config,
 │              OtterError; imports no other otter package
-├── example/   otter-example  reference package: copy its structure, don't depend on it
 ├── chat-completions/  otter-chat-completions  streams chat completions via the openai SDK;
 │              `chat_completions_streamer` builds a model (messages in the protocol's own shape);
 │              the reference for external I/O
@@ -162,8 +161,6 @@ packages/
 │              Tool interfaces (interfaces.py); `agent` builds an Agent (`run(messages)`)
 ├── tools/     otter-tools    write agent-loop Tools as typed async functions (@tool, a bound
 │              context, ToolError) and the `Tools` a toolset builds (`call`, `definitions`)
-├── file-tools/  otter-file-tools  read-only file tools confined to a root folder (`toolset`);
-│              the reference for a tool package
 └── scripted-model/  otter-scripted-model  models for repeatable examples, with no key or network:
                `fixed_streamer` (events, played exactly) and `scripted_streamer` (call n plays stream n)
 tests/         workspace contracts (tests/test_contracts.py)
@@ -171,14 +168,14 @@ tests/         workspace contracts (tests/test_contracts.py)
 
 A tool package defines tools with `otter_tools.service.tool`, a `Toolset` subclass as their shared
 context, and a factory that returns `build_toolset(...)` (a `Tools`). Tools refuse anything a model
-should never reach (file-tools: paths outside the root, secret files).
+should never reach.
 
 Agent-facing code streams through model-stream's neutral shape (`model(system_message=...,
 messages=..., tools=...)`), not a protocol package: only it keeps the conversation the same
 whatever the protocol. A model is a callable; model factories hand out a built model's bound
 `stream`. A new protocol is a new protocol package plus an adapter in `model-stream`.
 
-## Package anatomy (copy packages/example)
+## Package anatomy
 
 ```
 packages/<name>/
@@ -251,12 +248,12 @@ over it, but never replace it silently: show where values came from.
 
 ## Adding a package
 
-1. Copy `packages/example` to `packages/<name>`; rename `example` -> `<name>` and
-   `otter_example` -> `otter_<name>` everywhere.
+1. Create `packages/<name>/` with the anatomy above (a package of similar shape, such as
+   scripted-model, is a good one to copy).
 2. Set `name = "otter-<name>"`, `description` and dependencies in its pyproject.toml; export its
    factories from `__init__.py`.
 3. Root pyproject.toml, `[tool.importlinter]`: add `otter_<name>` to `root_packages`, the layers
-   contract's `containers`, and the forbidden contracts' module lists.
+   contract's `containers`, and the core contract's `forbidden_modules`.
 4. `uv sync`, `./scripts/check.sh`.
 
 `tests/test_contracts.py` finds packages from `packages/*` and fails if steps 1–3 are incomplete

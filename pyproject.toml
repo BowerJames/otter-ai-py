@@ -50,14 +50,12 @@ xfail_strict = true
 [tool.importlinter]
 root_packages = [
     "otter_core",
-    "otter_example",
     "otter_chat_completions",
     "otter_anthropic_messages",
     "otter_model_stream",
     "otter_model_catalog",
     "otter_agent_loop",
     "otter_tools",
-    "otter_file_tools",
     "otter_scripted_model",
 ]
 
@@ -66,44 +64,25 @@ name = "Core is the foundation: it imports no other otter package"
 type = "forbidden"
 source_modules = ["otter_core"]
 forbidden_modules = [
-    "otter_example",
     "otter_chat_completions",
     "otter_anthropic_messages",
     "otter_model_stream",
     "otter_model_catalog",
     "otter_agent_loop",
     "otter_tools",
-    "otter_file_tools",
     "otter_scripted_model",
 ]
-
-[[tool.importlinter.contracts]]
-name = "Nothing depends on the example package"
-type = "forbidden"
-source_modules = [
-    "otter_chat_completions",
-    "otter_anthropic_messages",
-    "otter_model_stream",
-    "otter_model_catalog",
-    "otter_agent_loop",
-    "otter_tools",
-    "otter_file_tools",
-    "otter_scripted_model",
-]
-forbidden_modules = ["otter_example"]
 
 [[tool.importlinter.contracts]]
 name = "Each package is layered: service -> config | events | interfaces (events and interfaces optional)"
 type = "layers"
 containers = [
-    "otter_example",
     "otter_chat_completions",
     "otter_anthropic_messages",
     "otter_model_stream",
     "otter_model_catalog",
     "otter_agent_loop",
     "otter_tools",
-    "otter_file_tools",
     "otter_scripted_model",
 ]
 layers = ["service", "config | (events) | (interfaces)"]
