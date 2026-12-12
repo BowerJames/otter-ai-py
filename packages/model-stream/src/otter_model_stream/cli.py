@@ -15,6 +15,7 @@ from typing import Annotated
 
 import cyclopts
 
+from otter_core.components import Component
 from otter_core.config import command_config_path, load_config, resolve_component
 from otter_core.runs.recorder import open_run, runs_dir
 from otter_model_stream import service
@@ -22,6 +23,9 @@ from otter_model_stream.config import ModelConfig, StreamConfig
 from otter_model_stream.render import renderer_for
 
 PACKAGE = "model-stream"
+
+MODEL_COMPONENT = Component(ModelConfig, service.build_model)
+"""The model components this package builds (`model-stream:<name>` from other packages' configs)."""
 
 app = cyclopts.App(
     name=PACKAGE,

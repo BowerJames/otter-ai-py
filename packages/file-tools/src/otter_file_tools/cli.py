@@ -12,6 +12,7 @@ from typing import Annotated
 
 import cyclopts
 
+from otter_core.components import Component
 from otter_core.config import command_config_path, load_config, resolve_component
 from otter_core.runs.recorder import open_run, runs_dir
 from otter_file_tools import service
@@ -20,6 +21,9 @@ from otter_tools import service as tools
 from otter_tools.render import render_call
 
 PACKAGE = "file-tools"
+
+TOOLSET_COMPONENT = Component(FileToolset, service.build_toolset)
+"""The toolset components this package builds (`file-tools:<name>` from other packages' configs)."""
 
 app = cyclopts.App(
     name=PACKAGE, help="Read-only file tools for agents, confined to a root folder: read, list and search files."

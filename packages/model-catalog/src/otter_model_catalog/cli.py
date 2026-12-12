@@ -20,6 +20,7 @@ from typing import Annotated
 
 import cyclopts
 
+from otter_core.components import Component
 from otter_core.config import command_config_path, load_config, resolve_component
 from otter_core.paths import data_dir
 from otter_core.runs.recorder import open_run, runs_dir
@@ -170,12 +171,9 @@ async def stream(config: str, *, as_json: Annotated[bool, cyclopts.Parameter(nam
         Print the resolution and every event as one line of JSON on stdout.
     """
     loaded = load_config(command_config_path(config, package=PACKAGE, command="stream"), CatalogStreamConfig)
-    component = resolve_component(loaded.model, CatalogModelConfig, package=PACKAGE, kind="model")
-    if component.catalog is not None:
-        catalog_file = resolve_component(component.catalog, CatalogFile, package=PACKAGE, kind="catalog")
-        component = component.model_copy(update={"catalog": catalog_file})
+    component = _resolve_model(resolve_component(loaded.model, CatalogModelConfig, package=PACKAGE, kind="model"))
     loaded = loaded.model_copy(update={"model": component})
-    model = _catalog(component.catalog).build_model(component)
+    model = _build_model(component)
     model.stream_config(system_message=loaded.system_message, messages=loaded.messages, tools=loaded.tools)
     resolution = model.resolution
     if as_json:
@@ -192,6 +190,22 @@ async def stream(config: str, *, as_json: Annotated[bool, cyclopts.Parameter(nam
             async for event in events:
                 run.record(event)
                 renderer.render(event)
+
+
+def _resolve_model(component: CatalogModelConfig) -> CatalogModelConfig:
+    """The model component with its catalog component in place of the catalog's name."""
+    if component.catalog is None:
+        return component
+    catalog_file = resolve_component(component.catalog, CatalogFile, package=PACKAGE, kind="catalog")
+    return component.model_copy(update={"catalog": catalog_file})
+
+
+def _build_model(component: CatalogModelConfig) -> service.CatalogModel:
+    return _catalog(component.catalog).build_model(component)
+
+
+MODEL_COMPONENT = Component(CatalogModelConfig, _build_model, _resolve_model)
+"""The model components this package builds (`model-catalog:<name>` from other packages' configs)."""
 
 
 def _data_dir() -> Path:

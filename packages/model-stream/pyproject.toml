@@ -17,6 +17,9 @@ model-stream = "otter_model_stream.cli:app"
 model-stream = "otter_model_stream.config"
 "model-stream.events" = "otter_model_stream.events"
 
+[project.entry-points."otter.components"]
+"model-stream.model" = "otter_model_stream.cli:MODEL_COMPONENT"
+
 [tool.uv.sources]
 otter-core = { workspace = true }
 otter-chat-completions = { workspace = true }

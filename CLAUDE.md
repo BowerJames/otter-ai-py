@@ -53,7 +53,19 @@ such a field `Annotated[str, Field(min_length=1)] | TheComponentConfig`. In `cli
 with `otter_core.config.resolve_component(value, TheComponentConfig, package=..., kind=...)`,
 put the loaded component back into the config (`config.model_copy(update=...)`) before
 `open_run`, so the run record holds the settings used and not just their name, and hand the
-service what the component builds. For now a package's commands name only its own components.
+service what the component builds.
+
+A command may also name a component another package owns, as `<package>:<name>` (agent-loop's
+`model: model-catalog:glm-chat`, `tools: [file-tools:repo]`), or inline as
+`{<package>: {settings}}`. A bare name there is an error that suggests the packages having it.
+Type such a field `otter_core.components.ComponentRef`; in `cli.py`, `components.resolve(ref,
+kind=...)` loads the settings, checks them with the owner's config model and has the owner build
+them; put `resolved.inline()` back into the config before `open_run`. The consumer checks that
+what it got fits its own interface. A package offers a kind of component as an
+`otter.components` entry point `"<package>.<kind>" = "otter_<package>.cli:<NAME>_COMPONENT"`, a
+`Component(config, build, resolve)`, defined in `cli.py` because building may need the local root
+(model-catalog's data and catalog components); `resolve` replaces the component's own nested
+references so the record holds the settings used.
 
 ## Run records
 
@@ -147,8 +159,9 @@ packages/
 ├── model-catalog/  otter-model-catalog  builds models from models.dev data by provider, model,
 │              protocol and thinking level (a model component); the reference for a package that
 │              uses another package, and for package data (built-in providers/)
-├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; no CLI yet; owns
-│              the Model and Tool interfaces it consumes (interfaces.py)
+├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; owns the Model and
+│              Tool interfaces it consumes (interfaces.py); `otter agent-loop run` builds a model and
+│              toolsets other packages own, named `<package>:<name>`
 ├── tools/     otter-tools    write agent-loop Tools as typed async functions (@tool, a bound
 │              context, ToolError), toolset components, and the shared `call` command pieces;
 │              no CLI and no tools of its own
@@ -187,11 +200,13 @@ packages/<name>/
 Entry points in pyproject.toml: `otter.cli` `<name> = "otter_<name>.cli:app"`, and
 `otter.schemas` `<name> = "otter_<name>.config"` plus, if present,
 `"<name>.events" = "otter_<name>.events"`. Every model in those modules' `__all__` gets a snapshot.
+A package that builds components other packages may name also registers `otter.components`
+(see "Local root directory"); each component's config model must be in its `config.__all__`.
 
 Layers, enforced by import-linter: `cli -> render -> service -> config | events | interfaces`
 (all optional but `service` and `config`). A layer may import the ones below it, never above;
 `config`, `events` and `interfaces` sit side by side and must not import each other. A package
-without a command (like agent-loop, for now) has no `cli.py` and registers only `otter.schemas`
+without a command (like tools) has no `cli.py` and registers only `otter.schemas`
 entry points; add it to the import-linter contracts by hand, since the contract tests only
 find packages through their CLI.
 

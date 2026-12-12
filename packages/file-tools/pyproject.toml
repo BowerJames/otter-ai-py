@@ -16,6 +16,9 @@ file-tools = "otter_file_tools.cli:app"
 [project.entry-points."otter.schemas"]
 file-tools = "otter_file_tools.config"
 
+[project.entry-points."otter.components"]
+"file-tools.toolset" = "otter_file_tools.cli:TOOLSET_COMPONENT"
+
 [tool.uv.sources]
 otter-agent-loop = { workspace = true }
 otter-core = { workspace = true }

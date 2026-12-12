@@ -17,6 +17,9 @@ model-catalog = "otter_model_catalog.cli:app"
 model-catalog = "otter_model_catalog.config"
 "model-catalog.events" = "otter_model_catalog.events"
 
+[project.entry-points."otter.components"]
+"model-catalog.model" = "otter_model_catalog.cli:MODEL_COMPONENT"
+
 [tool.uv.sources]
 otter-core = { workspace = true }
 otter-model-stream = { workspace = true }

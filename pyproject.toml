@@ -118,6 +118,7 @@ forbidden_modules = [
     "otter_model_stream.cli",
     "otter_model_catalog.cli",
     "otter_file_tools.cli",
+    "otter_agent_loop.cli",
 ]
 
 [[tool.importlinter.contracts]]

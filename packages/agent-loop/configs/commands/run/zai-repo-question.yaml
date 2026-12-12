@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=../../../src/otter_agent_loop/schemas/RunConfig.schema.json
+#
+# Reference run config: `uv run otter agent-loop run <path to this file>`, from the repo root.
+# Its model and toolset are tracked components of other packages, named `<package>:<name>`
+# (packages/<package>/configs/components/<kind>/<name>.yaml here; local/components/... when run).
+
+model: model-stream:zai-anthropic          # a model-stream model component
+tools:
+  - file-tools:repo                        # the read-only file tools over the working folder
+
+limits:
+  max_turns: 10
+
+system_message: >-
+  You answer questions about the code in this repository. Use the file tools to look things up
+  rather than guessing, and answer in two sentences.
+
+messages:
+  - role: user
+    content: Which otter packages have no CLI, and what does each one do?

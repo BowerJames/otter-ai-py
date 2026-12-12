@@ -4,9 +4,13 @@ version = "0.1.0"
 description = "Run a model in a loop: stream a turn, run its tool calls, send the results back, until it answers"
 requires-python = ">=3.13"
 dependencies = [
+    "cyclopts>=5.7,<6",
     "otter-core",
     "otter-model-stream",
 ]
+
+[project.entry-points."otter.cli"]
+agent-loop = "otter_agent_loop.cli:app"
 
 [project.entry-points."otter.schemas"]
 agent-loop = "otter_agent_loop.config"

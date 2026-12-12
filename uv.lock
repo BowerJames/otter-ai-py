@@ -614,12 +614,14 @@ name = "otter-agent-loop"
 version = "0.1.0"
 source = { editable = "packages/agent-loop" }
 dependencies = [
+    { name = "cyclopts" },
     { name = "otter-core" },
     { name = "otter-model-stream" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "cyclopts", specifier = ">=5.7,<6" },
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
 ]
