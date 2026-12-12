@@ -30,7 +30,6 @@ uv run otter-dev runs clean --older-than 7d -y   # remove runs (--keep N, --stat
 
 ```
 local/
-├── .env                  secret values only; NEVER read, print or edit it
 ├── components/<a>/<b>/<c>.yaml   component files, referenced as a:b:c (any folders you like)
 ├── actions/<a>/<b>.yaml          action files, referenced as a:b
 ├── data/<package>/       fetched or generated files (model-catalog's models.dev snapshot); never edited
@@ -116,7 +115,8 @@ underscores).
 
 ## Secrets
 
-Secret values live only in `local/.env`. Configs reference them by name and never contain them:
+Secret values live only in `.env` at the project root (gitignored; NEVER read, print or edit
+it). Configs reference them by name and never contain them:
 
 ```python
 from pydantic import Field
@@ -131,15 +131,14 @@ api_key: ${OPENROUTER_API_KEY}     # the only accepted form; a literal key is a 
 ```
 
 - Validation resolves the reference from the process's environment into a pydantic `SecretStr`,
-  which prints as `**********`. otter-dev doesn't load `local/.env`; the variables must already be
-  set when it runs.
+  which prints as `**********`. otter-dev doesn't load `.env`; the variables must already be set
+  when it runs.
 - Services take the config; call `.get_secret_value()` only at the point of use (building
   the request header), never earlier, and never log or return the value.
 - Tests build configs directly with `SecretStr("test-key")` instead of a reference.
 - `BaseConfig` hides input values in validation errors, so a misplaced secret is not echoed.
-- Agents are blocked from `.env` files: Read deny rules and a Bash hook
-  (`scripts/hooks/block_dotenv.py`) in `.claude/settings.json`. The hook refuses any shell
-  command whose text names a `.env` file. Ask the user to add or change secrets.
+- Agents can't open `.env` files with the Read tool (deny rules in `.claude/settings.json`).
+  Never print or read one any other way either; ask the user to add or change secrets.
 
 ## Layout
 

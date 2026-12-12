@@ -7,5 +7,9 @@ dist/
 build/
 *.egg-info/
 
-# Local root directory for otter commands ([tool.otter] root in pyproject.toml)
+# Secret values, at the project root; never committed
+.env
+.env.*
+
+# Local root directory for otter-dev ([tool.otter-dev] root in pyproject.toml)
 /local/
