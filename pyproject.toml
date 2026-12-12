@@ -7,16 +7,27 @@ members = ["packages/*"]
 dev = [
     "import-linter>=2.17",
     "mypy>=2.4",
+    "otter-dev",
     "pytest>=9.2",
     "pytest-asyncio>=1.5",
     "types-pyyaml>=6",
 ]
+
+# otter-dev is developed alongside this repo: an editable install of the sibling checkout, so
+# changes there take effect here at once. Switch to a pinned git tag once it settles.
+[tool.uv.sources]
+otter-dev = { path = "../otter_dev", editable = true }
 
 # Local root directory for otter commands: untracked working files (gitignored).
 # Override per shell or invocation with the OTTER_ROOT environment variable.
 [tool.otter]
 root = "local"
 # Record each command run to local/runs/ (OTTER_RECORD=0 turns it off for one run).
+record = true
+
+# The same root for otter-dev (OTTER_DEV_ROOT / OTTER_DEV_RECORD override per invocation).
+[tool.otter-dev]
+root = "local"
 record = true
 
 [tool.mypy]
