@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=../../../src/otter_scripted_model/schemas/FixedStreamConfig.schema.json
+# Fixed stream: one generation, played back exactly as written whenever it is called.
+# `local/components/scripted-model/fixed-stream/<name>.yaml`; scripted streams name it.
+#
+# `events` are model-stream's events, in the shapes of a run's events.jsonl, each checked by
+# model-stream's own models and nothing else: a stream may be deliberately inconsistent (a
+# missing message, a tool_call that disagrees with its fragments). A well-formed generation ends
+# with `message` (the whole turn) and then `finish`. Reasoning blocks name the protocol that
+# produced them; plain text reasoning is chat-completions'.
+
+events:
+  - {type: reasoning, text: I should see what the repository contains before answering.}
+  - {type: tool_call_delta, index: 0, id: call_list_packages, name: list_files, arguments: '{"path": "packages"}'}
+  - {type: tool_call, id: call_list_packages, name: list_files, arguments: {path: packages}}
+  - type: message
+    message:
+      role: assistant
+      content:
+        - {type: reasoning, text: I should see what the repository contains before answering., protocol: chat-completions}
+        - {type: tool_call, id: call_list_packages, name: list_files, arguments: {path: packages}}
+  - {type: finish, reason: tool_calls, provider_reason: tool_calls}

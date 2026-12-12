@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=../../../src/otter_scripted_model/schemas/FixedStreamConfig.schema.json
+# Fixed stream: a final answer, with usage reported in finish.
+
+events:
+  - {type: text, text: "The repository is a uv workspace of otter packages; "}
+  - {type: text, text: each package's CLI is mounted by the `otter` gateway.}
+  - type: message
+    message:
+      role: assistant
+      content:
+        - {type: text, text: "The repository is a uv workspace of otter packages; each package's CLI is mounted by the `otter` gateway."}
+  - {type: finish, reason: stop, provider_reason: stop, usage: {input_tokens: 1200, output_tokens: 24}}

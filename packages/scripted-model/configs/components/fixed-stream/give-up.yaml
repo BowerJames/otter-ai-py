@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=../../../src/otter_scripted_model/schemas/FixedStreamConfig.schema.json
+# Fixed stream: reasoning in two pieces, a short answer, and an odd finish reason.
+
+events:
+  - {type: reasoning, text: "Both failed; "}
+  - {type: reasoning, text: "I will stop here."}
+  - {type: text, text: I could not read those files.}
+  - type: message
+    message:
+      role: assistant
+      content:
+        - {type: reasoning, text: "Both failed; I will stop here.", protocol: chat-completions}
+        - {type: text, text: I could not read those files.}
+  - {type: finish, reason: length, provider_reason: max_tokens}

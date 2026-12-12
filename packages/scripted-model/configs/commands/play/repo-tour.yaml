@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=../../../src/otter_scripted_model/schemas/PlayConfig.schema.json
+# `uv run otter scripted-model play repo-tour`. Calls a scripted stream once per
+# fixed stream and prints each call's events as model-stream's `stream` command prints them,
+# under a `[call n]` marker (`--json`: every event, one per line). Recorded like every run.
+
+model: repo-tour             # a scripted stream: components/scripted-model/model/repo-tour.yaml,
+                             # or one written inline ({streams: [...], after_last: ...})

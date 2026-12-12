@@ -54,6 +54,7 @@ root_packages = [
     "otter_agent_loop",
     "otter_tools",
     "otter_file_tools",
+    "otter_scripted_model",
 ]
 
 [[tool.importlinter.contracts]]
@@ -70,6 +71,7 @@ forbidden_modules = [
     "otter_agent_loop",
     "otter_tools",
     "otter_file_tools",
+    "otter_scripted_model",
 ]
 
 [[tool.importlinter.contracts]]
@@ -85,6 +87,7 @@ forbidden_modules = [
     "otter_agent_loop",
     "otter_tools",
     "otter_file_tools",
+    "otter_scripted_model",
 ]
 
 [[tool.importlinter.contracts]]
@@ -99,6 +102,7 @@ source_modules = [
     "otter_agent_loop",
     "otter_tools",
     "otter_file_tools",
+    "otter_scripted_model",
 ]
 forbidden_modules = ["otter_cli"]
 
@@ -111,6 +115,7 @@ source_modules = [
     "otter_agent_loop",
     "otter_tools",
     "otter_file_tools",
+    "otter_scripted_model",
 ]
 forbidden_modules = [
     "otter_chat_completions.cli",
@@ -119,6 +124,7 @@ forbidden_modules = [
     "otter_model_catalog.cli",
     "otter_file_tools.cli",
     "otter_agent_loop.cli",
+    "otter_scripted_model.cli",
 ]
 
 [[tool.importlinter.contracts]]
@@ -132,6 +138,7 @@ source_modules = [
     "otter_agent_loop",
     "otter_tools",
     "otter_file_tools",
+    "otter_scripted_model",
 ]
 forbidden_modules = ["otter_example"]
 
@@ -147,5 +154,6 @@ containers = [
     "otter_agent_loop",
     "otter_tools",
     "otter_file_tools",
+    "otter_scripted_model",
 ]
 layers = ["(cli)", "(render)", "service", "config | (events) | (interfaces)"]

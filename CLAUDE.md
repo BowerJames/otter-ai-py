@@ -165,8 +165,11 @@ packages/
 ├── tools/     otter-tools    write agent-loop Tools as typed async functions (@tool, a bound
 │              context, ToolError), toolset components, and the shared `call` command pieces;
 │              no CLI and no tools of its own
-└── file-tools/  otter-file-tools  read-only file tools confined to a root folder; the reference
-               for a tool package (a toolset component, `otter file-tools call`)
+├── file-tools/  otter-file-tools  read-only file tools confined to a root folder; the reference
+│              for a tool package (a toolset component, `otter file-tools call`)
+└── scripted-model/  otter-scripted-model  models for repeatable examples, with no key or network:
+               a fixed stream (model-stream events, played exactly) and a scripted stream (call
+               n plays the n-th fixed stream; a `model` component); `otter scripted-model play`
 ```
 
 A tool package defines tools with `otter_tools.service.tool`, a toolset component subclassing

@@ -78,6 +78,12 @@ class TextRenderer:
                 self._err.write(f"[{summary}]\n")
                 self._err.flush()
 
+    def close(self) -> None:
+        """End an open text line and an open reasoning block: for a stream that stopped without
+        a finish, before something else is printed."""
+        self._close_reasoning()
+        self._end_line()
+
     def _end_line(self) -> None:
         if self._line_open:
             self._out.write("\n")
