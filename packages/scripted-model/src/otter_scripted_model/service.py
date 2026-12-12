@@ -8,13 +8,13 @@ model-stream's events. Both of this package's models ignore what they are sent:
 
 As components:
 
-    component: scripted-model:fixed_stream
+    component: otter_scripted_model.service:fixed_stream
     config:
       events: [...]                                  # model-stream's events, played exactly
 
-    component: scripted-model:scripted_stream
+    component: otter_scripted_model.service:scripted_stream
     config:
-      streams: [!component a:b:give-up, ...]         # any models, by reference or inline
+      streams: [!ref a:b:give-up, ...]               # any models, by reference or inline
       after_last: error                              # error | repeat | cycle
 
 `scripted_stream` takes any models, so it can sequence real ones as well as fixed streams. Each
@@ -26,7 +26,6 @@ from typing import Annotated, Protocol
 
 from pydantic import Field
 
-from otter_core.components import Built, factory
 from otter_core.errors import OtterError
 from otter_model_stream.config import Message as ConversationMessage
 from otter_model_stream.config import Tool
@@ -52,7 +51,6 @@ class ScriptedModelError(OtterError):
     """A scripted stream was called after its last stream (after_last: error)."""
 
 
-@factory
 def fixed_stream(
     events: Annotated[
         list[StreamEvent],
@@ -81,10 +79,9 @@ def fixed_stream(
     return play
 
 
-@factory
 def scripted_stream(
     streams: Annotated[
-        list[Built[Model]],
+        list[Model],
         Field(min_length=1, description="The models in call order, usually fixed streams: call n plays the n-th."),
     ],
     after_last: Annotated[

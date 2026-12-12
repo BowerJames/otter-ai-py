@@ -2,9 +2,6 @@
 
 A tool package's toolset component subclasses `Toolset`, adding the settings its tools share
 (a root folder, a client's settings). Building one binds those settings to the chosen tools.
-
-Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
 """
 
 from typing import Annotated

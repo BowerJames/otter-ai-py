@@ -8,14 +8,6 @@ dependencies = [
     "otter-model-stream",
 ]
 
-[project.entry-points."otter.factories"]
-agent-loop = "otter_agent_loop.service"
-
-[project.entry-points."otter.schemas"]
-agent-loop = "otter_agent_loop.config"
-"agent-loop.events" = "otter_agent_loop.events"
-"agent-loop.interfaces" = "otter_agent_loop.interfaces"
-
 [tool.uv.sources]
 otter-core = { workspace = true }
 otter-model-stream = { workspace = true }

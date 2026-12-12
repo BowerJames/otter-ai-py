@@ -8,10 +8,6 @@ dependencies = [
     "otter-core",
 ]
 
-[project.entry-points."otter.schemas"]
-tools = "otter_tools.config"
-"tools.events" = "otter_tools.events"
-
 [tool.uv.sources]
 otter-agent-loop = { workspace = true }
 otter-core = { workspace = true }

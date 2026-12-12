@@ -1,7 +1,4 @@
 """The package's input contract: the limits a run works within.
-
-Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
 """
 
 from pydantic import Field

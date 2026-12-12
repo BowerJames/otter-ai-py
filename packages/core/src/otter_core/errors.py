@@ -1,17 +1,10 @@
-"""Exceptions shared across packages. Kept free of heavy imports so the gateway can load it cheaply."""
+"""Exceptions shared across packages."""
 
 
 class OtterError(Exception):
-    """Base for errors the user can fix. The gateway prints them as `error: ...` and exits 2."""
+    """Base for errors the user can fix (a bad config, a missing file), as opposed to bugs. Its
+    message says what was wrong."""
 
 
 class ConfigError(OtterError, ValueError):
     """A config file could not be read, parsed or validated. The message names the file."""
-
-
-class RootNotConfiguredError(OtterError):
-    """No local root directory is configured for this invocation."""
-
-
-class UsageError(OtterError):
-    """A command was given arguments it cannot act on, e.g. a malformed duration."""

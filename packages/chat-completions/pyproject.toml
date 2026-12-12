@@ -8,10 +8,6 @@ dependencies = [
     "otter-core",
 ]
 
-[project.entry-points."otter.schemas"]
-chat-completions = "otter_chat_completions.config"
-"chat-completions.events" = "otter_chat_completions.events"
-
 [tool.uv.sources]
 otter-core = { workspace = true }
 

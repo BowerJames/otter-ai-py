@@ -4,7 +4,7 @@
 
 As a component (the `toolset` factory builds the same):
 
-    component: file-tools:toolset
+    component: otter_file_tools.service:toolset
     config: {root: /abs/notes, tools: [read_file, list_files]}
 
 Every path a model gives is relative to the root, and is refused if it resolves outside it
@@ -22,7 +22,6 @@ from typing import Annotated
 from pydantic import Field
 
 from otter_agent_loop.interfaces import ToolOutput
-from otter_core.components import factory
 from otter_core.config import AbsolutePath
 from otter_core.errors import OtterError
 from otter_file_tools.config import SKIP, FileToolset
@@ -49,7 +48,6 @@ def build_toolset(toolset: FileToolset) -> Tools:
     return tools.build_toolset(toolset.model_copy(update={"root": root}), TOOLS)
 
 
-@factory
 def toolset(
     root: Annotated[
         AbsolutePath,

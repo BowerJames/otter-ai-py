@@ -8,9 +8,6 @@ sampling settings (temperature, top_p, top_k), which the SDK no longer takes but
 Rules the API enforces one request at a time are checked when a config loads instead: tool
 results answer the tool calls just before them, and prompt-cache breakpoints are at most 4
 with longer TTLs first.
-
-Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
 """
 
 from collections.abc import Iterator
@@ -331,7 +328,7 @@ class RequestConfig(BaseConfig):
 
 
 class StreamConfig(BaseConfig):
-    """Configuration for `otter anthropic-messages stream`."""
+    """One streamed turn: the client to use and the request to send."""
 
     client: ClientConfig
     request: RequestConfig

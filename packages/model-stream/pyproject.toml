@@ -9,13 +9,6 @@ dependencies = [
     "otter-core",
 ]
 
-[project.entry-points."otter.factories"]
-model-stream = "otter_model_stream.service"
-
-[project.entry-points."otter.schemas"]
-model-stream = "otter_model_stream.config"
-"model-stream.events" = "otter_model_stream.events"
-
 [tool.uv.sources]
 otter-core = { workspace = true }
 otter-chat-completions = { workspace = true }

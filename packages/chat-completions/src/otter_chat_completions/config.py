@@ -4,9 +4,6 @@ Field names follow the openai SDK. `client` holds the arguments to `AsyncOpenAI(
 `request` the arguments to `client.chat.completions.create(..., stream=True)`. Only the SDK
 parameters listed here are supported; anything provider-specific goes in `extra_body`.
 Ranges are the SDK's own; a provider may accept less and will reject what it doesn't.
-
-Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
 """
 
 from typing import Annotated, Literal, Self
@@ -212,7 +209,7 @@ class RequestConfig(BaseConfig):
 
 
 class StreamConfig(BaseConfig):
-    """Configuration for `otter chat-completions stream`."""
+    """One streamed turn: the client to use and the request to send."""
 
     client: ClientConfig
     request: RequestConfig

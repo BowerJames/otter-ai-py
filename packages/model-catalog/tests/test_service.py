@@ -42,7 +42,7 @@ def sse_response(body: bytes) -> httpx2.Response:
 
 
 def test_missing_snapshot_says_to_update(tmp_path: Path) -> None:
-    with pytest.raises(CatalogError, match="run `otter model-catalog update` first"):
+    with pytest.raises(CatalogError, match=r"fetch one with update\(\) first"):
         load_catalog(tmp_path / "nothing")
 
 

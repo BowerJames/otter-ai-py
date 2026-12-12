@@ -7,12 +7,6 @@ dependencies = [
     "otter-core",
 ]
 
-[project.entry-points."otter.factories"]
-example = "otter_example.service"
-
-[project.entry-points."otter.schemas"]
-example = "otter_example.config"
-
 [tool.uv.sources]
 otter-core = { workspace = true }
 

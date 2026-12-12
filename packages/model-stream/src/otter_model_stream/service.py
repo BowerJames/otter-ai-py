@@ -13,7 +13,7 @@ runs conversations never needs to know which protocol or settings are behind it:
 
 The interface such code expects is its own to declare; this package only provides models that
 fit it. Agent-loop's `Model` is a callable, so the `model` factory (a component
-`component: model-stream:model`) builds the bound `build_model(config).stream`.
+`component: otter_model_stream.service:model`) builds the bound `build_model(config).stream`.
 
 Each protocol has an adapter with two halves: `prepare` turns the neutral conversation into the
 protocol package's own StreamConfig (checked there), and the protocol's events are turned into
@@ -36,7 +36,6 @@ import otter_chat_completions.events as cc_events
 import otter_chat_completions.service as cc_service
 from otter_anthropic_messages.config import StreamConfig as AnthropicStreamConfig
 from otter_chat_completions.config import StreamConfig as ChatStreamConfig
-from otter_core.components import factory
 from otter_core.errors import OtterError
 from otter_model_stream.config import Protocol as ProtocolName
 from otter_model_stream.config import (
@@ -149,7 +148,6 @@ def build_model(config: ModelConfig, *, client: Client | None = None) -> ConfigM
 
 
 
-@factory
 def model(
     protocol: Annotated[ProtocolName, Field(description="The protocol to use, named after its package.")],
     client: Annotated[

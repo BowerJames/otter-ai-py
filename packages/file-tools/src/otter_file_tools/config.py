@@ -1,7 +1,4 @@
 """The package's input contract: the settings of a file toolset, the context its tools share.
-
-Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
 """
 
 from typing import Annotated

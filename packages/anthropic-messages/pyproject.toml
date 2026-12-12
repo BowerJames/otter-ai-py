@@ -8,10 +8,6 @@ dependencies = [
     "otter-core",
 ]
 
-[project.entry-points."otter.schemas"]
-anthropic-messages = "otter_anthropic_messages.config"
-"anthropic-messages.events" = "otter_anthropic_messages.events"
-
 [tool.uv.sources]
 otter-core = { workspace = true }
 

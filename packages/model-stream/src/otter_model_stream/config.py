@@ -9,9 +9,6 @@ it. service.prepare checks the whole result against the protocol's own config.
 Reasoning blocks record the protocol that produced them. Opaque fields (`signature`,
 `encrypted`) only work with that protocol, so adapters send them only there; plain reasoning
 text goes wherever the protocol accepts it.
-
-Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
 """
 
 from typing import Annotated, Literal, Self
@@ -172,7 +169,7 @@ def check_conversation(messages: list[UserMessage | AssistantMessage | ToolMessa
 
 class ModelConfig(BaseConfig):
     """A model, without any conversation: which protocol, and that protocol's own settings.
-    The `model-stream:model` factory builds one from the same fields."""
+    The `model` factory in otter_model_stream.service builds one from the same fields."""
 
     protocol: Protocol = Field(description="The protocol to use, named after its package.")
     client: dict[str, JsonValue] = Field(

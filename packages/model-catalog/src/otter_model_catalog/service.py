@@ -6,17 +6,12 @@
         async for event in events:                                  # model-stream's neutral events
             ...
 
-As components, two factories:
+Two functions build these from arguments, for config-driven tools such as otter-dev:
 
-    component: model-catalog:catalog           # a Catalog: the built-ins, models.dev's snapshot
-    config: {providers: ..., models: ...}      # in local/data/model-catalog/, and these changes
-
-    component: model-catalog:model             # a model (called to stream a turn), from a catalog
-    config:                                    # component (omit `catalog` for the built-ins alone)
-      catalog: !component model-catalog:catalog:example
-      provider: zai-coding-plan
-      model: glm-5.4
-      thinking: low
+    catalog(snapshot_dir=..., providers=..., models=...)   # a Catalog: the built-ins, models.dev's
+                                                           # snapshot in snapshot_dir, these changes
+    model(catalog=..., provider="zai-coding-plan", model="glm-5.4", thinking="low")
+                                                           # a model, called to stream a turn
 
 Acting on a catalog shows how it would build a model without building one:
 `method: resolve, args: {provider: ..., model: ..., thinking: ...}` gives the Resolution.
@@ -25,8 +20,8 @@ A provider may speak several protocols, each with its own settings section. With
 protocol, the catalog uses the one models.dev gives the model (from its `npm` package), or the
 provider's only configured protocol.
 
-The models.dev snapshot lives in `data_dir` and changes only when `update` is run; building a
-stream never touches the network. Async and CLI-free, like every service.
+The models.dev snapshot lives in a folder of the caller's choosing and changes only when
+`update` is run on it; building a stream never touches the network. Async and CLI-free, like every service.
 """
 
 import copy
@@ -42,8 +37,7 @@ from typing import Annotated
 import httpx2
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
-from otter_core.components import BuildContext, Built, factory
-from otter_core.config import load_config
+from otter_core.config import AbsolutePath, load_config
 from otter_core.errors import OtterError
 from otter_model_catalog.config import (
     THINKING_LEVELS,
@@ -250,7 +244,7 @@ def _read_meta(path: Path) -> SnapshotMeta | None:
 def _read_snapshot(path: Path) -> dict[str, object]:
     data = json.loads(path.read_bytes())
     if not isinstance(data, dict):
-        raise CatalogError(f"{path}: not a models.dev snapshot; run `otter model-catalog update`")
+        raise CatalogError(f"{path}: not a models.dev snapshot; fetch a new one with update()")
     return data
 
 
@@ -315,7 +309,7 @@ def load_catalog(data_dir: Path, local: CatalogFile | None = None) -> "Catalog":
     snapshot = data_dir / SNAPSHOT_FILE
     meta = _read_meta(data_dir / META_FILE)
     if not snapshot.is_file() or meta is None:
-        raise CatalogError(f"no models.dev snapshot in {data_dir}; run `otter model-catalog update` first")
+        raise CatalogError(f"no models.dev snapshot in {data_dir}; fetch one with update() first")
     local = local or CatalogFile()
     data, sources = _merge_models(_read_snapshot(snapshot), local)
     return Catalog(
@@ -598,14 +592,14 @@ class CatalogModel:
 
 # --- Factories -----------------------------------------------------------------------------
 
-PACKAGE = "model-catalog"
-
 Model = Callable[..., AsyncGenerator[StreamEvent]]
 """A model: streams one turn when called as `model(system_message=..., messages=..., tools=...)`."""
 
 
-@factory
 def catalog(
+    snapshot_dir: Annotated[
+        AbsolutePath, Field(description="The folder holding models.dev's snapshot, as written by update().")
+    ],
     providers: Annotated[
         dict[str, ProviderOverride], Field(description="By provider id: changes to merge, or a new provider.")
     ] = {},  # noqa: B006  # validated into a fresh dict for each component
@@ -613,24 +607,16 @@ def catalog(
         dict[str, dict[str, ModelEntry]], Field(description="By provider id, then model id: models to add or correct.")
     ] = {},  # noqa: B006
     budget_tokens: Annotated[BudgetTokens, Field(description="Token budgets for the shared scale.")] = BudgetTokens(),
-    *,
-    context: BuildContext,
 ) -> Catalog:
-    """The catalog: models.dev's snapshot (in local/data/model-catalog/, from `otter model-catalog
-    update`) and the built-in providers, with these changes applied over them."""
-    return load_catalog(
-        context.data_dir(PACKAGE), CatalogFile(providers=providers, models=models, budget_tokens=budget_tokens)
-    )
+    """The catalog: models.dev's snapshot in `snapshot_dir` and the built-in providers, with these
+    changes applied over them."""
+    return load_catalog(snapshot_dir, CatalogFile(providers=providers, models=models, budget_tokens=budget_tokens))
 
 
-@factory
 def model(
+    catalog: Annotated[Catalog, Field(description="The catalog to take the model from (see catalog()).")],
     provider: Annotated[str, Field(min_length=1, description="Provider id, e.g. zai-coding-plan.")],
     model: Annotated[str, Field(min_length=1, description="Model id, e.g. glm-5.4.")],
-    catalog: Annotated[
-        Built[Catalog] | None,
-        Field(description="A model-catalog:catalog component; omit for the built-ins and models.dev alone."),
-    ] = None,
     protocol: Annotated[
         Protocol | None, Field(description="The protocol to use; omit for the one models.dev gives the model.")
     ] = None,
@@ -639,14 +625,11 @@ def model(
         Field(description="Thinking level, mapped to the nearest the model supports. Omit to send nothing."),
     ] = None,
     overrides: Annotated[StreamOverrides, Field(description="Settings applied last.")] = StreamOverrides(),
-    *,
-    context: BuildContext,
 ) -> Model:
     """A model from the catalog: streams one turn of any conversation when called. Settings are
     layered: the provider's, the protocol's, the thinking level's, then `overrides`; they are
     checked now, so a mistake (or an unset API key) fails when the component is built."""
-    found = catalog if catalog is not None else load_catalog(context.data_dir(PACKAGE))
-    return found.model(provider, model, protocol=protocol, thinking=thinking, overrides=overrides).stream
+    return catalog.model(provider, model, protocol=protocol, thinking=thinking, overrides=overrides).stream
 
 # --- Thinking ------------------------------------------------------------------------------
 

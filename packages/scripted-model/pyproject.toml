@@ -8,12 +8,6 @@ dependencies = [
     "otter-model-stream",
 ]
 
-[project.entry-points."otter.factories"]
-scripted-model = "otter_scripted_model.service"
-
-[project.entry-points."otter.schemas"]
-scripted-model = "otter_scripted_model.config"
-
 [tool.uv.sources]
 otter-core = { workspace = true }
 otter-model-stream = { workspace = true }

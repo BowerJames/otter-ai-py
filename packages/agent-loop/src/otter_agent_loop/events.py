@@ -4,9 +4,6 @@ A run yields, for each model turn: a TurnStart, then the model's own model-strea
 unchanged (text, reasoning, tool calls, message, finish), then one ToolResult per tool call, in
 the order the model made them. It ends with a Transcript (the whole conversation, ready to use
 as the next run's `messages`) and a Done, always last.
-
-Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
 """
 
 from typing import Annotated, Literal

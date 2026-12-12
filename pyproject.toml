@@ -18,14 +18,8 @@ dev = [
 [tool.uv.sources]
 otter-dev = { path = "../otter_dev", editable = true }
 
-# Local root directory for otter commands: untracked working files (gitignored).
-# Override per shell or invocation with the OTTER_ROOT environment variable.
-[tool.otter]
-root = "local"
-# Record each command run to local/runs/ (OTTER_RECORD=0 turns it off for one run).
-record = true
-
-# The same root for otter-dev (OTTER_DEV_ROOT / OTTER_DEV_RECORD override per invocation).
+# otter-dev's root: untracked working files in local/ (gitignored). Runs are recorded there;
+# OTTER_DEV_ROOT / OTTER_DEV_RECORD override per invocation.
 [tool.otter-dev]
 root = "local"
 record = true
@@ -43,7 +37,7 @@ init_typed = true
 warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
-testpaths = ["packages"]
+testpaths = ["packages", "tests"]
 addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
@@ -52,11 +46,10 @@ xfail_strict = true
 
 # Import boundaries, checked by `uv run lint-imports`.
 # Adding a package: list it in root_packages and in the layers contract's containers
-# (tests/test_contracts.py in otter-cli fails until you do).
+# (tests/test_contracts.py fails until you do).
 [tool.importlinter]
 root_packages = [
     "otter_core",
-    "otter_cli",
     "otter_example",
     "otter_chat_completions",
     "otter_anthropic_messages",
@@ -73,7 +66,6 @@ name = "Core is the foundation: it imports no other otter package"
 type = "forbidden"
 source_modules = ["otter_core"]
 forbidden_modules = [
-    "otter_cli",
     "otter_example",
     "otter_chat_completions",
     "otter_anthropic_messages",
@@ -84,54 +76,6 @@ forbidden_modules = [
     "otter_file_tools",
     "otter_scripted_model",
 ]
-
-[[tool.importlinter.contracts]]
-name = "The gateway reaches packages only through entry points, never by import"
-type = "forbidden"
-source_modules = ["otter_cli"]
-forbidden_modules = [
-    "otter_example",
-    "otter_chat_completions",
-    "otter_anthropic_messages",
-    "otter_model_stream",
-    "otter_model_catalog",
-    "otter_agent_loop",
-    "otter_tools",
-    "otter_file_tools",
-    "otter_scripted_model",
-]
-
-[[tool.importlinter.contracts]]
-name = "Nothing imports the gateway"
-type = "forbidden"
-source_modules = [
-    "otter_example",
-    "otter_chat_completions",
-    "otter_anthropic_messages",
-    "otter_model_stream",
-    "otter_model_catalog",
-    "otter_agent_loop",
-    "otter_tools",
-    "otter_file_tools",
-    "otter_scripted_model",
-]
-forbidden_modules = ["otter_cli"]
-
-[[tool.importlinter.contracts]]
-name = "Packages use each other only through config, events, interfaces and service, never cli"
-type = "forbidden"
-source_modules = [
-    "otter_example",
-    "otter_chat_completions",
-    "otter_anthropic_messages",
-    "otter_model_stream",
-    "otter_model_catalog",
-    "otter_agent_loop",
-    "otter_tools",
-    "otter_file_tools",
-    "otter_scripted_model",
-]
-forbidden_modules = ["otter_model_catalog.cli"]
 
 [[tool.importlinter.contracts]]
 name = "Nothing depends on the example package"
@@ -149,7 +93,7 @@ source_modules = [
 forbidden_modules = ["otter_example"]
 
 [[tool.importlinter.contracts]]
-name = "Each package is layered: cli -> service -> config | events | interfaces (cli, events and interfaces optional)"
+name = "Each package is layered: service -> config | events | interfaces (events and interfaces optional)"
 type = "layers"
 containers = [
     "otter_example",
@@ -162,4 +106,4 @@ containers = [
     "otter_file_tools",
     "otter_scripted_model",
 ]
-layers = ["(cli)", "service", "config | (events) | (interfaces)"]
+layers = ["service", "config | (events) | (interfaces)"]

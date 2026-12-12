@@ -8,9 +8,6 @@ whole turn; then exactly one Finish. Each event serializes to one line of JSON w
 Message.message has the shape of an assistant message in a stream config, thinking signatures
 included, so continuing a conversation is: append it to `request.messages`, then add a user
 message with a tool_result block per tool call.
-
-Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
 """
 
 from typing import Annotated, Literal

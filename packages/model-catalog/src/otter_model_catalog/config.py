@@ -2,12 +2,8 @@
 
 models.dev says what each model supports; a ProviderConfig says how to use a provider, with one
 section per protocol it speaks. Built-in ProviderConfigs ship in providers/<provider id>.yaml. A
-local CatalogFile (the settings of a `model-catalog:catalog` component) can change them, add
-providers, and add or correct models. StreamOverrides are a `model-catalog:model` component's
-last layer of settings.
-
-Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
+local CatalogFile (the settings given to `catalog()`) can change them, add providers, and add
+or correct models. StreamOverrides are the last layer of settings given to `model()`.
 """
 
 from typing import Annotated, Literal, Self

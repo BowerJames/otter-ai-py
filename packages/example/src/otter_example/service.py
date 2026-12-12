@@ -1,14 +1,14 @@
 """The package's logic: factories that build instances, and the instances' methods. CLI-free.
 
-    component: example:greeter        # local/components/<any/path>.yaml
+    component: otter_example.service:greeter     # local/components/<any/path>.yaml
     config:
       name: otter
 
-    method: greet                     # local/actions/<any/path>.yaml
+    method: greet                                # local/actions/<any/path>.yaml
     args: {times: 2}
 
-`uv run otter <component> run --action <action> --action ...` builds the greeter once and calls
-the actions on it in order; `greeted` shows what earlier actions did to it.
+`uv run otter-dev run <component> -a <action> -a ...` builds the greeter once and calls the
+actions on it in order; `greeted` shows what earlier actions did to it.
 """
 
 import asyncio
@@ -16,7 +16,6 @@ from typing import Annotated
 
 from pydantic import Field
 
-from otter_core.components import factory
 from otter_example.config import Style
 
 __all__ = ["Greeter", "greeter"]
@@ -41,7 +40,6 @@ class Greeter:
         return self.count
 
 
-@factory
 def greeter(
     name: Annotated[str, Field(min_length=1, description="Who to greet.")],
     style: Annotated[Style, Field(description="How to greet.")] = Style(),

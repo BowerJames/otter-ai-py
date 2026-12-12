@@ -9,12 +9,6 @@ dependencies = [
     "otter-tools",
 ]
 
-[project.entry-points."otter.factories"]
-file-tools = "otter_file_tools.service"
-
-[project.entry-points."otter.schemas"]
-file-tools = "otter_file_tools.config"
-
 [tool.uv.sources]
 otter-agent-loop = { workspace = true }
 otter-core = { workspace = true }

@@ -6,32 +6,15 @@ from typing import Any
 import httpx2
 import pytest
 
-from otter_core.components import BuildContext, build, check, load_component
 from otter_core.config import ConfigError
-from otter_core.paths import COMPONENTS_DIR
 from otter_model_stream.config import ModelConfig, Tool, UserMessage
 from otter_model_stream.events import Finish, TextDelta
 from otter_model_stream.service import ModelStreamError, build_model
 from otter_model_stream.service import model as model_factory
 
-CONFIGS = Path(__file__).parents[1] / "configs" / "components" / "model"
 FIXTURE = Path(__file__).parent / "fixtures" / "zai_tool_use.sse"
 CLIENT = {"base_url": "https://llm.test", "api_key": "${MODEL_STREAM_TEST_KEY}"}
 ANTHROPIC = {"protocol": "anthropic-messages", "client": CLIENT, "request": {"model": "m", "max_tokens": 4000}}
-
-
-@pytest.mark.parametrize("path", sorted(CONFIGS.glob("*.yaml")), ids=lambda p: p.name)
-async def test_reference_models_build(path: Path, references: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ZAI_CODING_API_KEY", "test-key")
-    plan = check(load_component(path, components_dir=references / COMPONENTS_DIR))
-    assert callable(await build(plan, BuildContext(root=references)))
-
-
-def test_a_model_holds_no_conversation(tmp_path: Path) -> None:
-    path = tmp_path / "model.json"
-    path.write_text(json.dumps({"component": "model-stream:model", "config": {**ANTHROPIC, "messages": []}}), encoding="utf-8")
-    with pytest.raises(ConfigError, match="messages"):
-        check(load_component(path, components_dir=tmp_path))
 
 
 def test_the_factory_checks_the_settings_when_it_builds(monkeypatch: pytest.MonkeyPatch) -> None:

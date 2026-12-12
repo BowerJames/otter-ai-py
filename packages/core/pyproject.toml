@@ -1,17 +1,12 @@
 [project]
 name = "otter-core"
 version = "0.1.0"
-description = "Shared foundations for otter packages: config base class, config loading, schema snapshots"
+description = "Shared foundations for otter packages: the config base class, config types and errors"
 requires-python = ">=3.13"
 dependencies = [
     "pydantic>=2.14",
-    "python-dotenv>=1.2.4",
     "pyyaml>=6.0.4",
 ]
-
-# The run record (run.json) is part of the interface, so it gets a schema snapshot too.
-[project.entry-points."otter.schemas"]
-core = "otter_core.runs.record"
 
 [build-system]
 requires = ["uv_build>=0.8.12,<0.9.0"]

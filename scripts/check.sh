@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run every check: types, import boundaries, then tests (which include the schema snapshot check).
+# Run every check: types, import boundaries, then tests (which include the workspace contracts).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

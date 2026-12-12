@@ -7,9 +7,6 @@ of JSON with `event.model_dump_json()`.
 
 Message.message has the shape of an assistant message in a stream config, so continuing a
 conversation is: append it to `request.messages`, then add a tool message per tool call.
-
-Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
 """
 
 from typing import Annotated, Literal

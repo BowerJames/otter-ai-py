@@ -15,10 +15,10 @@ reported to the model the same way. A tool that raises has a bug: the exception 
 As a component, the `agent` factory gives an Agent: a model, its toolsets, the limits and the
 instructions, ready to continue any conversation with `run` (an action):
 
-    component: agent-loop:agent
+    component: otter_agent_loop.service:agent
     config:
-      model: !component model-catalog:model:zai-chat
-      tools: [!component file-tools:toolset:repo]
+      model: !ref models:catalog:glm-chat
+      tools: [!ref toolsets:repo]
       system_message: Answer from the files.
 
     method: run
@@ -36,7 +36,6 @@ from pydantic import Field
 from otter_agent_loop.config import Limits
 from otter_agent_loop.events import Done, LoopEvent, ToolResult, Transcript, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, Model, Tool, ToolOutput
-from otter_core.components import Built, factory
 from otter_core.errors import OtterError
 from otter_model_stream.config import AssistantMessage, ToolCallBlock, ToolMessage, check_conversation
 from otter_model_stream.config import Message as ConversationItem
@@ -139,11 +138,10 @@ class Agent:
                 yield event
 
 
-@factory
 def agent(
-    model: Annotated[Built[Model], Field(description="A model component: anything that streams a turn when called.")],
+    model: Annotated[Model, Field(description="A model component: anything that streams a turn when called.")],
     tools: Annotated[
-        list[Built[Sequence[Tool]]], Field(description="Toolset components; their tools' names must be unique.")
+        list[Sequence[Tool]], Field(description="Toolset components; their tools' names must be unique.")
     ] = [],  # noqa: B006  # validated into a fresh list for each component
     system_message: Annotated[str | None, Field(min_length=1, description="Instructions for the model.")] = None,
     limits: Annotated[Limits, Field(description="What each run may use before it stops.")] = Limits(),

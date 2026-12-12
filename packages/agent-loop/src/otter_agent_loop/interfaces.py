@@ -7,9 +7,6 @@ The loop only calls it, so a model needs no object around it. A tool provider bu
 however it likes, as closures over its own context, settings or clients, and only has to present
 them like this: a definition the model sees, and a call on the model's arguments that returns a
 ToolOutput.
-
-Every pydantic model in __all__ has a JSON Schema snapshot in schemas/. After changing one,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
 """
 
 from collections.abc import AsyncGenerator, Sequence

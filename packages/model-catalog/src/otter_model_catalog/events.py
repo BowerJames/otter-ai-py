@@ -1,11 +1,8 @@
 """The package's output contract: what the catalog reports about the streams it builds.
 
 The stream itself yields model-stream's neutral events (otter_model_stream.events). Before
-them, the `stream` command prints and records a Resolution: what was built, over which protocol
-and why, and how the requested thinking level was mapped. `update` reports an UpdateSummary.
-
-Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
-run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
+them, `Catalog.resolve` gives a Resolution: what would be built, over which protocol and why,
+and how the requested thinking level was mapped. `update` reports an UpdateSummary.
 """
 
 from datetime import datetime
