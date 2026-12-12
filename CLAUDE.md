@@ -45,11 +45,11 @@ local/
 
 ```yaml
 # local/components/scripted/repo-tour.yaml
-component: otter_scripted_model.service:scripted_stream   # a factory, by import path
+component: otter_scripted_model:scripted_stream           # a factory: <module>:<name>
 config:                                                   # its arguments, checked against its signature
   streams:
     - !ref scripted:fixed-stream:list-packages            # another component file
-    - !component {component: otter_scripted_model.service:fixed_stream, config: {events: [...]}}
+    - !component {component: otter_scripted_model:fixed_stream, config: {events: [...]}}
   after_last: error
 ```
 ```yaml
@@ -97,9 +97,11 @@ def agent(
 ) -> Agent: ...
 ```
 
-- Factories are plain functions in the package's `service.py`: flat parameters, each
-  `Annotated[..., Field(description=...)]`, typed with ordinary hints. A config model may be a
-  parameter's type. They import nothing from otter-dev; the signature is the interface.
+- Factories are plain functions defined in the package's `service.py` and exported from its
+  `__init__.py` (in `__all__`), so components name them `otter_<name>:<function>`. Flat
+  parameters, each `Annotated[..., Field(description=...)]`, typed with ordinary hints. A config
+  model may be a parameter's type. They import nothing from otter-dev; the signature is the
+  interface.
 - Everything a factory needs comes through its parameters (model-catalog's `catalog` takes the
   snapshot folder as `snapshot_dir`), never from the working folder or the environment.
 - Check that what you are given fits your interface when you build (agent-loop checks the model
@@ -181,6 +183,7 @@ whatever the protocol. A model is a callable; model factories hand out a built m
 packages/<name>/
 ├── pyproject.toml        description, deps
 ├── src/otter_<name>/
+│   ├── __init__.py       exports the factories (in __all__): their names in components
 │   ├── config.py         config models and types (subclass otter_core.config.BaseConfig), in __all__
 │   ├── events.py         optional: output models (what methods yield or return), in __all__
 │   ├── interfaces.py     optional: Protocols for what the package consumes
@@ -232,8 +235,9 @@ over it, but never replace it silently: show where values came from.
 - **Errors the user can fix subclass `otter_core.errors.OtterError`**, with a message that says
   what was wrong. Let real bugs raise normally.
 - **Services are async and CLI-free**, so tests and other packages can call them directly.
-- **Import from submodules** (`otter_core.config`, not `otter_core`). Package `__init__.py`
-  files re-export nothing.
+- **A package's `__init__.py` exports its factories and nothing else**: they are its public
+  names for components. Code imports from submodules (`otter_core.config`,
+  `otter_model_stream.service`).
 - **Workspace dependencies** go in `[project] dependencies` plus
   `[tool.uv.sources] <dist-name> = { workspace = true }`.
 - **mypy is strict.** `# type: ignore` needs an error code and a reason.
@@ -248,7 +252,8 @@ over it, but never replace it silently: show where values came from.
 
 1. Copy `packages/example` to `packages/<name>`; rename `example` -> `<name>` and
    `otter_example` -> `otter_<name>` everywhere.
-2. Set `name = "otter-<name>"`, `description` and dependencies in its pyproject.toml.
+2. Set `name = "otter-<name>"`, `description` and dependencies in its pyproject.toml; export its
+   factories from `__init__.py`.
 3. Root pyproject.toml, `[tool.importlinter]`: add `otter_<name>` to `root_packages`, the layers
    contract's `containers`, and the forbidden contracts' module lists.
 4. `uv sync`, `./scripts/check.sh`.

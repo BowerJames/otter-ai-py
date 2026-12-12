@@ -1,6 +1,7 @@
 """Workspace-wide contracts every package must meet. They find packages from packages/*, so a new
 package is covered as soon as it exists."""
 
+import importlib
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -49,3 +50,13 @@ def test_a_package_is_covered_by_import_linter(name: str) -> None:
             assert package in contract["containers"], f"add {package} to the layers contract's containers"
         elif "otter_core" in contract["source_modules"]:
             assert package in contract["forbidden_modules"], f"add {package} to {contract['name']!r}"
+
+
+@pytest.mark.parametrize("name", PACKAGES)
+def test_a_package_exports_only_callables_it_defines_in_service(name: str) -> None:
+    # components name factories as otter_<name>:<function>
+    package = importlib.import_module(module(name))
+    for exported in getattr(package, "__all__", []):
+        value = getattr(package, exported)
+        assert callable(value), f"{module(name)}.{exported} is exported but not callable"
+        assert value.__module__ == f"{module(name)}.service", f"{module(name)}.{exported} must be defined in service.py"

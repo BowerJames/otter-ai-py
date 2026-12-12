@@ -8,11 +8,11 @@ model-stream's events. Both of this package's models ignore what they are sent:
 
 As components:
 
-    component: otter_scripted_model.service:fixed_stream
+    component: otter_scripted_model:fixed_stream
     config:
       events: [...]                                  # model-stream's events, played exactly
 
-    component: otter_scripted_model.service:scripted_stream
+    component: otter_scripted_model:scripted_stream
     config:
       streams: [!ref a:b:give-up, ...]               # any models, by reference or inline
       after_last: error                              # error | repeat | cycle

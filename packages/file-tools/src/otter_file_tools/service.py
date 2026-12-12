@@ -4,7 +4,7 @@
 
 As a component (the `toolset` factory builds the same):
 
-    component: otter_file_tools.service:toolset
+    component: otter_file_tools:toolset
     config: {root: /abs/notes, tools: [read_file, list_files]}
 
 Every path a model gives is relative to the root, and is refused if it resolves outside it

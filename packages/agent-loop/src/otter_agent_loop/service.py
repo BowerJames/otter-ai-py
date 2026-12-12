@@ -15,7 +15,7 @@ reported to the model the same way. A tool that raises has a bug: the exception 
 As a component, the `agent` factory gives an Agent: a model, its toolsets, the limits and the
 instructions, ready to continue any conversation with `run` (an action):
 
-    component: otter_agent_loop.service:agent
+    component: otter_agent_loop:agent
     config:
       model: !ref models:catalog:glm-chat
       tools: [!ref toolsets:repo]

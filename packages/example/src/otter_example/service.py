@@ -1,10 +1,10 @@
 """The package's logic: factories that build instances, and the instances' methods. CLI-free.
 
-    component: otter_example.service:greeter     # local/components/<any/path>.yaml
+    component: otter_example:greeter     # local/components/<any/path>.yaml
     config:
       name: otter
 
-    method: greet                                # local/actions/<any/path>.yaml
+    method: greet                        # local/actions/<any/path>.yaml
     args: {times: 2}
 
 `uv run otter-dev run <component> -a <action> -a ...` builds the greeter once and calls the
