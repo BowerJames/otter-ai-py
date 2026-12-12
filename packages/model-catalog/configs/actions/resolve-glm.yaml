@@ -1,7 +1,0 @@
-# Action on a catalog: how it would build GLM at medium thinking (the protocol and why, what
-# thinking becomes, the settings), without building or streaming anything.
-method: resolve
-args:
-  provider: zai-coding-plan
-  model: glm-5.4
-  thinking: medium

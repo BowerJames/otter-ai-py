@@ -1,8 +1,0 @@
-# yaml-language-server: $schema=../../src/otter_example/schemas/greeter.component.schema.json
-# A component: the factory that builds it, and the factory's arguments.
-#   uv run otter example:otter run -a example:greet-twice -a example:greeted
-
-component: example:greeter
-config:
-  name: otter
-  style: {word: Hi}               # punctuation left at its default, "!"

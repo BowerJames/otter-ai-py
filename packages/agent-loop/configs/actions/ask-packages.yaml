@@ -1,6 +1,0 @@
-# Action on an agent: continue a conversation until the model answers.
-method: run
-args:
-  messages:
-    - role: user
-      content: Which packages are in this folder, and what does each one do?

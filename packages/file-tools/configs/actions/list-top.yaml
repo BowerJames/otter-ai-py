@@ -1,5 +1,0 @@
-# Action on a toolset: one tool call made directly, as a model would make it.
-method: call
-args:
-  name: list_files
-  arguments: {path: "."}

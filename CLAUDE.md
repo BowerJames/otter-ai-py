@@ -9,9 +9,6 @@ the component once, applies the actions in order and records everything in one r
 Components and actions are how we agree on interfaces and check that things behave as intended.
 otter-dev's README is the reference for its commands and file formats.
 
-Migration in progress: the tracked `configs/` folders and the files in `local/` are still in the
-old `package:function` format and don't load with otter-dev yet.
-
 ## Commands
 
 ```bash
@@ -183,9 +180,6 @@ whatever the protocol. A model is a callable; model factories hand out a built m
 ```
 packages/<name>/
 ├── pyproject.toml        description, deps
-├── configs/              tracked reference configs, no secrets (YAML preferred):
-│   ├── components/...    components
-│   └── actions/...       actions
 ├── src/otter_<name>/
 │   ├── config.py         config models and types (subclass otter_core.config.BaseConfig), in __all__
 │   ├── events.py         optional: output models (what methods yield or return), in __all__
