@@ -151,7 +151,8 @@ packages/
 │              `chat_completions_streamer` builds a model (messages in the protocol's own shape);
 │              the reference for external I/O
 ├── anthropic-messages/  otter-anthropic-messages  streams Anthropic Messages API turns via the
-│              anthropic SDK (content blocks, thinking signatures, prompt-cache breakpoints)
+│              anthropic SDK (content blocks, thinking signatures, prompt-cache breakpoints);
+│              `anthropic_messages_streamer` builds a model (messages in the protocol's own shape)
 ├── model-stream/  otter-model-stream  one turn through any protocol, with the conversation and
 │              events in one neutral shape; `model` builds a model for any conversation
 ├── model-catalog/  otter-model-catalog  models from models.dev data by provider, model, protocol and

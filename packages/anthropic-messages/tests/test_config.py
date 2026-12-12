@@ -66,23 +66,6 @@ def test_a_conversation_with_tool_calls_and_thinking(tmp_path: Path) -> None:
          "does not match any of the expected tags"),
         (request(messages=[{"role": "user", "content": [{"type": "image", "source": {}}]}]),
          "does not match any of the expected tags"),
-        (request(messages=[{"role": "user", "content": []}]), "at least 1"),
-        (request(messages=[{"role": "user", "content": [RESULT]}]), "which the assistant message just before did not call"),
-        (request(messages=[{"role": "user", "content": "q"}, {"role": "assistant", "content": [CALL]},
-                           {"role": "user", "content": [{"type": "text", "text": "x"}, RESULT]}]),
-         "tool_result blocks must come before any text"),
-        (request(messages=[{"role": "user", "content": "q"}, {"role": "assistant", "content": [CALL]},
-                           {"role": "user", "content": "no results"}]),
-         "no tool_result for tool call 'call_1'"),
-        (request(messages=[{"role": "user", "content": "q"}, {"role": "assistant", "content": [CALL]},
-                           {"role": "assistant", "content": "again"}]),
-         "have no tool_result in between"),
-        (request(messages=[{"role": "user", "content": "q"}, {"role": "assistant", "content": [CALL]},
-                           {"role": "user", "content": [RESULT]}, {"role": "assistant", "content": [CALL]}]),
-         "tool_use id 'call_1' is used twice"),
-        (request(tools=[WEATHER, WEATHER]), "tool names must be unique; repeated: get_weather"),
-        (request(tools=[WEATHER], tool_choice={"type": "tool", "name": "other"}), "'other', which is not in tools"),
-        (request(tools=[{**WEATHER, "name": "bad name"}]), "pattern"),
         (request(thinking={"type": "enabled", "budget_tokens": 512}), "greater than or equal to 1024"),
         (request(max_tokens=2048, thinking={"type": "enabled", "budget_tokens": 2048}),
          "budget_tokens must be less than max_tokens"),
@@ -92,6 +75,32 @@ def test_a_conversation_with_tool_calls_and_thinking(tmp_path: Path) -> None:
 def test_invalid_configs_are_rejected(tmp_path: Path, fields: dict[str, Any], message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         load_config(write(tmp_path, fields), StreamConfig)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        request(messages=[]),
+        request(system=""),
+        request(messages=[{"role": "user", "content": []}]),
+        request(messages=[{"role": "user", "content": ""}]),
+        request(messages=[{"role": "user", "content": [RESULT]}]),
+        request(messages=[{"role": "user", "content": "q"}, {"role": "assistant", "content": [CALL]},
+                          {"role": "user", "content": [{"type": "text", "text": "x"}, RESULT]}]),
+        request(messages=[{"role": "user", "content": "q"}, {"role": "assistant", "content": [CALL]},
+                          {"role": "user", "content": "no results"}]),
+        request(messages=[{"role": "user", "content": "q"}, {"role": "assistant", "content": [CALL]},
+                          {"role": "assistant", "content": "again"}]),
+        request(messages=[{"role": "user", "content": "q"}, {"role": "assistant", "content": [CALL]},
+                          {"role": "user", "content": [RESULT]}, {"role": "assistant", "content": [CALL]}]),
+        request(tools=[WEATHER, WEATHER]),
+        request(tools=[WEATHER], tool_choice={"type": "tool", "name": "other"}),
+        request(tools=[{**WEATHER, "name": "bad name"}]),
+    ],
+)
+def test_what_a_call_sends_is_checked_for_shape_only(tmp_path: Path, fields: dict[str, Any]) -> None:
+    # the API refuses what it refuses, with its own message; the config takes it as given
+    load_config(write(tmp_path, fields), StreamConfig)
 
 
 def test_a_literal_api_key_is_rejected_without_echoing_it(tmp_path: Path) -> None:
@@ -128,20 +137,17 @@ def test_breakpoints_with_longer_ttls_first_are_accepted() -> None:
 
 
 @pytest.mark.parametrize(
-    ("markers", "message"),
+    "markers",
     [
-        ({"system": FIVE, "top": HOUR}, "cache_control: a 1h cache breakpoint cannot come after the 5m one at system\\[0\\]"),
-        ({"tools": FIVE, "system": HOUR}, "system\\[0\\]: a 1h cache breakpoint cannot come after the 5m one at tools\\[0\\]"),
-        ({"last": HOUR, "top": FIVE}, "the last block's cache_control TTL differs"),
+        {"system": FIVE, "top": HOUR},  # a 1h breakpoint after a 5m one
+        {"tools": FIVE, "system": HOUR},
+        {"last": HOUR, "top": FIVE},  # the last block's TTL differs from the top-level one
     ],
 )
-def test_breakpoint_ordering_rules(markers: dict[str, Any], message: str) -> None:
-    with pytest.raises(ValueError, match=message):
-        cached(**markers)
+def test_breakpoints_the_api_may_refuse_still_load(markers: dict[str, Any]) -> None:
+    cached(**markers)
 
 
-def test_at_most_four_breakpoints() -> None:
+def test_more_than_four_breakpoints_still_load() -> None:
     blocks = [{"type": "text", "text": f"part {n}", "cache_control": FIVE} for n in range(4)]
-    RequestConfig.model_validate(request(system=blocks))
-    with pytest.raises(ValueError, match="5 cache breakpoints; a request may have at most 4"):
-        RequestConfig.model_validate(request(system=blocks, cache_control=FIVE))
+    RequestConfig.model_validate(request(system=blocks, cache_control=FIVE))

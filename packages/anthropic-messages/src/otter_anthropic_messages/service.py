@@ -1,14 +1,30 @@
-"""Stream one Messages API turn as typed events. Async and CLI-free: it takes the config.
+"""Stream Messages API turns as typed events. Async and CLI-free.
 
-    async with contextlib.aclosing(stream(config)) as events:
+A streamer is a model on an Anthropic Messages-compatible API, with the same call as every other
+model:
+
+    streamer = anthropic_messages_streamer(base_url=..., api_key=..., model=..., max_tokens=...)
+    async with contextlib.aclosing(streamer(system_message=..., messages=..., tools=...)) as events:
         async for event in events:
             ...
+    await streamer.aclose()
 
-`aclosing` guarantees the HTTP stream is closed as soon as the caller stops iterating.
+As a component:
+
+    component: otter_anthropic_messages:anthropic_messages_streamer
+    config:
+      base_url: https://api.z.ai/api/anthropic
+      api_key: !secret ZAI_CODING_API_KEY
+      model: glm-5.4
+      max_tokens: 4096
+
+`stream(config)` streams one turn from a whole StreamConfig (model-stream uses it). `aclosing`
+guarantees the HTTP stream is closed as soon as the caller stops iterating.
 """
 
-from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import AsyncExitStack, aclosing
+from typing import Annotated
 
 import anthropic
 from anthropic import AsyncAnthropic, Omit, omit
@@ -28,19 +44,25 @@ from anthropic.types import (
     UserMessageParam,
 )
 from anthropic.types import Usage as SDKUsage
+from pydantic import Field, HttpUrl, JsonValue, SecretStr
 
 from otter_anthropic_messages.config import (
     AssistantMessage,
     CacheControl,
     ClientConfig,
+    Message as ConversationMessage,
     RedactedThinkingBlock,
+    RequestConfig,
+    RequestSettings,
     StreamConfig,
+    Thinking,
     ThinkingAdaptive,
     ThinkingDisabled,
     ThinkingEnabled,
     TextBlock,
     ThinkingBlock,
     Tool,
+    ToolChoice,
     ToolChoiceAny,
     ToolChoiceAuto,
     ToolChoiceNone,
@@ -67,7 +89,13 @@ from otter_anthropic_messages.events import (
 )
 from otter_core.errors import OtterError
 
-__all__ = ["AnthropicMessagesError", "make_client", "stream"]
+__all__ = [
+    "AnthropicMessagesError",
+    "AnthropicMessagesStreamer",
+    "anthropic_messages_streamer",
+    "make_client",
+    "stream",
+]
 
 
 class AnthropicMessagesError(OtterError):
@@ -85,6 +113,91 @@ def make_client(config: ClientConfig) -> AsyncAnthropic:
     )
 
 
+class AnthropicMessagesStreamer:
+    """A model on an Anthropic Messages-compatible API: each call streams one turn. Built by
+    anthropic_messages_streamer; holds one SDK client, reused across calls until `aclose()`."""
+
+    def __init__(self, client: AsyncAnthropic, base_url: str, settings: RequestSettings) -> None:
+        self._client = client
+        self._base_url = base_url
+        self._settings = settings
+
+    async def __call__(
+        self,
+        *,
+        system_message: str | None,
+        messages: Sequence[ConversationMessage],
+        tools: Sequence[Tool] = (),
+    ) -> AsyncGenerator[StreamEvent]:
+        """Stream one turn: `system_message` is sent as the request's `system` unless it is None
+        (an empty string is sent as it is), with `messages` as given, even none. Yields what
+        `stream` yields.
+
+        Nothing is checked here beyond the messages' shapes: what the API refuses arrives as an
+        AnthropicMessagesError carrying its own message.
+        """
+        request = RequestConfig(
+            **dict(self._settings), system=system_message, messages=list(messages), tools=list(tools) or None
+        )
+        async with aclosing(_stream(self._client, self._base_url, request)) as events:
+            async for event in events:
+                yield event
+
+    async def aclose(self) -> None:
+        """Close the SDK client and its connections."""
+        await self._client.close()
+
+
+def anthropic_messages_streamer(
+    base_url: Annotated[HttpUrl, Field(description="Base URL of the Messages API, without /v1/messages.")],
+    api_key: Annotated[SecretStr, Field(description="API key; give it with !secret NAME.")],
+    model: Annotated[str, Field(min_length=1, description="The provider's model identifier.")],
+    max_tokens: Annotated[
+        int, Field(ge=1, description="Cap on generated tokens, thinking included; required by the API.")
+    ],
+    timeout: Annotated[float, Field(gt=0, description="Request timeout in seconds.")] = 60,
+    max_retries: Annotated[int, Field(ge=0, description="Retries on connection errors, 429 and 5xx.")] = 2,
+    tool_choice: Annotated[
+        ToolChoice | None, Field(description="Whether and which tools the model must call.")
+    ] = None,
+    thinking: Annotated[Thinking | None, Field(description="Thinking settings; omit for the model's default.")] = None,
+    cache_control: Annotated[
+        CacheControl | None,
+        Field(
+            description=(
+                "Automatic caching: a breakpoint on the last cacheable block, moving forward as the "
+                "conversation grows."
+            )
+        ),
+    ] = None,
+    stop_sequences: Annotated[
+        list[str] | None, Field(min_length=1, description="Sequences that end generation.")
+    ] = None,
+    extra_body: Annotated[
+        dict[str, JsonValue] | None,
+        Field(description="Provider-specific fields (e.g. temperature), merged into the request body as-is."),
+    ] = None,
+) -> AnthropicMessagesStreamer:
+    """An Anthropic Messages streamer: how to reach the API, and the settings sent on every call.
+    Unset settings are left out of the request."""
+    settings = RequestSettings(
+        model=model,
+        max_tokens=max_tokens,
+        tool_choice=tool_choice,
+        thinking=thinking,
+        cache_control=cache_control,
+        stop_sequences=stop_sequences,
+        extra_body=extra_body or {},
+    )
+    client = AsyncAnthropic(
+        base_url=str(base_url),
+        api_key=api_key.get_secret_value(),
+        timeout=timeout,
+        max_retries=max_retries,
+    )
+    return AnthropicMessagesStreamer(client, str(base_url), settings)
+
+
 async def stream(config: StreamConfig, *, client: AsyncAnthropic | None = None) -> AsyncGenerator[StreamEvent]:
     """Stream the turn `config` describes.
 
@@ -93,45 +206,50 @@ async def stream(config: StreamConfig, *, client: AsyncAnthropic | None = None) 
     SDK client (tests do, to replay recorded streams); otherwise one is built from
     `config.client` and closed when the stream ends.
     """
-    request = config.request
-    base_url = config.client.base_url
     async with AsyncExitStack() as stack:
         if client is None:
             client = await stack.enter_async_context(make_client(config.client))
-        try:
-            async with client.messages.stream(
-                model=request.model,
-                max_tokens=request.max_tokens,
-                messages=[_sdk_message(message) for message in request.messages],
-                system=_sdk_system(request.system),
-                tools=[_sdk_tool(tool) for tool in request.tools] if request.tools is not None else omit,
-                tool_choice=_sdk_tool_choice(request.tool_choice),
-                thinking=_sdk_thinking(request.thinking),
-                cache_control=_sdk_cache(request.cache_control) if request.cache_control is not None else omit,
-                stop_sequences=_given(request.stop_sequences),
-                extra_body=request.extra_body or None,
-            ) as response:
-                async for event in response:
-                    match event.type:
-                        case "content_block_start" if event.content_block.type == "tool_use":
-                            block = event.content_block
-                            yield ToolUseDelta(index=event.index, id=block.id, name=block.name)
-                        case "content_block_delta":
-                            delta = event.delta
-                            if delta.type == "text_delta" and delta.text:
-                                yield TextDelta(index=event.index, text=delta.text)
-                            elif delta.type == "thinking_delta" and delta.thinking:
-                                yield ThinkingDelta(index=event.index, text=delta.thinking)
-                            elif delta.type == "input_json_delta" and delta.partial_json:
-                                yield ToolUseDelta(index=event.index, partial_json=delta.partial_json)
-                final = await response.get_final_message()
-        except anthropic.APIStatusError as exc:
-            detail = _provider_message(exc.body) or exc.message
-            raise AnthropicMessagesError(f"{base_url}: HTTP {exc.status_code}: {detail}") from exc
-        except anthropic.APIConnectionError as exc:
-            raise AnthropicMessagesError(f"cannot reach {base_url}: {exc}") from exc
-        except anthropic.APIError as exc:
-            raise AnthropicMessagesError(f"{base_url}: {exc.message}") from exc
+        async with aclosing(_stream(client, str(config.client.base_url), config.request)) as events:
+            async for event in events:
+                yield event
+
+
+async def _stream(client: AsyncAnthropic, base_url: str, request: RequestConfig) -> AsyncGenerator[StreamEvent]:
+    """One turn over `client`; `base_url` names the API in error messages."""
+    try:
+        async with client.messages.stream(
+            model=request.model,
+            max_tokens=request.max_tokens,
+            messages=[_sdk_message(message) for message in request.messages],
+            system=_sdk_system(request.system),
+            tools=[_sdk_tool(tool) for tool in request.tools] if request.tools is not None else omit,
+            tool_choice=_sdk_tool_choice(request.tool_choice),
+            thinking=_sdk_thinking(request.thinking),
+            cache_control=_sdk_cache(request.cache_control) if request.cache_control is not None else omit,
+            stop_sequences=_given(request.stop_sequences),
+            extra_body=request.extra_body or None,
+        ) as response:
+            async for event in response:
+                match event.type:
+                    case "content_block_start" if event.content_block.type == "tool_use":
+                        block = event.content_block
+                        yield ToolUseDelta(index=event.index, id=block.id, name=block.name)
+                    case "content_block_delta":
+                        delta = event.delta
+                        if delta.type == "text_delta" and delta.text:
+                            yield TextDelta(index=event.index, text=delta.text)
+                        elif delta.type == "thinking_delta" and delta.thinking:
+                            yield ThinkingDelta(index=event.index, text=delta.thinking)
+                        elif delta.type == "input_json_delta" and delta.partial_json:
+                            yield ToolUseDelta(index=event.index, partial_json=delta.partial_json)
+            final = await response.get_final_message()
+    except anthropic.APIStatusError as exc:
+        detail = _provider_message(exc.body) or exc.message
+        raise AnthropicMessagesError(f"{base_url}: HTTP {exc.status_code}: {detail}") from exc
+    except anthropic.APIConnectionError as exc:
+        raise AnthropicMessagesError(f"cannot reach {base_url}: {exc}") from exc
+    except anthropic.APIError as exc:
+        raise AnthropicMessagesError(f"{base_url}: {exc.message}") from exc
     blocks = [_reply_block(content, base_url) for content in final.content]
     for index, reply in enumerate(blocks):
         if isinstance(reply, ReplyToolUse):

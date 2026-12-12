@@ -24,7 +24,14 @@ from otter_anthropic_messages.events import (
     ToolUseDelta,
     Usage,
 )
-from otter_anthropic_messages.service import AnthropicMessagesError, make_client, stream
+from otter_anthropic_messages.config import RequestSettings, ThinkingEnabled, Tool, UserMessage
+from otter_anthropic_messages.service import (
+    AnthropicMessagesError,
+    AnthropicMessagesStreamer,
+    anthropic_messages_streamer,
+    make_client,
+    stream,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 BASE_URL = "https://llm.test"
@@ -266,3 +273,123 @@ async def test_make_client_uses_the_config() -> None:
     client = make_client(make_config().client)
     assert (str(client.base_url), client.api_key, client.max_retries) == ("https://llm.test/", "config-key", 2)
     await client.close()
+
+
+# --- The streamer ------------------------------------------------------------------------------
+
+
+def text_reply(text: str = "Hello") -> bytes:
+    return sse(
+        message_start(),
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+        {"type": "content_block_stop", "index": 0},
+        *message_end(),
+    )
+
+
+def recording(bodies: list[dict[str, Any]]) -> Handler:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        return sse_response(text_reply())
+
+    return handler
+
+
+def streamer(handler: Handler, **settings: Any) -> AnthropicMessagesStreamer:
+    return AnthropicMessagesStreamer(
+        mock_client(handler), BASE_URL, RequestSettings.model_validate({"model": "test-model", "max_tokens": 1000, **settings})
+    )
+
+
+HI = [UserMessage(role="user", content="hi")]
+WEATHER_TOOL = {"name": "get_weather", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}}}
+
+
+async def test_streamer_sends_the_system_message_as_system() -> None:
+    bodies: list[dict[str, Any]] = []
+    events = [e async for e in streamer(recording(bodies))(system_message="Be brief.", messages=HI)]
+
+    assert bodies[0]["system"] == "Be brief."
+    assert bodies[0]["messages"] == [{"role": "user", "content": "hi"}]
+    assert (bodies[0]["model"], bodies[0]["max_tokens"]) == ("test-model", 1000)
+    assert [type(e) for e in events] == [TextDelta, Message, Finish]
+
+
+async def test_streamer_sends_empty_values_as_given_and_none_not_at_all() -> None:
+    bodies: list[dict[str, Any]] = []
+    model = streamer(recording(bodies))
+    [e async for e in model(system_message="", messages=[])]
+    [e async for e in model(system_message=None, messages=HI)]
+
+    assert bodies[0]["system"] == "" and bodies[0]["messages"] == []
+    assert "system" not in bodies[1]
+
+
+async def test_streamer_sends_its_settings_and_the_calls_tools() -> None:
+    bodies: list[dict[str, Any]] = []
+    model = streamer(
+        recording(bodies),
+        max_tokens=2048,
+        thinking={"type": "enabled", "budget_tokens": 1024},
+        cache_control={"type": "ephemeral", "ttl": "1h"},
+        tool_choice={"type": "auto"},
+        extra_body={"temperature": 0.5},
+    )
+    [e async for e in model(system_message=None, messages=HI, tools=[Tool.model_validate(WEATHER_TOOL)])]
+
+    body = bodies[0]
+    assert body["thinking"] == {"type": "enabled", "budget_tokens": 1024}
+    assert body["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert body["tool_choice"] == {"type": "auto"}
+    assert body["temperature"] == 0.5
+    assert [tool["name"] for tool in body["tools"]] == ["get_weather"]
+
+
+async def test_streamer_reuses_one_client_and_aclose_closes_it() -> None:
+    bodies: list[dict[str, Any]] = []
+    model = streamer(recording(bodies))
+    for _ in range(2):
+        [e async for e in model(system_message=None, messages=HI)]
+    await model.aclose()
+
+    assert len(bodies) == 2
+    assert model._client.is_closed()
+
+
+async def test_streamer_errors_name_its_base_url() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(400, json={"type": "error", "error": {"type": "invalid_request_error", "message": "bad"}})
+
+    with pytest.raises(AnthropicMessagesError, match=rf"^{BASE_URL}: HTTP 400: bad$"):
+        [e async for e in streamer(handler)(system_message=None, messages=HI)]
+
+
+async def test_factory_builds_the_client_and_settings() -> None:
+    model = anthropic_messages_streamer(
+        base_url=HttpUrl(BASE_URL),
+        api_key=SecretStr("factory-key"),
+        model="glm-5.4",
+        max_tokens=4096,
+        timeout=5,
+        max_retries=0,
+    )
+    try:
+        assert model._client.api_key == "factory-key"
+        assert str(model._client.base_url).rstrip("/") == BASE_URL
+        assert (model._client.timeout, model._client.max_retries) == (5, 0)
+        assert (model._settings.model, model._settings.max_tokens) == ("glm-5.4", 4096)
+        assert model._settings.thinking is None and model._settings.extra_body == {}
+    finally:
+        await model.aclose()
+
+
+def test_factory_refuses_a_thinking_budget_at_or_above_max_tokens() -> None:
+    with pytest.raises(ValueError, match="budget_tokens must be less than max_tokens"):
+        anthropic_messages_streamer(
+            base_url=HttpUrl(BASE_URL),
+            api_key=SecretStr("k"),
+            model="m",
+            max_tokens=2048,
+            thinking=ThinkingEnabled(type="enabled", budget_tokens=2048),
+        )
