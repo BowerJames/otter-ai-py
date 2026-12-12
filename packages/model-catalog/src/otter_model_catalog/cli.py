@@ -204,8 +204,9 @@ def _build_model(component: CatalogModelConfig) -> service.CatalogModel:
     return _catalog(component.catalog).build_model(component)
 
 
-MODEL_COMPONENT = Component(CatalogModelConfig, _build_model, _resolve_model)
-"""The model components this package builds (`model-catalog:<name>` from other packages' configs)."""
+MODEL_COMPONENT = Component(CatalogModelConfig, lambda config: _build_model(config).stream, _resolve_model)
+"""The model components this package builds (`model-catalog:<name>` from other packages' configs):
+a catalog model's `stream`, which streams a turn when called."""
 
 
 def _data_dir() -> Path:

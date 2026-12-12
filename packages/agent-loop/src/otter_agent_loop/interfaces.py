@@ -1,10 +1,12 @@
 """The agent loop's view of what it is given: a Model to stream turns, and Tools to call.
 
 These belong to the loop, not to whoever provides models and tools. A model provider needs
-nothing from here: any object with a matching `stream` method is a Model (model-stream's
-ConfigModel is one). A tool provider builds its tools however it likes, as closures over its own
-context, settings or clients, and only has to present them like this: a definition the model
-sees, and a call on the model's arguments that returns a ToolOutput.
+nothing from here: anything callable with these arguments is a Model, such as an async
+generator function, a bound method (model-stream's `build_model(config).stream`) or a partial.
+The loop only calls it, so a model needs no object around it. A tool provider builds its tools
+however it likes, as closures over its own context, settings or clients, and only has to present
+them like this: a definition the model sees, and a call on the model's arguments that returns a
+ToolOutput.
 
 Every pydantic model in __all__ has a JSON Schema snapshot in schemas/. After changing one,
 run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
@@ -26,9 +28,9 @@ ConversationMessage = UserMessage | AssistantMessage | ToolMessage
 
 
 class Model(Protocol):
-    """Streams one turn of a conversation as model-stream's neutral events."""
+    """Streams one turn of a conversation as model-stream's neutral events, when called."""
 
-    def stream(
+    def __call__(
         self,
         *,
         system_message: str | None,

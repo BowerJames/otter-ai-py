@@ -61,9 +61,9 @@ async def run(config: str, *, as_json: Annotated[bool, cyclopts.Parameter(name="
 
 
 def _model(component: ResolvedComponent) -> Model:
-    """What a model component built, checked to be something that streams turns."""
-    if not callable(getattr(component.built, "stream", None)):
-        raise TypeError(f"{component.package} built a {type(component.built).__name__}, which has no stream()")
+    """What a model component built, checked to be callable: a Model streams a turn when called."""
+    if not callable(component.built):
+        raise TypeError(f"{component.package} built a {type(component.built).__name__}, which is not callable")
     return cast(Model, component.built)
 
 

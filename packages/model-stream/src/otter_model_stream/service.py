@@ -11,8 +11,9 @@ runs conversations never needs to know which protocol or settings are behind it:
     async with contextlib.aclosing(model.stream(system_message=..., messages=..., tools=...)) as events:
         ...
 
-The interface such code expects is its own to declare (agent-loop's `Model`, for one); this
-package only provides models that fit it.
+The interface such code expects is its own to declare; this package only provides models that
+fit it. Agent-loop's `Model` is a callable, so the model component this package registers hands
+out the bound `build_model(config).stream`.
 
 Each protocol has an adapter with two halves: `prepare` turns the neutral conversation into the
 protocol package's own StreamConfig (checked there), and the protocol's events are turned into

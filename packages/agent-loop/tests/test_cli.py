@@ -39,7 +39,8 @@ class FakeModelConfig(BaseConfig):
 
 
 class FakeModel:
-    """Calls `echo` once if it was given tools, then answers; or answers straight away."""
+    """Calls `echo` once if it was given tools, then answers; or answers straight away. Its
+    component hands out the bound `stream`, as model-stream's and model-catalog's do."""
 
     def __init__(self, config: FakeModelConfig) -> None:
         self.config = config
@@ -76,9 +77,9 @@ class Echo:
 
 
 FAKES: dict[str, Component[Any]] = {
-    "fake.model": Component(FakeModelConfig, FakeModel),
+    "fake.model": Component(FakeModelConfig, lambda config: FakeModel(config).stream),
     "fake.toolset": Component(FakeToolset, lambda config: [Echo(config.prefix)]),
-    "other.model": Component(FakeModelConfig, FakeModel),
+    "other.model": Component(FakeModelConfig, lambda config: FakeModel(config).stream),
     "bad.model": Component(FakeModelConfig, lambda config: "not a model"),
 }
 
@@ -168,7 +169,7 @@ async def test_references_say_what_exists(root: Path, model: str, message: str) 
 
 async def test_a_component_of_the_wrong_kind_is_refused(root: Path) -> None:
     command(root, "bad", f"model: {{bad: {{answer: x}}}}\n{ASK}")
-    with pytest.raises(TypeError, match="bad built a str, which has no stream"):
+    with pytest.raises(TypeError, match="bad built a str, which is not callable"):
         await run("run", "bad")
 
 

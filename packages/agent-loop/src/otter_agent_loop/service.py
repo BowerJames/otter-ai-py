@@ -52,7 +52,7 @@ async def run(
         yield TurnStart(turn=turn)
         reply: ReplyMessage | None = None
         async with aclosing(
-            model.stream(system_message=system_message, messages=conversation, tools=definitions)
+            model(system_message=system_message, messages=conversation, tools=definitions)
         ) as events:
             async for event in events:
                 yield event

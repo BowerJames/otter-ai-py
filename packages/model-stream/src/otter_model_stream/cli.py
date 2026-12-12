@@ -24,8 +24,9 @@ from otter_model_stream.render import renderer_for
 
 PACKAGE = "model-stream"
 
-MODEL_COMPONENT = Component(ModelConfig, service.build_model)
-"""The model components this package builds (`model-stream:<name>` from other packages' configs)."""
+MODEL_COMPONENT = Component(ModelConfig, lambda config: service.build_model(config).stream)
+"""The model components this package builds (`model-stream:<name>` from other packages' configs):
+a built model's `stream`, which streams a turn when called."""
 
 app = cyclopts.App(
     name=PACKAGE,

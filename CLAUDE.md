@@ -174,10 +174,11 @@ A tool package defines tools with `otter_tools.service.tool`, a toolset componen
 `build_toolset(toolset) -> list[Tool]`, and a `call` command that tries one tool without a model.
 Tools refuse anything a model should never reach (file-tools: paths outside the root, secret files).
 
-Agent-facing code streams through model-stream (`model.stream(system_message=..., messages=...,
+Agent-facing code streams through model-stream (`model(system_message=..., messages=...,
 tools=...)`), not a protocol package: only it keeps the conversation the same whatever the
-protocol, and the caller never needs to know which settings are behind it. A new protocol is a
-new protocol package plus an adapter in `model-stream`.
+protocol, and the caller never needs to know which settings are behind it. A model is a callable:
+a `model` component builds one (model-stream and model-catalog hand out their built model's
+bound `stream`). A new protocol is a new protocol package plus an adapter in `model-stream`.
 
 ## Package anatomy (copy packages/example)
 
@@ -211,8 +212,10 @@ entry points; add it to the import-linter contracts by hand, since the contract 
 find packages through their CLI.
 
 An interface belongs to the package that consumes it, in `interfaces.py`: Protocols for what it
-is given (agent-loop's `Model` and `Tool`) plus the data types providers must use
-(`ToolOutput`). Providers match the Protocols structurally and never import the consumer. `render.py` holds output
+is given (agent-loop's `Model`, a callable, and `Tool`, a callable with a `definition`) plus the
+data types providers must use (`ToolOutput`). Keep an interface as small as its use: if the
+consumer only calls it, make it a callable Protocol, not an object with a method. Providers
+match the Protocols structurally and never import the consumer. `render.py` holds output
 formatting that other packages may reuse (chat-completions' text and JSON renderers).
 
 ## Packages using packages

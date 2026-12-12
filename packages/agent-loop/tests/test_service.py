@@ -56,14 +56,14 @@ def calls(*calls: tuple[str, str, dict[str, JsonValue] | str], usage: Usage | No
 
 @dataclass
 class ScriptedModel:
-    """Plays one scripted turn per call, keeping what it was given."""
+    """Plays one scripted turn per call, keeping what it was given: a Model that is an object."""
 
     turns: list[list[StreamEvent]]
     seen: list[list[ConversationMessage]] = field(default_factory=list)
     tools_seen: list[list[str]] = field(default_factory=list)
     closed: int = 0
 
-    async def stream(
+    async def __call__(
         self,
         *,
         system_message: str | None,
@@ -248,6 +248,18 @@ async def test_a_turn_must_end_with_a_message_event() -> None:
         await collect(model, [])
 
 
+async def test_a_plain_async_function_is_a_model() -> None:
+    async def model(
+        *, system_message: str | None, messages: Sequence[ConversationMessage], tools: Sequence[ToolDefinition] = ()
+    ) -> AsyncGenerator[StreamEvent]:
+        for event in answer(f"{len(messages)} message, {len(tools)} tool"):
+            yield event
+
+    events = await collect(model, [weather_tool()])
+    assert [e.text for e in of(events, TextDelta)] == ["1 message, 1 tool"]
+    assert events[-1] == Done(reason="answered", turns=1)
+
+
 async def test_stopping_early_closes_the_model_stream() -> None:
     model = ScriptedModel([answer("Tokyo.")])
     async with aclosing(run(model, [], system_message=None, messages=ASK)) as events:
@@ -261,7 +273,7 @@ async def test_stopping_early_closes_the_model_stream() -> None:
 
 
 async def test_runs_model_streams_model() -> None:
-    """model-stream's model fits the loop's Model as it is: recorded Z.ai turns, a tool call
+    """model-stream's built model's `stream` is a Model as it is: recorded Z.ai turns, a tool call
     over the Anthropic protocol, then the answer."""
     bodies: list[dict[str, Any]] = []
     replies = iter(["zai_tool_use.sse", "zai_thinking_text.sse"])
@@ -278,7 +290,7 @@ async def test_runs_model_streams_model() -> None:
         "client": {"base_url": "https://llm.test", "api_key": "${AGENT_LOOP_TEST_KEY}"},
         "request": {"model": "glm-5.4", "max_tokens": 4000},
     })
-    model: Model = build_model(config, client=client)
+    model: Model = build_model(config, client=client).stream
     tool = weather_tool()
     tool.definition = ToolDefinition(name="get_weather", parameters={"type": "object", "properties": {"city": {"type": "string"}}})
 
