@@ -159,16 +159,16 @@ packages/
 │              the reference for package data (built-in providers/)
 ├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; owns the Model and
 │              Tool interfaces (interfaces.py); `agent` builds an Agent (`run(messages)`)
-├── tools/     otter-tools    write agent-loop Tools as typed async functions (@tool, a bound
-│              context, ToolError) and the `Tools` a toolset builds (`call`, `definitions`)
+├── tools/     otter-tools    agent-loop tools defined in config: `cel_tool` (a definition plus a
+│              CEL expression over `args` as the body)
 └── scripted-model/  otter-scripted-model  models for repeatable examples, with no key or network:
                `fixed_streamer` (events, played exactly) and `scripted_streamer` (call n plays stream n)
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
-A tool package defines tools with `otter_tools.service.tool`, a `Toolset` subclass as their shared
-context, and a factory that returns `build_toolset(...)` (a `Tools`). Tools refuse anything a model
-should never reach.
+A tool is what agent-loop's `Tool` protocol describes: a `definition` for the model and
+`await tool(arguments)` returning a `ToolOutput`. Failures the model can act on are an output with
+`is_error=True`, never an exception. Tools refuse anything a model should never reach.
 
 Agent-facing code streams through model-stream's neutral shape (`model(system_message=...,
 messages=..., tools=...)`), not a protocol package: only it keeps the conversation the same

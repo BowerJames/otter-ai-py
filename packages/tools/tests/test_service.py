@@ -1,149 +1,64 @@
-from typing import Annotated, Literal
+import json
 
 import pytest
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import JsonValue
 
 from otter_agent_loop.interfaces import Tool, ToolOutput
-from otter_tools.config import Toolset
-from otter_tools.service import ToolError, ToolsError, build_toolset, tool
+from otter_tools.service import CelTool, CelToolError, cel_tool
+
+ADD_PARAMETERS: dict[str, JsonValue] = {
+    "type": "object",
+    "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+    "required": ["a", "b"],
+}
 
 
-class Greeter(Toolset):
-    greeting: str = "Hello"
+def add() -> CelTool:
+    return cel_tool(name="add", description="Add two numbers together.", parameters=ADD_PARAMETERS, cel="args.a + args.b")
 
 
-@tool
-async def greet(
-    name: Annotated[str, Field(description="Who to greet.")],
-    times: Annotated[int, Field(ge=1, le=3)] = 1,
-    *,
-    ctx: Greeter,
-) -> str:
-    """Greet someone."""
-    return " ".join([f"{ctx.greeting}, {name}!"] * times)
+async def test_evaluates_the_expression_over_the_arguments() -> None:
+    assert await add()({"a": 5, "b": 6}) == ToolOutput(output="11")
 
 
-@tool
-async def divide(a: float, b: float) -> str | ToolOutput:
-    """Divide a by b."""
-    if b == 0:
-        raise ToolError("cannot divide by zero", details={"a": a})
-    if a < 0:
-        return ToolOutput(output="negative", is_error=True)
-    return ToolOutput(output=str(a / b), details={"exact": a % b == 0})
+async def test_takes_the_arguments_as_json_text_too() -> None:
+    assert await add()('{"a": 5, "b": 6}') == ToolOutput(output="11")
 
 
-@tool
-async def pick(colour: Literal["red", "green"]) -> str:
-    """Pick a colour."""
-    return colour
-
-
-def test_the_definition_comes_from_the_signature() -> None:
-    definition = greet.definition
-    assert (definition.name, definition.description) == ("greet", "Greet someone.")
-    assert definition.parameters == {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "name": {"type": "string", "description": "Who to greet."},
-            "times": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
-        },
-        "required": ["name"],
-    }
-    assert pick.definition.parameters is not None
-    assert pick.definition.parameters["properties"] == {"colour": {"type": "string", "enum": ["red", "green"]}}
-
-
-async def test_a_bound_tool_is_an_agent_loop_tool_with_its_context() -> None:
-    bound: Tool = greet.bind(Greeter(greeting="Hi"))
-    assert bound.definition is greet.definition
-    assert await bound({"name": "Ada", "times": 2}) == ToolOutput(output="Hi, Ada! Hi, Ada!")
-    assert await bound('{"name": "Ada"}') == ToolOutput(output="Hi, Ada!")
+async def test_a_string_is_the_output_as_it_is_and_anything_else_is_json() -> None:
+    greet = cel_tool(name="greet", cel="'Hello, ' + args.name")
+    assert await greet({"name": "otter"}) == ToolOutput(output="Hello, otter")
+    summary = cel_tool(name="summary", cel="{'sum': args.a + args.b, 'both': [args.a, args.b]}")
+    output = await summary({"a": 1, "b": 2})
+    assert json.loads(output.output) == {"sum": 3, "both": [1, 2]}
 
 
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
-        ({}, "invalid arguments: name: Field required"),
-        ({"name": "Ada", "times": 9}, "invalid arguments: times: Input should be less than or equal to 3"),
-        ({"name": "Ada", "loud": True}, "invalid arguments: loud: Extra inputs are not permitted"),
-        ("{oops", "invalid arguments: not valid JSON"),
-        ("[1]", "invalid arguments: must be a JSON object"),
+        ({"a": 5}, 'Key not found in map : "b"'),
+        ({"a": 5, "b": 6.5}, "No matching overloads found"),
+        ("{not json", "the arguments are not valid JSON"),
+        ("[1, 2]", "the arguments must be a JSON object"),
     ],
 )
-async def test_bad_arguments_go_back_to_the_model(arguments: dict[str, JsonValue] | str, message: str) -> None:
-    output = await greet.bind(Greeter())(arguments)
-    assert output.is_error and output.output.startswith(message)
+async def test_failures_are_error_outputs_with_the_reason(arguments: dict[str, JsonValue] | str, message: str) -> None:
+    output = await add()(arguments)
+    assert output.is_error
+    assert message in output.output
 
 
-async def test_failures_are_error_outputs_and_details_are_kept() -> None:
-    bound = divide.bind()
-    assert await bound({"a": 1, "b": 0}) == ToolOutput(output="cannot divide by zero", is_error=True, details={"a": 1.0})
-    assert await bound({"a": -1, "b": 2}) == ToolOutput(output="negative", is_error=True)
-    assert await bound({"a": 4, "b": 2}) == ToolOutput(output="2.0", details={"exact": True})
+def test_the_definition_is_what_the_model_sees() -> None:
+    definition = add().definition
+    assert (definition.name, definition.description) == ("add", "Add two numbers together.")
+    assert definition.parameters == ADD_PARAMETERS
 
 
-async def test_bugs_propagate() -> None:
-    @tool
-    async def broken() -> str:
-        """Always fails."""
-        raise KeyError("bug")
-
-    with pytest.raises(KeyError):
-        await broken.bind()({})
+def test_an_expression_that_does_not_compile_fails_the_build() -> None:
+    with pytest.raises(CelToolError, match="tool 'add': the CEL expression doesn't compile"):
+        cel_tool(name="add", cel="args.a +")
 
 
-def test_tools_must_be_describable() -> None:
-    async def undocumented() -> str:
-        return ""
-
-    with pytest.raises(TypeError, match="needs a docstring"):
-        tool(undocumented)
-
-    async def two_contexts(*, a: Greeter, b: Greeter) -> str:
-        """Two contexts."""
-        return ""
-
-    with pytest.raises(TypeError, match="the only keyword-only parameter is the context"):
-        tool(two_contexts)
-
-    def not_async() -> str:
-        """Sync."""
-        return ""
-
-    with pytest.raises(TypeError, match="must be an async function"):
-        tool(not_async)  # type: ignore[arg-type]  # the point of the test
-
-
-def test_binding_checks_the_context() -> None:
-    class Other(BaseModel):
-        pass
-
-    with pytest.raises(TypeError, match="needs a Greeter context"):
-        greet.bind(Other())
-    with pytest.raises(TypeError, match="takes no context"):
-        divide.bind(Greeter())
-
-
-async def test_a_toolset_chooses_and_binds_its_tools() -> None:
-    tools = build_toolset(Greeter(greeting="Hey", tools=["greet"]), [greet, divide])
-    assert [each.definition.name for each in tools] == ["greet"]
-    assert (await tools[0]({"name": "Bo"})).output == "Hey, Bo!"
-    assert [each.definition.name for each in build_toolset(Greeter(), [greet, divide])] == ["greet", "divide"]
-    with pytest.raises(ToolsError, match="no tool named 'shout'; available: greet, divide"):
-        build_toolset(Greeter(tools=["shout"]), [greet, divide])
-    with pytest.raises(ToolsError, match="listed twice: greet"):
-        build_toolset(Greeter(tools=["greet", "greet"]), [greet, divide])
-
-
-async def test_a_built_toolset_is_a_sequence_of_tools_that_can_be_called_by_name() -> None:
-    tools = build_toolset(Greeter(), [greet, divide])
-    assert len(tools) == 2 and tools[1].definition.name == "divide"
-    assert [each.name for each in tools.definitions()] == ["greet", "divide"]
-    result = await tools.call("divide", {"a": 1, "b": 0})
-    assert (result.tool, result.output, result.is_error, result.details) == ("divide", "cannot divide by zero", True, {"a": 1.0})
-    assert result.duration >= 0
-    assert (await tools.call("divide", '{"a": 4, "b": 2}')).output == "2.0"
-    with pytest.raises(ToolsError, match="no tool named 'nope' in this toolset; available: greet, divide"):
-        await tools.call("nope")
+def test_a_cel_tool_is_an_agent_loop_tool() -> None:
+    tool: Tool = add()  # checked by mypy: matches agent-loop's Tool protocol
+    assert tool.definition.name == "add"
