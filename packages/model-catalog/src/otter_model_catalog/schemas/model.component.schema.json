@@ -1,0 +1,166 @@
+{
+  "$defs": {
+    "Caching": {
+      "additionalProperties": false,
+      "description": "Where prompt-cache breakpoints go. anthropic-messages only: other protocols' providers\ncache on their own, and a config for them must leave this out.",
+      "properties": {
+        "conversation": {
+          "default": "none",
+          "description": "Automatic caching of the growing conversation: none, 5m or 1h.",
+          "enum": [
+            "none",
+            "5m",
+            "1h"
+          ],
+          "title": "Conversation",
+          "type": "string"
+        },
+        "system": {
+          "default": "none",
+          "description": "A breakpoint after tools and system_message: none, 5m or 1h.",
+          "enum": [
+            "none",
+            "5m",
+            "1h"
+          ],
+          "title": "System",
+          "type": "string"
+        }
+      },
+      "title": "Caching",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "StreamOverrides": {
+      "additionalProperties": false,
+      "description": "Settings applied last, over the provider's and the thinking level's.",
+      "properties": {
+        "caching": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caching"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Replaces the provider's cache breakpoints."
+        },
+        "client": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Merged into the protocol's client settings.",
+          "title": "Client",
+          "type": "object"
+        },
+        "request": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Merged into the protocol's request settings.",
+          "title": "Request",
+          "type": "object"
+        }
+      },
+      "title": "StreamOverrides",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A model from the catalog: streams one turn of any conversation when called. Settings are\nlayered: the provider's, the protocol's, the thinking level's, then `overrides`; they are\nchecked now, so a mistake (or an unset API key) fails when the component is built.",
+  "properties": {
+    "component": {
+      "const": "model-catalog:model"
+    },
+    "config": {
+      "additionalProperties": false,
+      "properties": {
+        "catalog": {
+          "anyOf": [
+            {
+              "description": "A component: `!component <reference>` (a file under local/components/) or `!component {component: <package>:<factory>, config: {...}}`."
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A model-catalog:catalog component; omit for the built-ins and models.dev alone.",
+          "title": "Catalog"
+        },
+        "model": {
+          "description": "Model id, e.g. glm-5.4.",
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "overrides": {
+          "$ref": "#/$defs/StreamOverrides",
+          "default": {
+            "caching": null,
+            "client": {},
+            "request": {}
+          },
+          "description": "Settings applied last."
+        },
+        "protocol": {
+          "anyOf": [
+            {
+              "enum": [
+                "chat-completions",
+                "anthropic-messages"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The protocol to use; omit for the one models.dev gives the model.",
+          "title": "Protocol"
+        },
+        "provider": {
+          "description": "Provider id, e.g. zai-coding-plan.",
+          "minLength": 1,
+          "title": "Provider",
+          "type": "string"
+        },
+        "thinking": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Thinking level, mapped to the nearest the model supports. Omit to send nothing.",
+          "title": "Thinking"
+        }
+      },
+      "required": [
+        "provider",
+        "model"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "component"
+  ],
+  "title": "model-catalog:model",
+  "type": "object"
+}

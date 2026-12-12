@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "description": "The first line of every run file.",
+  "properties": {
+    "argv": {
+      "description": "The command line, as typed: references stay as given.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Argv",
+      "type": "array"
+    },
+    "id": {
+      "description": "The run's id, a UUID; the file is named <id>.jsonl.",
+      "title": "Id",
+      "type": "string"
+    },
+    "kind": {
+      "const": "run",
+      "default": "run",
+      "title": "Kind",
+      "type": "string"
+    },
+    "started_at": {
+      "description": "When the run started (UTC).",
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "argv",
+    "started_at"
+  ],
+  "title": "RunStarted",
+  "type": "object"
+}

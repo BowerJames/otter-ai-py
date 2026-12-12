@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "description": "The component was built; the actions follow.",
+  "properties": {
+    "duration_seconds": {
+      "description": "How long building took.",
+      "minimum": 0,
+      "title": "Duration Seconds",
+      "type": "number"
+    },
+    "kind": {
+      "const": "built",
+      "default": "built",
+      "title": "Kind",
+      "type": "string"
+    },
+    "type": {
+      "description": "The built instance's type, e.g. function or ConfigModel.",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "duration_seconds"
+  ],
+  "title": "ComponentBuilt",
+  "type": "object"
+}

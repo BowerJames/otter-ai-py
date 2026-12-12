@@ -1,9 +1,0 @@
-# yaml-language-server: $schema=../../../src/otter_file_tools/schemas/CallConfig.schema.json
-#
-# Reference call config: `uv run otter file-tools call <path to this file>`. One tool call made
-# directly, as a model would make it.
-
-toolset: repo                              # a toolset component: components/toolset/repo.yaml here,
-                                           # local/components/file-tools/toolset/ when run
-tool: read_file
-arguments: {path: pyproject.toml, max_bytes: 400}

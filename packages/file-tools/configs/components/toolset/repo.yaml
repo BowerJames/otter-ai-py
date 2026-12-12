@@ -1,8 +1,10 @@
-# yaml-language-server: $schema=../../../src/otter_file_tools/schemas/FileToolset.schema.json
-#
-# Reference toolset component (tracked; copy into local/components/file-tools/toolset/ to use):
-# the read-only file tools over the folder the command runs in.
+# yaml-language-server: $schema=../../../src/otter_file_tools/schemas/toolset.component.schema.json
+# Reference toolset: the read-only file tools over one folder. The root must be an absolute path;
+# /tmp stands in here for the folder you want read (a local copy would name your checkout).
+#   uv run otter file-tools:toolset:repo run -a file-tools:definitions -a file-tools:list-top
 
-root: .                                    # paths are relative to it; nothing outside can be read
-# tools: [read_file, list_files]           # omitted: all of read_file, list_files, search_files
-# skip: [.git, .venv, node_modules, __pycache__]   # the default: never listed into or searched
+component: file-tools:toolset
+config:
+  root: /tmp                               # paths are relative to it; nothing outside can be read
+  # tools: [read_file, list_files]         # omitted: all of read_file, list_files, search_files
+  # skip: [.git, .venv, node_modules, __pycache__]   # the default: never listed into or searched

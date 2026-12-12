@@ -1,0 +1,3 @@
+# An action: a method of the built instance, and its arguments.
+method: greet
+args: {times: 2}

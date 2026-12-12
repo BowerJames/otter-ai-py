@@ -107,9 +107,12 @@ source_modules = [
 forbidden_modules = ["otter_cli"]
 
 [[tool.importlinter.contracts]]
-name = "Packages use each other only through config, events, interfaces, render and service, never cli"
+name = "Packages use each other only through config, events, interfaces and service, never cli"
 type = "forbidden"
 source_modules = [
+    "otter_example",
+    "otter_chat_completions",
+    "otter_anthropic_messages",
     "otter_model_stream",
     "otter_model_catalog",
     "otter_agent_loop",
@@ -117,15 +120,7 @@ source_modules = [
     "otter_file_tools",
     "otter_scripted_model",
 ]
-forbidden_modules = [
-    "otter_chat_completions.cli",
-    "otter_anthropic_messages.cli",
-    "otter_model_stream.cli",
-    "otter_model_catalog.cli",
-    "otter_file_tools.cli",
-    "otter_agent_loop.cli",
-    "otter_scripted_model.cli",
-]
+forbidden_modules = ["otter_model_catalog.cli"]
 
 [[tool.importlinter.contracts]]
 name = "Nothing depends on the example package"
@@ -143,7 +138,7 @@ source_modules = [
 forbidden_modules = ["otter_example"]
 
 [[tool.importlinter.contracts]]
-name = "Each package is layered: cli -> render -> service -> config | events | interfaces (all but cli, service, config optional)"
+name = "Each package is layered: cli -> service -> config | events | interfaces (cli, events and interfaces optional)"
 type = "layers"
 containers = [
     "otter_example",
@@ -156,4 +151,4 @@ containers = [
     "otter_file_tools",
     "otter_scripted_model",
 ]
-layers = ["(cli)", "(render)", "service", "config | (events) | (interfaces)"]
+layers = ["(cli)", "service", "config | (events) | (interfaces)"]

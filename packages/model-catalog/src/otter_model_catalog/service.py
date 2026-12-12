@@ -1,10 +1,25 @@
 """The catalog: models.dev data plus provider settings, turned into model-stream streams.
 
-    catalog = load_catalog(data_dir, local_catalog)                # paths come from cli.py
-    model = catalog.build_model(model_component)                   # or catalog.model("zai-coding-plan", "glm-5.4", ...)
+    catalog = load_catalog(data_dir, local_catalog)
+    model = catalog.model("zai-coding-plan", "glm-5.4", thinking="low")
     async with aclosing(model.stream(system_message="...", messages=[...], tools=[...])) as events:
         async for event in events:                                  # model-stream's neutral events
             ...
+
+As components, two factories:
+
+    component: model-catalog:catalog           # a Catalog: the built-ins, models.dev's snapshot
+    config: {providers: ..., models: ...}      # in local/data/model-catalog/, and these changes
+
+    component: model-catalog:model             # a model (called to stream a turn), from a catalog
+    config:                                    # component (omit `catalog` for the built-ins alone)
+      catalog: !component model-catalog:catalog:example
+      provider: zai-coding-plan
+      model: glm-5.4
+      thinking: low
+
+Acting on a catalog shows how it would build a model without building one:
+`method: resolve, args: {provider: ..., model: ..., thinking: ...}` gives the Resolution.
 
 A provider may speak several protocols, each with its own settings section. Without an explicit
 protocol, the catalog uses the one models.dev gives the model (from its `npm` package), or the
@@ -18,14 +33,16 @@ import copy
 import difflib
 import json
 import os
-from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Annotated
 
 import httpx2
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
+from otter_core.components import BuildContext, Built, factory
 from otter_core.config import load_config
 from otter_core.errors import OtterError
 from otter_model_catalog.config import (
@@ -33,7 +50,7 @@ from otter_model_catalog.config import (
     JsonObject,
     BudgetTokens,
     CatalogFile,
-    CatalogModelConfig,
+    ModelEntry,
     ProtocolSettings,
     ProviderConfig,
     ProviderOverride,
@@ -57,7 +74,9 @@ __all__ = [
     "SnapshotMeta",
     "CatalogModel",
     "builtin_providers",
+    "catalog",
     "load_catalog",
+    "model",
     "resolve_thinking",
     "update",
 ]
@@ -456,17 +475,18 @@ class Catalog:
             return api.removesuffix("/").removesuffix("/v1") if protocol == "anthropic-messages" else api
         raise CatalogError(f"models.dev gives no {protocol} URL for {provider_id}; set protocols.{protocol}.base_url")
 
-    def build_model(self, config: CatalogModelConfig, *, client: model_stream.Client | None = None) -> "CatalogModel":
-        """The model a model component picks. Its `catalog` is not read here: it is the catalog
-        component this Catalog was loaded with (see load_catalog)."""
-        return self.model(
-            config.provider,
-            config.model,
-            protocol=config.protocol,
-            thinking=config.thinking,
-            overrides=config.overrides,
-            client=client,
-        )
+    def resolve(
+        self,
+        provider: str,
+        model: str,
+        *,
+        protocol: Protocol | None = None,
+        thinking: ThinkingLevel | None = None,
+        overrides: StreamOverrides | None = None,
+    ) -> Resolution:
+        """How `model` would build `provider`'s `model`: the protocol and why, how thinking was
+        mapped, and the settings, with the API key as its reference. Nothing is streamed."""
+        return self.model(provider, model, protocol=protocol, thinking=thinking, overrides=overrides).resolution
 
     def model(
         self,
@@ -574,6 +594,59 @@ class CatalogModel:
         config = self.stream_config(system_message=system_message, messages=messages, tools=tools)
         return model_stream.stream(config, client=self.built.client)
 
+
+
+# --- Factories -----------------------------------------------------------------------------
+
+PACKAGE = "model-catalog"
+
+Model = Callable[..., AsyncGenerator[StreamEvent]]
+"""A model: streams one turn when called as `model(system_message=..., messages=..., tools=...)`."""
+
+
+@factory
+def catalog(
+    providers: Annotated[
+        dict[str, ProviderOverride], Field(description="By provider id: changes to merge, or a new provider.")
+    ] = {},  # noqa: B006  # validated into a fresh dict for each component
+    models: Annotated[
+        dict[str, dict[str, ModelEntry]], Field(description="By provider id, then model id: models to add or correct.")
+    ] = {},  # noqa: B006
+    budget_tokens: Annotated[BudgetTokens, Field(description="Token budgets for the shared scale.")] = BudgetTokens(),
+    *,
+    context: BuildContext,
+) -> Catalog:
+    """The catalog: models.dev's snapshot (in local/data/model-catalog/, from `otter model-catalog
+    update`) and the built-in providers, with these changes applied over them."""
+    return load_catalog(
+        context.data_dir(PACKAGE), CatalogFile(providers=providers, models=models, budget_tokens=budget_tokens)
+    )
+
+
+@factory
+def model(
+    provider: Annotated[str, Field(min_length=1, description="Provider id, e.g. zai-coding-plan.")],
+    model: Annotated[str, Field(min_length=1, description="Model id, e.g. glm-5.4.")],
+    catalog: Annotated[
+        Built[Catalog] | None,
+        Field(description="A model-catalog:catalog component; omit for the built-ins and models.dev alone."),
+    ] = None,
+    protocol: Annotated[
+        Protocol | None, Field(description="The protocol to use; omit for the one models.dev gives the model.")
+    ] = None,
+    thinking: Annotated[
+        ThinkingLevel | None,
+        Field(description="Thinking level, mapped to the nearest the model supports. Omit to send nothing."),
+    ] = None,
+    overrides: Annotated[StreamOverrides, Field(description="Settings applied last.")] = StreamOverrides(),
+    *,
+    context: BuildContext,
+) -> Model:
+    """A model from the catalog: streams one turn of any conversation when called. Settings are
+    layered: the provider's, the protocol's, the thinking level's, then `overrides`; they are
+    checked now, so a mistake (or an unset API key) fails when the component is built."""
+    found = catalog if catalog is not None else load_catalog(context.data_dir(PACKAGE))
+    return found.model(provider, model, protocol=protocol, thinking=thinking, overrides=overrides).stream
 
 # --- Thinking ------------------------------------------------------------------------------
 

@@ -1,0 +1,51 @@
+{
+  "$defs": {
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "One item the action's call yielded. `value` is the item as JSON; an item that can't be\nwritten as JSON is kept as its `repr` instead.",
+  "properties": {
+    "action": {
+      "description": "Which action.",
+      "minimum": 1,
+      "title": "Action",
+      "type": "integer"
+    },
+    "at": {
+      "description": "When it arrived (UTC).",
+      "format": "date-time",
+      "title": "At",
+      "type": "string"
+    },
+    "kind": {
+      "const": "item",
+      "default": "item",
+      "title": "Kind",
+      "type": "string"
+    },
+    "repr": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The item's repr, when it can't be written as JSON.",
+      "title": "Repr"
+    },
+    "value": {
+      "$ref": "#/$defs/JsonValue",
+      "default": null,
+      "description": "The item as JSON."
+    }
+  },
+  "required": [
+    "action",
+    "at"
+  ],
+  "title": "Item",
+  "type": "object"
+}

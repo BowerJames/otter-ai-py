@@ -1,5 +1,0 @@
-# yaml-language-server: $schema=../../../src/otter_scripted_model/schemas/ScriptedStreamConfig.schema.json
-# Scripted stream: unusual tool calls, then a generation that repeats.
-
-streams: [tool-errors, give-up]
-after_last: repeat                   # every call after the second plays give-up again

@@ -1,0 +1,7 @@
+# Action: stream one turn of a conversation from any model (a model is called directly).
+method: __call__
+args:
+  system_message: You are a concise assistant.
+  messages:
+    - role: user
+      content: Say hello in one short sentence.

@@ -7,7 +7,7 @@ import yaml
 from otter_anthropic_messages.config import AssistantMessage, RequestConfig, StreamConfig, UserMessage
 from otter_core.config import ConfigError, load_config
 
-REFERENCE_CONFIGS = Path(__file__).parents[1] / "configs" / "commands" / "stream"
+REFERENCE_CONFIGS = Path(__file__).parent / "fixtures" / "configs"
 
 CALL = {"type": "tool_use", "id": "call_1", "name": "get_weather", "input": {"city": "Paris"}}
 RESULT = {"type": "tool_result", "tool_use_id": "call_1", "content": "14 °C"}

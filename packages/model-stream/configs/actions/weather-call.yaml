@@ -1,0 +1,18 @@
+# Action: a turn that should end in tool calls: the model is told to call get_weather once per
+# city. Any model will do; the conversation is in the neutral shape every protocol accepts.
+method: __call__
+args:
+  system_message: >-
+    You have no knowledge of current weather. For any question about current weather,
+    call get_weather once per city before answering, then answer in one sentence.
+  tools:
+    - name: get_weather
+      description: Current weather for a city.
+      parameters:
+        type: object
+        properties:
+          city: {type: string, description: City name, e.g. Paris.}
+        required: [city]
+  messages:
+    - role: user
+      content: Is it warmer in Paris or Tokyo right now?

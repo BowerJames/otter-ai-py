@@ -4,20 +4,15 @@ version = "0.1.0"
 description = "Scripted models: fixed streams of model-stream events, played back in a scripted order, for repeatable examples"
 requires-python = ">=3.13"
 dependencies = [
-    "cyclopts>=5.7,<6",
     "otter-core",
     "otter-model-stream",
 ]
 
-[project.entry-points."otter.cli"]
-scripted-model = "otter_scripted_model.cli:app"
+[project.entry-points."otter.factories"]
+scripted-model = "otter_scripted_model.service"
 
 [project.entry-points."otter.schemas"]
 scripted-model = "otter_scripted_model.config"
-"scripted-model.events" = "otter_scripted_model.events"
-
-[project.entry-points."otter.components"]
-"scripted-model.model" = "otter_scripted_model.cli:MODEL_COMPONENT"
 
 [tool.uv.sources]
 otter-core = { workspace = true }

@@ -4,20 +4,16 @@ version = "0.1.0"
 description = "Read-only file tools for agents, confined to a root folder: read, list and search files"
 requires-python = ">=3.13"
 dependencies = [
-    "cyclopts>=5.7,<6",
     "otter-agent-loop",
     "otter-core",
     "otter-tools",
 ]
 
-[project.entry-points."otter.cli"]
-file-tools = "otter_file_tools.cli:app"
+[project.entry-points."otter.factories"]
+file-tools = "otter_file_tools.service"
 
 [project.entry-points."otter.schemas"]
 file-tools = "otter_file_tools.config"
-
-[project.entry-points."otter.components"]
-"file-tools.toolset" = "otter_file_tools.cli:TOOLSET_COMPONENT"
 
 [tool.uv.sources]
 otter-agent-loop = { workspace = true }

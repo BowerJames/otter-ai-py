@@ -12,8 +12,8 @@ runs conversations never needs to know which protocol or settings are behind it:
         ...
 
 The interface such code expects is its own to declare; this package only provides models that
-fit it. Agent-loop's `Model` is a callable, so the model component this package registers hands
-out the bound `build_model(config).stream`.
+fit it. Agent-loop's `Model` is a callable, so the `model` factory (a component
+`component: model-stream:model`) builds the bound `build_model(config).stream`.
 
 Each protocol has an adapter with two halves: `prepare` turns the neutral conversation into the
 protocol package's own StreamConfig (checked there), and the protocol's events are turned into
@@ -21,14 +21,14 @@ neutral ones as they arrive. The protocol packages do the actual streaming.
 """
 
 import json
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Literal
+from typing import Annotated, Literal
 
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
-from pydantic import JsonValue, ValidationError
+from pydantic import Field, JsonValue, ValidationError
 
 import otter_anthropic_messages.events as am_events
 import otter_anthropic_messages.service as am_service
@@ -36,7 +36,9 @@ import otter_chat_completions.events as cc_events
 import otter_chat_completions.service as cc_service
 from otter_anthropic_messages.config import StreamConfig as AnthropicStreamConfig
 from otter_chat_completions.config import StreamConfig as ChatStreamConfig
+from otter_core.components import factory
 from otter_core.errors import OtterError
+from otter_model_stream.config import Protocol as ProtocolName
 from otter_model_stream.config import (
     AssistantMessage,
     Caching,
@@ -146,11 +148,33 @@ def build_model(config: ModelConfig, *, client: Client | None = None) -> ConfigM
     return model
 
 
+
+@factory
+def model(
+    protocol: Annotated[ProtocolName, Field(description="The protocol to use, named after its package.")],
+    client: Annotated[
+        dict[str, JsonValue],
+        Field(description="The protocol's ClientConfig: base_url, api_key (an ${ENV_VAR} reference), timeout, max_retries."),
+    ],
+    request: Annotated[
+        dict[str, JsonValue],
+        Field(description="The protocol's RequestConfig without the conversation (no system, messages or tools)."),
+    ],
+    caching: Annotated[Caching | None, Field(description="Prompt-cache breakpoints (anthropic-messages only).")] = None,
+) -> Callable[..., AsyncGenerator[StreamEvent]]:
+    """A model: streams one turn of any conversation through `protocol` with these settings, when
+    called as `model(system_message=..., messages=..., tools=...)`. The settings are checked
+    against the protocol's own config now, so a mistake (or an unset API key) fails here."""
+    try:
+        config = ModelConfig(protocol=protocol, client=client, request=request, caching=caching)
+    except ValidationError as exc:
+        raise ModelStreamError(f"the model settings are invalid: {exc}") from exc
+    return build_model(config).stream
+
+
 def prepare(config: StreamConfig) -> PreparedConfig:
     """The protocol package's StreamConfig for `config`, checked by that package's own models.
-    `config.model` must be the model's settings: a component reference is resolved first."""
-    if isinstance(config.model, str):
-        raise ModelStreamError(f"model {config.model!r} is a reference; load the component it names first")
+    """
     settings = config.model
     if reserved := sorted(RESERVED_REQUEST_KEYS[settings.protocol] & settings.request.keys()):
         raise ModelStreamError(

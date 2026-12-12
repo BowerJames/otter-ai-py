@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "Limits": {
+      "additionalProperties": false,
+      "description": "What a run may use before it stops.",
+      "properties": {
+        "max_parallel_tools": {
+          "default": 4,
+          "description": "Tool calls of one turn run concurrently, up to this many at once.",
+          "minimum": 1,
+          "title": "Max Parallel Tools",
+          "type": "integer"
+        },
+        "max_turns": {
+          "default": 8,
+          "description": "Model turns before the run stops with reason max_turns.",
+          "minimum": 1,
+          "title": "Max Turns",
+          "type": "integer"
+        },
+        "tool_timeout": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 60,
+          "description": "Seconds per tool call; a timeout is sent back to the model as an error.",
+          "title": "Tool Timeout"
+        }
+      },
+      "title": "Limits",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "An agent: a model and its toolsets, run in a loop until the model answers.",
+  "properties": {
+    "component": {
+      "const": "agent-loop:agent"
+    },
+    "config": {
+      "additionalProperties": false,
+      "properties": {
+        "limits": {
+          "$ref": "#/$defs/Limits",
+          "default": {
+            "max_parallel_tools": 4,
+            "max_turns": 8,
+            "tool_timeout": 60.0
+          },
+          "description": "What each run may use before it stops."
+        },
+        "model": {
+          "description": "A model component: anything that streams a turn when called.",
+          "title": "Model"
+        },
+        "system_message": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Instructions for the model.",
+          "title": "System Message"
+        },
+        "tools": {
+          "default": [],
+          "description": "Toolset components; their tools' names must be unique.",
+          "items": {
+            "description": "A component: `!component <reference>` (a file under local/components/) or `!component {component: <package>:<factory>, config: {...}}`."
+          },
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "component"
+  ],
+  "title": "agent-loop:agent",
+  "type": "object"
+}

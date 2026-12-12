@@ -1,7 +1,7 @@
 [project]
 name = "otter-model-catalog"
 version = "0.1.0"
-description = "Build model streams from the models.dev catalog by provider, model, protocol and thinking level"
+description = "Build models from the models.dev catalog by provider, model, protocol and thinking level"
 requires-python = ">=3.13"
 dependencies = [
     "cyclopts>=5.7,<6",
@@ -17,8 +17,8 @@ model-catalog = "otter_model_catalog.cli:app"
 model-catalog = "otter_model_catalog.config"
 "model-catalog.events" = "otter_model_catalog.events"
 
-[project.entry-points."otter.components"]
-"model-catalog.model" = "otter_model_catalog.cli:MODEL_COMPONENT"
+[project.entry-points."otter.factories"]
+model-catalog = "otter_model_catalog.service"
 
 [tool.uv.sources]
 otter-core = { workspace = true }

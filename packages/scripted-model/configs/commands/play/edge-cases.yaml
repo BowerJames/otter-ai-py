@@ -1,6 +1,0 @@
-# yaml-language-server: $schema=../../../src/otter_scripted_model/schemas/PlayConfig.schema.json
-# `uv run otter scripted-model play edge-cases`: four calls of a two-stream script, to see
-# `after_last: repeat` play give-up again on calls 3 and 4.
-
-model: edge-cases
-calls: 4                     # optional: how many calls to make; omitted, one per stream

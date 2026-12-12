@@ -1,5 +1,3 @@
-import io
-import json
 from typing import Annotated, Literal
 
 import pytest
@@ -7,9 +5,7 @@ from pydantic import BaseModel, Field, JsonValue
 
 from otter_agent_loop.interfaces import Tool, ToolOutput
 from otter_tools.config import Toolset
-from otter_tools.events import CallResult
-from otter_tools.render import render_call
-from otter_tools.service import ToolError, ToolsError, build_toolset, call, tool
+from otter_tools.service import ToolError, ToolsError, build_toolset, tool
 
 
 class Greeter(Toolset):
@@ -141,21 +137,13 @@ async def test_a_toolset_chooses_and_binds_its_tools() -> None:
         build_toolset(Greeter(tools=["greet", "greet"]), [greet, divide])
 
 
-async def test_call_runs_one_tool_directly() -> None:
+async def test_a_built_toolset_is_a_sequence_of_tools_that_can_be_called_by_name() -> None:
     tools = build_toolset(Greeter(), [greet, divide])
-    result = await call(tools, "divide", {"a": 1, "b": 0})
+    assert len(tools) == 2 and tools[1].definition.name == "divide"
+    assert [each.name for each in tools.definitions()] == ["greet", "divide"]
+    result = await tools.call("divide", {"a": 1, "b": 0})
     assert (result.tool, result.output, result.is_error, result.details) == ("divide", "cannot divide by zero", True, {"a": 1.0})
     assert result.duration >= 0
+    assert (await tools.call("divide", '{"a": 4, "b": 2}')).output == "2.0"
     with pytest.raises(ToolsError, match="no tool named 'nope' in this toolset; available: greet, divide"):
-        await call(tools, "nope", {})
-
-
-def test_render_call() -> None:
-    result = CallResult(tool="divide", arguments={}, output="2.0", is_error=False, details={"exact": True}, duration=0.0012)
-    out, err = io.StringIO(), io.StringIO()
-    render_call(result, as_json=False, out=out, err=err)
-    assert out.getvalue() == "2.0\n"
-    assert err.getvalue() == '[details: {"exact": true}]\n[divide: ok · 0.001s]\n'
-    out = io.StringIO()
-    render_call(result, as_json=True, out=out)
-    assert CallResult.model_validate(json.loads(out.getvalue())) == result
+        await tools.call("nope")

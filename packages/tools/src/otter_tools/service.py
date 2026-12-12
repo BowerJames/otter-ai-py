@@ -8,7 +8,8 @@
         \"\"\"Read a text file.\"\"\"                # the docstring is the tool's description
         ...
 
-    tools = build_toolset(Files(root=...), [read_file, ...])   # agent-loop Tools
+    tools = build_toolset(Files(root=...), [read_file, ...])   # Tools: a sequence of agent-loop Tools
+    result = await tools.call("read_file", {"path": "x"})       # one call made directly, as a model would
 
 The model sees a function of its arguments only: their JSON Schema comes from the type hints,
 and they are checked before the call. A keyword-only parameter is the context, bound when the
@@ -20,18 +21,18 @@ output too. Any other exception propagates (agent-loop stops the run), since it 
 import inspect
 import json
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, get_type_hints
+from typing import Annotated, Any, get_type_hints, overload
 
-from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError, create_model
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, create_model
 
 from otter_agent_loop.interfaces import Tool, ToolDefinition, ToolOutput
 from otter_core.errors import OtterError
 from otter_tools.config import Toolset
 from otter_tools.events import CallResult
 
-__all__ = ["BoundTool", "ToolError", "ToolFunction", "ToolsError", "build_toolset", "call", "tool"]
+__all__ = ["BoundTool", "ToolError", "ToolFunction", "Tools", "ToolsError", "build_toolset", "tool"]
 
 ToolResult = str | ToolOutput
 """What a tool function returns: text for the model, or a ToolOutput with details."""
@@ -144,7 +145,7 @@ def tool(function: Callable[..., Awaitable[ToolResult]]) -> ToolFunction:
     return ToolFunction(function, definition, arguments, context_name, context_type)
 
 
-def build_toolset(toolset: Toolset, available: Sequence[ToolFunction]) -> list[Tool]:
+def build_toolset(toolset: Toolset, available: Sequence[ToolFunction]) -> "Tools":
     """The Tools `toolset` chooses from `available`, each bound to `toolset` as its context.
     No choice gives all of them."""
     by_name = {function.name: function for function in available}
@@ -153,24 +154,52 @@ def build_toolset(toolset: Toolset, available: Sequence[ToolFunction]) -> list[T
         raise ToolsError(f"no tool named {', '.join(map(repr, unknown))}; available: {', '.join(by_name)}")
     if repeated := sorted({name for name in chosen if chosen.count(name) > 1}):
         raise ToolsError(f"tools are listed twice: {', '.join(repeated)}")
-    return [by_name[name].bind(toolset if by_name[name].context_type is not None else None) for name in chosen]
+    return Tools(by_name[name].bind(toolset if by_name[name].context_type is not None else None) for name in chosen)
 
 
-async def call(tools: Sequence[Tool], name: str, arguments: dict[str, JsonValue] | str) -> CallResult:
-    """Call one of `tools` directly, as a model would, timing it."""
-    by_name = {each.definition.name: each for each in tools}
-    if name not in by_name:
-        raise ToolsError(f"no tool named {name!r} in this toolset; available: {', '.join(by_name) or 'none'}")
-    started = time.perf_counter()
-    output = await by_name[name](arguments)
-    return CallResult(
-        tool=name,
-        arguments=arguments,
-        output=output.output,
-        is_error=output.is_error,
-        details=output.details,
-        duration=time.perf_counter() - started,
-    )
+class Tools(Sequence[Tool]):
+    """A built toolset: a sequence of agent-loop Tools, which can also be called directly by name,
+    as a model would call them (the `call` action), and listed (`definitions`)."""
+
+    def __init__(self, tools: Iterable[Tool]) -> None:
+        self._tools = list(tools)
+
+    @overload
+    def __getitem__(self, index: int) -> Tool: ...
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[Tool]: ...
+    def __getitem__(self, index: int | slice) -> Tool | Sequence[Tool]:
+        return self._tools[index]
+
+    def __len__(self) -> int:
+        return len(self._tools)
+
+    def definitions(self) -> list[ToolDefinition]:
+        """What a model is shown of each tool: its name, description and parameters."""
+        return [each.definition for each in self._tools]
+
+    async def call(
+        self,
+        name: Annotated[str, Field(min_length=1, description="The tool to call, e.g. read_file.")],
+        arguments: Annotated[
+            dict[str, JsonValue] | str,
+            Field(description="The tool's arguments, as a model would send them: a mapping or JSON text."),
+        ] = {},  # noqa: B006  # never mutated
+    ) -> CallResult:
+        """Call one tool directly, as a model would, timing it."""
+        by_name = {each.definition.name: each for each in self._tools}
+        if name not in by_name:
+            raise ToolsError(f"no tool named {name!r} in this toolset; available: {', '.join(by_name) or 'none'}")
+        started = time.perf_counter()
+        output = await by_name[name](arguments)
+        return CallResult(
+            tool=name,
+            arguments=arguments,
+            output=output.output,
+            is_error=output.is_error,
+            details=output.details,
+            duration=time.perf_counter() - started,
+        )
 
 
 def _parse(arguments: dict[str, JsonValue] | str) -> Mapping[str, JsonValue] | ToolOutput:

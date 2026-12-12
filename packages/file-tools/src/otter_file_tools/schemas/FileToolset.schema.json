@@ -1,9 +1,9 @@
 {
   "additionalProperties": false,
-  "description": "A toolset component: read-only file tools confined to one folder. It is also the context\nevery file tool is bound to. local/components/file-tools/toolset/<name>.yaml holds one.",
+  "description": "Read-only file tools confined to one folder: the settings of the `file-tools:toolset`\nfactory, and the context every file tool is bound to.",
   "properties": {
     "root": {
-      "description": "The folder the tools may read: paths are relative to it, and nothing outside it (even through a symlink) can be read. A relative root is relative to where the command runs.",
+      "description": "The folder the tools may read, as an absolute path: paths a model gives are relative to it, and nothing outside it (even through a symlink) can be read.",
       "format": "path",
       "title": "Root",
       "type": "string"

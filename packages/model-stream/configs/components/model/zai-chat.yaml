@@ -1,15 +1,17 @@
-# yaml-language-server: $schema=../../../src/otter_model_stream/schemas/ModelConfig.schema.json
-# Reference model component (tracked; copy into local/components/model-stream/model/ to use):
-# GLM over Z.ai's chat completions endpoint.
+# yaml-language-server: $schema=../../../src/otter_model_stream/schemas/model.component.schema.json
+# Reference model (tracked): GLM over Z.ai's chat completions endpoint.
+#   uv run otter model-stream:model:zai-chat run -a model-stream:hello
 
-protocol: chat-completions                 # chat-completions | anthropic-messages
+component: model-stream:model
+config:
+  protocol: chat-completions               # chat-completions | anthropic-messages
 
-client:                                    # that protocol's ClientConfig
-  base_url: https://api.z.ai/api/coding/paas/v4
-  api_key: ${ZAI_CODING_API_KEY}
-  timeout: 120
+  client:                                  # that protocol's ClientConfig
+    base_url: https://api.z.ai/api/coding/paas/v4
+    api_key: ${ZAI_CODING_API_KEY}
+    timeout: 120
 
-request:                                   # that protocol's RequestConfig, without the
-  model: glm-5.4                           # conversation (system, messages, tools), which
-  reasoning_effort: low                    # comes from the command config
-  stream_options: {include_usage: true}
+  request:                                 # that protocol's RequestConfig, without the
+    model: glm-5.4                         # conversation (system, messages, tools), which
+    reasoning_effort: low                  # comes from the action that calls the model
+    stream_options: {include_usage: true}

@@ -1,7 +1,6 @@
+import io
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
-import io
 
 import pytest
 
@@ -9,7 +8,8 @@ from otter_cli import dev
 from otter_cli.dev import app
 from otter_core.errors import UsageError
 from otter_core.paths import ROOT_ENV_VAR
-from otter_core.runs.record import RunRecord
+from otter_core.runs.record import ComponentRecord, RunStarted
+from otter_core.runs.recorder import open_run
 
 
 @pytest.fixture
@@ -18,17 +18,18 @@ def runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return (tmp_path / "root" / "runs").resolve()
 
 
-def make_run(runs: Path, *, age: timedelta, status: str = "ok", suffix: str = "aaaaaaaa") -> Path:
-    started = datetime.now(UTC) - age
-    run_id = f"{started:%Y%m%d-%H%M%S}-conf-{suffix}"
-    path = runs / "pkg" / "cmd" / run_id
-    path.mkdir(parents=True)
-    record = RunRecord.model_validate(
-        {"id": run_id, "package": "pkg", "command": "cmd", "config": "conf", "argv": [], "started_at": started,
-         "status": status, "events": 3}
-    )
-    (path / "run.json").write_text(record.model_dump_json(), encoding="utf-8")
-    return path
+def make_run(runs: Path, *, age: timedelta, status: str = "ok", component: str = "pkg:factory") -> Path:
+    """A run file that started `age` ago and ended with `status` ("running": it has no end yet)."""
+    with open_run(runs, argv=[]) as run:
+        run.write(ComponentRecord(component=component, config={}))
+    assert run.path is not None
+    lines = run.path.read_text().splitlines()
+    started = RunStarted.model_validate_json(lines[0]).model_copy(update={"started_at": datetime.now(UTC) - age})
+    body = [started.model_dump_json(), *lines[1:-1]]
+    if status != "running":
+        body.append(lines[-1].replace('"status":"ok"', f'"status":"{status}"'))
+    run.path.write_text("\n".join(body) + "\n")
+    return run.path
 
 
 async def run_dev(*args: str) -> None:
@@ -36,15 +37,18 @@ async def run_dev(*args: str) -> None:
 
 
 async def test_list_shows_newest_first(runs: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    old = make_run(runs, age=timedelta(days=2), suffix="old00000")
-    new = make_run(runs, age=timedelta(hours=1), suffix="new00000", status="error")
+    old = make_run(runs, age=timedelta(days=2))
+    new = make_run(runs, age=timedelta(hours=1), status="error", component="pkg:other")
 
     await run_dev("runs", "list")
     captured = capsys.readouterr()
     lines = captured.out.splitlines()
-    assert lines[0].split() == ["error", "3", "events", str(new)]
-    assert lines[1].split() == ["ok", "3", "events", str(old)]
+    assert lines[0].split()[2:] == ["error", "pkg:other", "0", "actions", "3", "lines", str(new)]
+    assert lines[1].split()[2:] == ["ok", "pkg:factory", "0", "actions", "3", "lines", str(old)]
     assert captured.err == "2 runs\n"
+
+    await run_dev("runs", "list", "--component", "pkg:other")
+    assert capsys.readouterr().out.split()[-1] == str(new)
 
     await run_dev("runs", "list", "--last", "1", "--status", "ok")
     captured = capsys.readouterr()
@@ -64,13 +68,13 @@ async def test_clean_needs_a_selection(runs: Path) -> None:
     with pytest.raises(UsageError, match="choose what to remove"):
         await run_dev("runs", "clean")
     with pytest.raises(UsageError, match="choose what to remove"):
-        await run_dev("runs", "clean", "--package", "pkg")  # narrows, but doesn't choose
-    assert len(list((runs / "pkg" / "cmd").iterdir())) == 1
+        await run_dev("runs", "clean", "--component", "pkg:factory")  # narrows, but doesn't choose
+    assert len(list(runs.glob("*.jsonl"))) == 1
 
 
 async def test_clean_older_than(runs: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    old = make_run(runs, age=timedelta(days=8), suffix="old00000")
-    new = make_run(runs, age=timedelta(days=1), suffix="new00000")
+    old = make_run(runs, age=timedelta(days=8))
+    new = make_run(runs, age=timedelta(days=1))
 
     await run_dev("runs", "clean", "--older-than", "7d", "-y")
 
@@ -93,8 +97,8 @@ async def test_dry_run_removes_nothing(runs: Path, capsys: pytest.CaptureFixture
 
 
 async def test_clean_keeps_runs_that_may_be_live(runs: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    live = make_run(runs, age=timedelta(minutes=5), status="running", suffix="live0000")
-    dead = make_run(runs, age=timedelta(hours=3), status="running", suffix="dead0000")
+    live = make_run(runs, age=timedelta(minutes=5), status="running")
+    dead = make_run(runs, age=timedelta(hours=3), status="running")
 
     await run_dev("runs", "clean", "--status", "running", "--yes")
 
@@ -106,8 +110,8 @@ async def test_clean_keeps_runs_that_may_be_live(runs: Path, capsys: pytest.Capt
 
 
 async def test_clean_status_and_keep(runs: Path) -> None:
-    errors = [make_run(runs, age=timedelta(days=day), status="error", suffix=f"err{day}0000") for day in (1, 2, 3)]
-    ok = make_run(runs, age=timedelta(days=9), suffix="ok000000")
+    errors = [make_run(runs, age=timedelta(days=day), status="error") for day in (1, 2, 3)]
+    ok = make_run(runs, age=timedelta(days=9))
 
     await run_dev("runs", "clean", "--status", "error", "--keep", "1", "-y")
 

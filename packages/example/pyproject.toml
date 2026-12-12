@@ -4,12 +4,11 @@ version = "0.1.0"
 description = "Reference package showing the otter package pattern: copy it, don't depend on it"
 requires-python = ">=3.13"
 dependencies = [
-    "cyclopts>=5.7,<6",
     "otter-core",
 ]
 
-[project.entry-points."otter.cli"]
-example = "otter_example.cli:app"
+[project.entry-points."otter.factories"]
+example = "otter_example.service"
 
 [project.entry-points."otter.schemas"]
 example = "otter_example.config"

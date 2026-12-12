@@ -1,27 +1,42 @@
-"""Workspace-wide contracts every package must meet. These cover new packages automatically."""
+"""Workspace-wide contracts every package must meet. They find packages from packages/*, so a new
+package is covered as soon as it exists."""
 
 import tomllib
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 from typing import Any
 
-import importlib
-
 import cyclopts
 import pytest
 
-from otter_core.components import Component
-from otter_core.registry import CLI_GROUP, COMPONENTS_GROUP, SCHEMA_GROUP
+from otter_core.actions import load_action
+from otter_core.components import check, load_component, registered_factories
+from otter_core.paths import ACTIONS_DIR, COMPONENTS_DIR
+from otter_core.registry import CLI_GROUP, FACTORIES_GROUP, SCHEMA_GROUP
 from otter_core.schemas import stale_schemas
 
 REPO_ROOT = Path(__file__).parents[3]
 ROOT_PYPROJECT = REPO_ROOT / "pyproject.toml"
-CLI_ENTRY_POINTS = sorted(entry_points(group=CLI_GROUP), key=lambda ep: ep.name)
-COMPONENT_ENTRY_POINTS = sorted(entry_points(group=COMPONENTS_GROUP), key=lambda ep: ep.name)
+FOUNDATIONS = ("core", "cli")
+"""Packages that are the framework rather than built on it."""
+
+PACKAGES = sorted(path.name for path in (REPO_ROOT / "packages").iterdir() if (path / "pyproject.toml").is_file())
+BUILT_ON = [name for name in PACKAGES if name not in FOUNDATIONS]
+REFERENCE_COMPONENTS = sorted((REPO_ROOT / "packages").glob(f"*/configs/{COMPONENTS_DIR}/**/*.yaml"))
+REFERENCE_ACTIONS = sorted((REPO_ROOT / "packages").glob(f"*/configs/{ACTIONS_DIR}/**/*.yaml"))
 
 
-def top_level_package(ep: EntryPoint) -> str:
-    return ep.value.split(":")[0].split(".")[0]
+def module(name: str) -> str:
+    return f"otter_{name.replace('-', '_')}"
+
+
+def pyproject(name: str) -> dict[str, Any]:
+    data: dict[str, Any] = tomllib.loads((REPO_ROOT / "packages" / name / "pyproject.toml").read_text(encoding="utf-8"))
+    return data
+
+
+def group(name: str) -> dict[str, EntryPoint]:
+    return {ep.name: ep for ep in entry_points(group=name)}
 
 
 def import_linter_config() -> dict[str, Any]:
@@ -29,67 +44,77 @@ def import_linter_config() -> dict[str, Any]:
     return config
 
 
-def test_at_least_one_package_cli_is_registered() -> None:
-    assert CLI_ENTRY_POINTS
+def relative(path: Path) -> str:
+    return str(path.relative_to(REPO_ROOT / "packages"))
 
 
-@pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
-def test_cli_entry_point_is_a_cyclopts_app(ep: EntryPoint) -> None:
-    assert isinstance(ep.load(), cyclopts.App)
+@pytest.mark.parametrize("name", PACKAGES)
+def test_one_name_everywhere(name: str) -> None:
+    # packages/<name>/ == otter-<name> == otter_<name> == `<name>:` in references
+    project = pyproject(name)["project"]
+    assert project["name"] == f"otter-{name}", "distribution must be named otter-<name>"
+    assert (REPO_ROOT / "packages" / name / "src" / module(name) / "__init__.py").is_file(), (
+        f"module must be named {module(name)}"
+    )
+    assert project.get("description"), f"set description in {name}'s pyproject.toml"
 
 
-@pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
-def test_package_has_a_description(ep: EntryPoint) -> None:
-    # The gateway shows it as the command's help in `otter --help`.
-    assert ep.dist is not None and ep.dist.metadata["Summary"], f"set description in {ep.name}'s pyproject.toml"
+@pytest.mark.parametrize("name", PACKAGES)
+def test_entry_points_are_named_after_their_package(name: str) -> None:
+    for group_name, points in pyproject(name)["project"].get("entry-points", {}).items():
+        for point, value in points.items():
+            assert point.partition(".")[0] == name, f"{group_name} entry point {point!r} must be named {name}[.<part>]"
+            assert value.partition(":")[0].split(".")[0] == module(name), f"{point} must point into {module(name)}"
 
 
-@pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
-def test_one_name_everywhere(ep: EntryPoint) -> None:
-    # `otter <name>` == packages/<name>/ == otter-<name> == otter_<name> == local/<name>/
-    name = ep.name
-    assert ep.dist is not None and ep.dist.name == f"otter-{name}", "distribution must be named otter-<name>"
-    assert top_level_package(ep) == f"otter_{name.replace('-', '_')}", "module must be named otter_<name>"
-    assert (REPO_ROOT / "packages" / name / "pyproject.toml").is_file(), f"package must live in packages/{name}/"
-    app = ep.load()
+@pytest.mark.parametrize("name", BUILT_ON)
+def test_a_package_registers_its_config_schemas(name: str) -> None:
+    assert name in group(SCHEMA_GROUP), f"add an {SCHEMA_GROUP} entry point named {name!r}"
+
+
+@pytest.mark.parametrize("name", [name for name in BUILT_ON if name in group(FACTORIES_GROUP)])
+def test_factories_live_in_the_service_module(name: str) -> None:
+    assert group(FACTORIES_GROUP)[name].value == f"{module(name)}.service"
+    assert any(key.startswith(f"{name}:") for key in registered_factories()), f"{name} registers no @factory"
+
+
+@pytest.mark.parametrize("name", [name for name in PACKAGES if name in group(CLI_GROUP)])
+def test_a_package_cli_is_a_cyclopts_app_of_the_same_name(name: str) -> None:
+    app = group(CLI_GROUP)[name].load()
     assert isinstance(app, cyclopts.App) and name in app.name, f"cyclopts.App(name=...) must be {name!r}"
 
 
-@pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
-def test_package_with_cli_registers_its_config_schemas(ep: EntryPoint) -> None:
-    config_entry_points = {cfg.name: cfg for cfg in entry_points(group=SCHEMA_GROUP)}
-    assert ep.name in config_entry_points, f"add an {SCHEMA_GROUP} entry point named {ep.name!r}"
-    assert top_level_package(config_entry_points[ep.name]) == top_level_package(ep)
-
-
-@pytest.mark.parametrize("ep", CLI_ENTRY_POINTS, ids=lambda ep: ep.name)
-def test_package_is_covered_by_import_linter(ep: EntryPoint) -> None:
+@pytest.mark.parametrize("name", BUILT_ON)
+def test_a_package_is_covered_by_import_linter(name: str) -> None:
     config = import_linter_config()
-    package = top_level_package(ep)
-    layered = {c for contract in config["contracts"] if contract["type"] == "layers" for c in contract["containers"]}
+    package = module(name)
     assert package in config["root_packages"], f"add {package} to [tool.importlinter] root_packages"
-    assert package in layered, f"add {package} to the layers contract's containers"
+    for contract in config["contracts"]:
+        if contract["type"] == "layers":
+            assert package in contract["containers"], f"add {package} to the layers contract's containers"
+        elif "otter_core" in contract["source_modules"]:
+            assert package in contract["forbidden_modules"], f"add {package} to {contract['name']!r}"
 
 
-@pytest.mark.parametrize("ep", COMPONENT_ENTRY_POINTS, ids=lambda ep: ep.name)
-def test_a_component_is_registered_by_the_package_it_names(ep: EntryPoint) -> None:
-    # "<package>.<kind>": `<package>:<name>` in a config must lead to the package that builds it,
-    # and its settings to local/components/<package>/<kind>/.
-    package, _, kind = ep.name.rpartition(".")
-    assert package and kind, f"name {COMPONENTS_GROUP} entry points <package>.<kind>, not {ep.name!r}"
-    assert ep.dist is not None and ep.dist.name == f"otter-{package}", f"{ep.name} must be registered by otter-{package}"
-    component = ep.load()
-    assert isinstance(component, Component), f"{ep.name} must name an otter_core.components.Component"
+def test_only_packages_with_a_cli_are_named_as_cli_modules() -> None:
+    clis = {f"{module(name)}.cli" for name in group(CLI_GROUP) if name not in FOUNDATIONS}
+    named = {
+        forbidden
+        for contract in import_linter_config()["contracts"]
+        for forbidden in contract.get("forbidden_modules", [])
+        if forbidden.endswith(".cli")
+    }
+    assert named == clis
 
 
-@pytest.mark.parametrize("ep", COMPONENT_ENTRY_POINTS, ids=lambda ep: ep.name)
-def test_a_component_config_has_a_schema_snapshot(ep: EntryPoint) -> None:
-    package = ep.name.rpartition(".")[0]
-    schemas = {cfg.name: cfg for cfg in entry_points(group=SCHEMA_GROUP)}
-    config = ep.load().config
-    assert config.__name__ in importlib.import_module(schemas[package].value).__all__, (
-        f"list {config.__name__} in {schemas[package].value}.__all__ so its settings have a schema"
-    )
+@pytest.mark.parametrize("path", REFERENCE_COMPONENTS, ids=relative)
+def test_every_reference_component_checks(path: Path, references: Path) -> None:
+    check(load_component(path, components_dir=references / COMPONENTS_DIR))
+
+
+@pytest.mark.parametrize("path", REFERENCE_ACTIONS, ids=relative)
+def test_every_reference_action_loads(path: Path, references: Path) -> None:
+    load_action(path, actions_dir=references / ACTIONS_DIR, components_dir=references / COMPONENTS_DIR)
 
 
 def test_schema_snapshots_are_current() -> None:

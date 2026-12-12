@@ -1,21 +1,28 @@
-"""JSON Schema snapshots of every package's interface models (configs and outputs).
+"""JSON Schema snapshots of every package's interfaces: config and output models, and factories.
 
-Each package registers its interface modules under the `otter.schemas` entry point group. Every
-pydantic model in that module's `__all__` gets a committed snapshot at
-`<module dir>/schemas/<Model>.schema.json`, so any interface change shows up as a diff.
+- Every pydantic model in the `__all__` of a module an `otter.schemas` entry point names gets a
+  committed snapshot at `<module dir>/schemas/<Model>.schema.json`.
+- Every factory gets one for the component files that use it, at
+  `<module dir>/schemas/<factory>.component.schema.json` (point a component file at it with
+  `# yaml-language-server: $schema=...` for editor hints).
+
+So any interface change shows up as a diff.
 """
 
 import json
+import sys
 from importlib.metadata import entry_points
 from pathlib import Path
 from types import ModuleType
 
 from pydantic import BaseModel
 
+from otter_core.components import component_schema, registered_factories
 from otter_core.registry import SCHEMA_GROUP
 
 SCHEMA_DIR_NAME = "schemas"
 SCHEMA_SUFFIX = ".schema.json"
+COMPONENT_SCHEMA_SUFFIX = ".component.schema.json"
 
 
 def config_models(module: ModuleType) -> list[type[BaseModel]]:
@@ -46,6 +53,13 @@ def expected_schemas() -> dict[Path, str]:
         directory = Path(module.__file__).parent / SCHEMA_DIR_NAME
         for model in config_models(module):
             expected[directory / f"{model.__name__}{SCHEMA_SUFFIX}"] = render_schema(model)
+    for found in registered_factories().values():
+        module_file = sys.modules[found.function.__module__].__file__
+        assert module_file is not None
+        name = found.id.partition(":")[2]
+        expected[Path(module_file).parent / SCHEMA_DIR_NAME / f"{name}{COMPONENT_SCHEMA_SUFFIX}"] = (
+            json.dumps(component_schema(found), indent=2, sort_keys=True) + "\n"
+        )
     return expected
 
 

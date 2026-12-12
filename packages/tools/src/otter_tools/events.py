@@ -1,5 +1,5 @@
-"""The package's output contract: what calling one tool directly gives (a tool package's
-`call` command prints and records it).
+"""The package's output contract: what calling one tool directly gives (`Tools.call`, the
+`call` action on any toolset component).
 
 Every model in __all__ has a JSON Schema snapshot in schemas/.
 """

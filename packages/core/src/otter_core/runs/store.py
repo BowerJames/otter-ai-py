@@ -1,28 +1,27 @@
-"""Find, list and remove run records under <root>/runs (see recorder.py for how they are made).
+"""Find, list and remove run files in <root>/runs (see recorder.py for how they are made).
 
-Only folders that are verifiably runs are ever touched: `runs/<package>/<command>/<id>/` where
-the id has the run id format and run.json is a valid RunRecord for that same id, package and
-command. Symlinks are never followed, and anything else in runs/ is left alone.
+Only files that are verifiably runs are ever touched: `<uuid>.jsonl`, whose first line is a
+valid `run` line with that same id. Symlinks are never followed, and anything else in runs/
+(older run folders included) is left alone.
 """
 
 import os
 import re
 import secrets
-import shutil
 import string
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from otter_core.errors import UsageError
-from otter_core.runs.record import RunRecord
+from otter_core.runs.record import ActionRecord, ComponentRecord, RunEnded, RunStarted
 
 __all__ = [
     "LATEST_LINK_NAME",
-    "RUN_ID_PATTERN",
+    "RUN_FILE_PATTERN",
     "STILL_RUNNING_FOR",
     "StoredRun",
     "display_path",
@@ -34,9 +33,9 @@ __all__ = [
 ]
 
 LATEST_LINK_NAME = "latest"
-RUN_ID_PATTERN = re.compile(r"^\d{8}-\d{6}-[a-z0-9-]+-[a-z0-9]{8}$")
+RUN_FILE_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$")
 STILL_RUNNING_FOR = timedelta(hours=1)
-"""A `running` record younger than this may belong to a live process, so it is never removed."""
+"""A run without an `end` line younger than this may belong to a live process, so it is never removed."""
 
 _AGE_UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
 
@@ -44,68 +43,66 @@ _AGE_UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days", "w": "w
 @dataclass(frozen=True)
 class StoredRun:
     path: Path
-    record: RunRecord
+    started: RunStarted
+    ended: RunEnded | None
+    component: str | None
+    """The factory of the component it built, if the file got that far."""
+    actions: int
+    lines: int
+
+    @property
+    def status(self) -> str:
+        return self.ended.status if self.ended is not None else "running"
 
     def may_be_running(self, now: datetime) -> bool:
-        return self.record.status == "running" and now - self.record.started_at < STILL_RUNNING_FOR
+        return self.ended is None and now - self.started.started_at < STILL_RUNNING_FOR
 
 
 def find_runs(
-    runs: Path,
-    *,
-    package: str | None = None,
-    command: str | None = None,
-    status: Collection[str] | None = None,
+    runs: Path, *, status: Collection[str] | None = None, component: str | None = None
 ) -> list[StoredRun]:
-    """Every verifiable run under `runs`, newest first, optionally narrowed by package, command and status."""
+    """Every verifiable run in `runs`, newest first, optionally narrowed by status and by the
+    factory of its component."""
     found = [
         run
         for run in _scan(runs)
-        if (package is None or run.record.package == package)
-        and (command is None or run.record.command == command)
-        and (not status or run.record.status in status)
+        if (not status or run.status in status) and (component is None or run.component == component)
     ]
-    return sorted(found, key=lambda run: (run.record.started_at, run.record.id), reverse=True)
+    return sorted(found, key=lambda run: (run.started.started_at, run.started.id), reverse=True)
 
 
 def select_runs(
     runs: list[StoredRun], *, now: datetime, older_than: timedelta | None = None, keep: int | None = None
 ) -> list[StoredRun]:
-    """The runs (from `find_runs`, newest first) that are older than `older_than` and beyond the
-    newest `keep` of their package and command. Either limit may be None, meaning no limit."""
+    """The runs (from `find_runs`, newest first) beyond the newest `keep` and older than
+    `older_than`. Either limit may be None, meaning no limit."""
     selected: list[StoredRun] = []
-    seen: dict[tuple[str, str], int] = {}
-    for run in runs:
-        group = (run.record.package, run.record.command)
-        rank = seen.get(group, 0)
-        seen[group] = rank + 1
+    for rank, run in enumerate(runs):
         if keep is not None and rank < keep:
             continue
-        if older_than is not None and now - run.record.started_at <= older_than:
+        if older_than is not None and now - run.started.started_at <= older_than:
             continue
         selected.append(run)
     return selected
 
 
 def remove_runs(runs: Path, selected: list[StoredRun]) -> None:
-    """Delete the selected run folders, tidy empty package/command folders, and repair `latest`."""
+    """Delete the selected run files and repair `latest`."""
     for run in selected:
-        if run.path.is_symlink() or not run.path.is_dir():
+        if run.path.is_symlink() or not run.path.is_file():
             continue
-        shutil.rmtree(run.path)
-    for command_dir in {run.path.parent for run in selected}:
-        for directory in (command_dir, command_dir.parent):
-            if directory.is_dir() and not directory.is_symlink() and not any(directory.iterdir()):
-                directory.rmdir()
+        run.path.unlink()
     _repair_latest(runs)
 
 
 def point_latest(runs: Path, path: Path) -> None:
     """Point <runs>/latest at `path`, replacing the link atomically. Best effort: skipped if links fail."""
     link = runs / LATEST_LINK_NAME
+    if link.exists() and not link.is_symlink():
+        return  # a real file or folder someone put there: leave it alone
     temporary = runs / f".{LATEST_LINK_NAME}-{''.join(secrets.choice(string.ascii_lowercase) for _ in range(8))}"
     try:
-        temporary.symlink_to(path.relative_to(runs), target_is_directory=True)
+        temporary.symlink_to(path.relative_to(runs))
         os.replace(temporary, link)
     except OSError:
         temporary.unlink(missing_ok=True)
@@ -128,26 +125,37 @@ def display_path(path: Path) -> Path:
 
 
 def _scan(runs: Path) -> Iterator[StoredRun]:
-    for package_dir in _real_dirs(runs):
-        for command_dir in _real_dirs(package_dir):
-            for run_dir in _real_dirs(command_dir):
-                if not RUN_ID_PATTERN.match(run_dir.name):
-                    continue
-                record_file = run_dir / "run.json"
-                if record_file.is_symlink() or not record_file.is_file():
-                    continue
-                try:
-                    record = RunRecord.model_validate_json(record_file.read_bytes())
-                except ValidationError:
-                    continue
-                if (record.id, record.package, record.command) == (run_dir.name, package_dir.name, command_dir.name):
-                    yield StoredRun(path=run_dir, record=record)
+    if runs.is_symlink() or not runs.is_dir():
+        return
+    for path in runs.iterdir():
+        if path.is_symlink() or not path.is_file() or not RUN_FILE_PATTERN.match(path.name):
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if not lines:
+            continue
+        try:
+            started = RunStarted.model_validate_json(lines[0])
+        except ValidationError:
+            continue
+        if f"{started.id}.jsonl" != path.name:
+            continue
+        yield StoredRun(
+            path=path,
+            started=started,
+            ended=_parse(RunEnded, lines[-1]) if len(lines) > 1 else None,
+            component=component.component if len(lines) > 1 and (component := _parse(ComponentRecord, lines[1])) else None,
+            actions=sum(1 for line in lines if _parse(ActionRecord, line) is not None),
+            lines=len(lines),
+        )
 
 
-def _real_dirs(directory: Path) -> list[Path]:
-    if directory.is_symlink() or not directory.is_dir():
-        return []
-    return [path for path in directory.iterdir() if path.is_dir() and not path.is_symlink()]
+def _parse[LineT: BaseModel](model: type[LineT], line: str) -> LineT | None:
+    if f'"kind":"{model.model_fields["kind"].default}"' not in line:
+        return None
+    try:
+        return model.model_validate_json(line)
+    except ValidationError:
+        return None
 
 
 def _repair_latest(runs: Path) -> None:

@@ -1,32 +1,16 @@
-import asyncio
 import io
 import json
-import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel
 
-from otter_core.errors import ConfigError, OtterError
+from otter_core.errors import ConfigError, OtterError, UsageError
 from otter_core.paths import ROOT_ENV_VAR
-from otter_core.runs import recorder
-from otter_core.runs.record import RunRecord
+from otter_core.runs.record import ComponentRecord, RunStarted
 from otter_core.runs.recorder import RECORD_ENV_VAR, open_run, recording_enabled, runs_dir
-
-ID_PATTERN = re.compile(r"^\d{8}-\d{6}-[a-z0-9-]+-[a-z0-9]{8}$")
-
-
-class Config(BaseModel):
-    model: str
-    api_key: SecretStr
-    temperature: float = 1.0
-
-
-class Event(BaseModel):
-    text: str
-
-
-CONFIG = Config(model="m", api_key=SecretStr("sk-secret"))
+from otter_core.runs.store import LATEST_LINK_NAME, find_runs, parse_age, remove_runs, select_runs
 
 
 def pyproject(directory: Path, body: str) -> Path:
@@ -34,10 +18,8 @@ def pyproject(directory: Path, body: str) -> Path:
     return directory
 
 
-def run_folder(runs: Path) -> Path:
-    with open_run(runs, package="pkg", command="cmd", ref="my-config", config=CONFIG, argv=["otter"]) as run:
-        assert run.path is not None
-        return run.path
+def lines(path: Path) -> list[dict[str, object]]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
 
 
 # --- the switch -----------------------------------------------------------------------------
@@ -52,13 +34,6 @@ def test_env_var_turns_recording_on(tmp_path: Path, value: str) -> None:
 def test_env_var_turns_recording_off_even_when_pyproject_enables_it(tmp_path: Path, value: str) -> None:
     pyproject(tmp_path, "record = true")
     assert recording_enabled(tmp_path, {RECORD_ENV_VAR: value}) is False
-
-
-def test_pyproject_setting_applies_below_it(tmp_path: Path) -> None:
-    pyproject(tmp_path, "record = true")
-    nested = tmp_path / "a" / "b"
-    nested.mkdir(parents=True)
-    assert recording_enabled(nested, {}) is True
 
 
 def test_nearest_pyproject_that_sets_record_wins(tmp_path: Path) -> None:
@@ -76,12 +51,9 @@ def test_off_by_default(tmp_path: Path) -> None:
     assert recording_enabled(tmp_path, {RECORD_ENV_VAR: ""}) is False
 
 
-def test_invalid_env_value_is_a_config_error(tmp_path: Path) -> None:
+def test_invalid_settings_are_config_errors(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="OTTER_RECORD must be one of"):
         recording_enabled(tmp_path, {RECORD_ENV_VAR: "maybe"})
-
-
-def test_non_boolean_pyproject_value_is_a_config_error(tmp_path: Path) -> None:
     pyproject(tmp_path, 'record = "yes"')
     with pytest.raises(ConfigError, match=r"\[tool.otter\] record must be true or false"):
         recording_enabled(tmp_path, {})
@@ -93,128 +65,98 @@ def test_runs_dir_needs_no_root_when_off(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert runs_dir() is None
 
 
-def test_runs_dir_is_under_the_root_when_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv(RECORD_ENV_VAR, "1")
-    monkeypatch.setenv(ROOT_ENV_VAR, str(tmp_path / "root"))
-    assert runs_dir() == (tmp_path / "root" / "runs").resolve()
+# --- a run file -----------------------------------------------------------------------------
 
 
-# --- recording ------------------------------------------------------------------------------
+def test_a_run_is_one_file_named_by_its_id(tmp_path: Path) -> None:
+    announce = io.StringIO()
+    with open_run(tmp_path, argv=["otter", "x", "run"], announce=announce) as run:
+        run.write(ComponentRecord(component="test:x", config={}))
+    assert run.path is not None and run.path.name == f"{run.id}.jsonl"
+    written = lines(run.path)
+    assert [line["kind"] for line in written] == ["run", "component", "end"]
+    assert written[0]["argv"] == ["otter", "x", "run"] and written[-1]["status"] == "ok"
+    assert (tmp_path / LATEST_LINK_NAME).resolve() == run.path.resolve()
+    assert announce.getvalue().splitlines() == [f"[run: {run.path}]", f"[run ok: {run.path}]"]
 
 
-def test_disabled_run_writes_nothing(tmp_path: Path) -> None:
-    out = io.StringIO()
-    with open_run(None, package="pkg", command="cmd", ref="x", config=CONFIG, argv=[], announce=out) as run:
-        run.record(Event(text="ignored"))
+@pytest.mark.parametrize(
+    ("raised", "status", "error"),
+    [(OtterError("bad input"), "error", "bad input"), (ValueError("bug"), "error", "ValueError: bug"), (KeyboardInterrupt(), "interrupted", None)],
+)
+def test_the_end_line_records_how_it_ended(tmp_path: Path, raised: BaseException, status: str, error: str | None) -> None:
+    with pytest.raises(type(raised)), open_run(tmp_path, argv=[]) as run:
+        raise raised
+    assert run.path is not None
+    assert lines(run.path)[-1] == {**lines(run.path)[-1], "status": status, "error": error}
+
+
+def test_without_recording_lines_are_only_echoed(tmp_path: Path) -> None:
+    echoed: list[BaseModel] = []
+    with open_run(None, argv=[], echo=echoed.append) as run:
+        run.write(ComponentRecord(component="test:x", config={}))
     assert run.path is None
-    assert run.id is None
-    assert out.getvalue() == ""
-    assert list(tmp_path.iterdir()) == []
+    assert [line.model_dump()["kind"] for line in echoed] == ["run", "component", "end"]
 
 
-def test_run_writes_config_events_and_record(tmp_path: Path) -> None:
-    runs = tmp_path / "runs"
-    out = io.StringIO()
-    with open_run(
-        runs, package="pkg", command="cmd", ref="my-config", config=CONFIG, argv=["otter", "pkg"], announce=out
-    ) as run:
-        assert run.path is not None
-        assert json.loads((run.path / "run.json").read_text())["status"] == "running"
-        run.record(Event(text="a"))
-        run.record(Event(text="b"))
-
-    path = run.path
-    assert path.parent == runs / "pkg" / "cmd"
-    assert ID_PATTERN.match(path.name)
-    assert path.name.split("-")[2:-1] == ["my", "config"]
-    assert out.getvalue() == f"[run: {path}]\n[run ok: {path}]\n"
-    assert (path / "events.jsonl").read_text().splitlines() == ['{"text":"a"}', '{"text":"b"}']
-    # only what was given: an unset default left out would replay the same, one filled in might not
-    assert json.loads((path / "config.json").read_text()) == {"model": "m", "api_key": "**********"}
-    assert "sk-secret" not in "".join(p.read_text() for p in path.iterdir())
-
-    record = RunRecord.model_validate_json((path / "run.json").read_text())
-    assert record.id == path.name == run.id
-    assert (record.package, record.command, record.config, record.argv) == ("pkg", "cmd", "my-config", ["otter", "pkg"])
-    assert (record.status, record.error, record.events) == ("ok", None, 2)
-    assert record.ended_at is not None
-    assert record.duration_seconds is not None and record.duration_seconds >= 0
+# --- the store ------------------------------------------------------------------------------
 
 
-def test_latest_points_at_the_newest_run(tmp_path: Path) -> None:
-    runs = tmp_path / "runs"
-    first = run_folder(runs)
-    assert (runs / "latest").resolve() == first.resolve()
-    second = run_folder(runs)
-    assert (runs / "latest").is_symlink()
-    assert (runs / "latest").resolve() == second.resolve()
-    assert not list(runs.glob(".latest-*"))
-
-
-@pytest.mark.parametrize(
-    ("ref", "slug"),
-    [
-        ("hello", "hello"),
-        ("Weather Call", "weather-call"),
-        ("configs/stream/zai-tool-call.yaml", "zai-tool-call"),
-        ("v1.2", "v1-2"),
-        ("___", "run"),
-    ],
-)
-def test_config_name_in_the_id(ref: str, slug: str) -> None:
-    assert recorder._slug(ref) == slug
-
-
-def test_id_collision_picks_a_new_suffix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    suffixes = iter(["aaaaaaaa", "aaaaaaaa", "bbbbbbbb"])
-    monkeypatch.setattr(recorder, "_suffix", lambda: next(suffixes))
-    runs = tmp_path / "runs"
-    monkeypatch.setattr(recorder, "point_latest", lambda runs, path: None)
-    first = run_folder(runs)
-    second = run_folder(runs)
-    assert first.name.endswith("-aaaaaaaa")
-    assert second.name.endswith("-bbbbbbbb")
-
-
-def test_suffix_is_eight_lowercase_letters_or_digits() -> None:
-    assert re.fullmatch(r"[a-z0-9]{8}", recorder._suffix())
-
-
-def test_otter_error_is_recorded_and_raised(tmp_path: Path) -> None:
-    with pytest.raises(OtterError, match="bad request"):
-        with open_run(tmp_path, package="p", command="c", ref="x", config=CONFIG, argv=[]) as run:
-            run.record(Event(text="partial"))
-            raise OtterError("bad request")
+def make_run(runs: Path, *, age: timedelta, status: str | None = "ok", component: str = "test:x") -> Path:
+    started = datetime.now(UTC) - age
+    with open_run(runs, argv=[]) as run:
+        run.write(ComponentRecord(component=component, config={}))
     assert run.path is not None
-    record = RunRecord.model_validate_json((run.path / "run.json").read_text())
-    assert (record.status, record.error, record.events) == ("error", "bad request", 1)
+    text = run.path.read_text().splitlines()
+    first = RunStarted.model_validate_json(text[0]).model_copy(update={"started_at": started})
+    body = [first.model_dump_json(), *text[1:-1]]
+    if status is not None:
+        body.append(text[-1].replace('"status":"ok"', f'"status":"{status}"'))
+    run.path.write_text("\n".join(body) + "\n")
+    return run.path
 
 
-def test_bug_is_recorded_with_its_type(tmp_path: Path) -> None:
-    with pytest.raises(KeyError):
-        with open_run(tmp_path, package="p", command="c", ref="x", config=CONFIG, argv=[]) as run:
-            raise KeyError("missing")
-    assert run.path is not None
-    record = RunRecord.model_validate_json((run.path / "run.json").read_text())
-    assert (record.status, record.error) == ("error", "KeyError: 'missing'")
+def test_find_runs_newest_first_and_only_verifiable_ones(tmp_path: Path) -> None:
+    old = make_run(tmp_path, age=timedelta(days=2))
+    new = make_run(tmp_path, age=timedelta(minutes=1), status="error", component="test:y")
+    (tmp_path / "notes.jsonl").write_text("{}\n")
+    (tmp_path / "chat-completions" / "stream" / "20261209-224355-old-run12345").mkdir(parents=True)  # older layout: left alone
+    (tmp_path / "00000000-0000-4000-8000-000000000000.jsonl").write_text('{"kind":"run","id":"other","argv":[],"started_at":"2026-01-01T00:00:00Z"}\n')
+
+    found = find_runs(tmp_path)
+    assert [run.path for run in found] == [new, old]
+    assert (found[0].status, found[0].component, found[0].actions) == ("error", "test:y", 0)
+    assert [run.path for run in find_runs(tmp_path, status=["ok"])] == [old]
+    assert [run.path for run in find_runs(tmp_path, component="test:y")] == [new]
 
 
-@pytest.mark.parametrize("exc", [KeyboardInterrupt(), asyncio.CancelledError()])
-def test_interruption_is_recorded(tmp_path: Path, exc: BaseException) -> None:
-    with pytest.raises(type(exc)):
-        with open_run(tmp_path, package="p", command="c", ref="x", config=CONFIG, argv=[]) as run:
-            raise exc
-    assert run.path is not None
-    record = RunRecord.model_validate_json((run.path / "run.json").read_text())
-    assert (record.status, record.error) == ("interrupted", None)
+def test_select_keep_and_older_than(tmp_path: Path) -> None:
+    paths = [make_run(tmp_path, age=timedelta(days=days)) for days in (1, 2, 3, 4)]
+    found = find_runs(tmp_path)
+    now = datetime.now(UTC)
+    assert [run.path for run in select_runs(found, now=now, keep=2)] == paths[2:]
+    assert [run.path for run in select_runs(found, now=now, older_than=timedelta(days=2, hours=12))] == paths[2:]
 
 
-@pytest.mark.parametrize(
-    ("exc", "status"), [(OtterError("bad"), "error"), (KeyError("k"), "error"), (KeyboardInterrupt(), "interrupted")]
-)
-def test_closing_line_reports_the_outcome(tmp_path: Path, exc: BaseException, status: str) -> None:
-    out = io.StringIO()
-    with pytest.raises(type(exc)):
-        with open_run(tmp_path, package="p", command="c", ref="x", config=CONFIG, argv=[], announce=out) as run:
-            raise exc
-    assert out.getvalue().splitlines() == [f"[run: {run.path}]", f"[run {status}: {run.path}]"]
+def test_a_run_without_an_end_may_still_be_running(tmp_path: Path) -> None:
+    make_run(tmp_path, age=timedelta(minutes=5), status=None)
+    make_run(tmp_path, age=timedelta(hours=5), status=None)
+    now = datetime.now(UTC)
+    assert [run.may_be_running(now) for run in find_runs(tmp_path)] == [True, False]
+    assert {run.status for run in find_runs(tmp_path)} == {"running"}
+
+
+def test_removing_repairs_latest(tmp_path: Path) -> None:
+    old = make_run(tmp_path, age=timedelta(days=2))
+    make_run(tmp_path, age=timedelta(days=1))
+    found = find_runs(tmp_path)
+    remove_runs(tmp_path, found[:1])  # the newest, which latest points at
+    assert (tmp_path / LATEST_LINK_NAME).resolve() == old.resolve()
+    remove_runs(tmp_path, find_runs(tmp_path))
+    assert not (tmp_path / LATEST_LINK_NAME).is_symlink()
+
+
+def test_parse_age() -> None:
+    assert parse_age("30m") == timedelta(minutes=30) and parse_age(" 2W ") == timedelta(weeks=2)
+    with pytest.raises(UsageError):
+        parse_age("soon")

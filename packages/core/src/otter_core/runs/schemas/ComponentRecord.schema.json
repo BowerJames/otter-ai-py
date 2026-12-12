@@ -1,0 +1,34 @@
+{
+  "$defs": {
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "The component the run built, written out in full.",
+  "properties": {
+    "component": {
+      "description": "The factory that builds it, <package>:<factory>.",
+      "title": "Component",
+      "type": "string"
+    },
+    "config": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Its arguments as written; nested components inline as {\"!component\": {...}}.",
+      "title": "Config",
+      "type": "object"
+    },
+    "kind": {
+      "const": "component",
+      "default": "component",
+      "title": "Kind",
+      "type": "string"
+    }
+  },
+  "required": [
+    "component",
+    "config"
+  ],
+  "title": "ComponentRecord",
+  "type": "object"
+}

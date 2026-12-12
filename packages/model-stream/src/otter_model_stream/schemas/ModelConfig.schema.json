@@ -33,7 +33,7 @@
     "JsonValue": {}
   },
   "additionalProperties": false,
-  "description": "A model, without any conversation: which protocol, and that protocol's own settings.\nA model component: local/components/model-stream/model/<name>.yaml holds one.",
+  "description": "A model, without any conversation: which protocol, and that protocol's own settings.\nThe `model-stream:model` factory builds one from the same fields.",
   "properties": {
     "caching": {
       "anyOf": [

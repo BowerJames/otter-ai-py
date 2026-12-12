@@ -1,1 +1,1 @@
-"""Reference package showing the otter package pattern: config -> service -> cli."""
+"""Reference package showing the otter package pattern: a factory, and the instance it builds."""

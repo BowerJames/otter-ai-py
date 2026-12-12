@@ -1,0 +1,41 @@
+{
+  "$defs": {
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "One action of the run, written out in full, in the order they run.",
+  "properties": {
+    "action": {
+      "description": "1 for the first action.",
+      "minimum": 1,
+      "title": "Action",
+      "type": "integer"
+    },
+    "args": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Its arguments as written.",
+      "title": "Args",
+      "type": "object"
+    },
+    "kind": {
+      "const": "action",
+      "default": "action",
+      "title": "Kind",
+      "type": "string"
+    },
+    "method": {
+      "description": "The method called on the built instance.",
+      "title": "Method",
+      "type": "string"
+    }
+  },
+  "required": [
+    "action",
+    "method",
+    "args"
+  ],
+  "title": "ActionRecord",
+  "type": "object"
+}

@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../../src/otter_scripted_model/schemas/FixedStreamConfig.schema.json
+# yaml-language-server: $schema=../../../src/otter_scripted_model/schemas/fixed_stream.component.schema.json
 # Fixed stream: one generation, played back exactly as written whenever it is called.
 # `local/components/scripted-model/fixed-stream/<name>.yaml`; scripted streams name it.
 #
@@ -8,14 +8,16 @@
 # with `message` (the whole turn) and then `finish`. Reasoning blocks name the protocol that
 # produced them; plain text reasoning is chat-completions'.
 
-events:
-  - {type: reasoning, text: I should see what the repository contains before answering.}
-  - {type: tool_call_delta, index: 0, id: call_list_packages, name: list_files, arguments: '{"path": "packages"}'}
-  - {type: tool_call, id: call_list_packages, name: list_files, arguments: {path: packages}}
-  - type: message
-    message:
-      role: assistant
-      content:
-        - {type: reasoning, text: I should see what the repository contains before answering., protocol: chat-completions}
-        - {type: tool_call, id: call_list_packages, name: list_files, arguments: {path: packages}}
-  - {type: finish, reason: tool_calls, provider_reason: tool_calls}
+component: scripted-model:fixed_stream
+config:
+  events:
+    - {type: reasoning, text: I should see what the repository contains before answering.}
+    - {type: tool_call_delta, index: 0, id: call_list_packages, name: list_files, arguments: '{"path": "packages"}'}
+    - {type: tool_call, id: call_list_packages, name: list_files, arguments: {path: packages}}
+    - type: message
+      message:
+        role: assistant
+        content:
+          - {type: reasoning, text: I should see what the repository contains before answering., protocol: chat-completions}
+          - {type: tool_call, id: call_list_packages, name: list_files, arguments: {path: packages}}
+    - {type: finish, reason: tool_calls, provider_reason: tool_calls}

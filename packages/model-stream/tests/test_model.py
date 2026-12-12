@@ -6,10 +6,13 @@ from typing import Any
 import httpx2
 import pytest
 
-from otter_core.config import ConfigError, load_config
+from otter_core.components import BuildContext, build, check, load_component
+from otter_core.config import ConfigError
+from otter_core.paths import COMPONENTS_DIR
 from otter_model_stream.config import ModelConfig, Tool, UserMessage
 from otter_model_stream.events import Finish, TextDelta
 from otter_model_stream.service import ModelStreamError, build_model
+from otter_model_stream.service import model as model_factory
 
 CONFIGS = Path(__file__).parents[1] / "configs" / "components" / "model"
 FIXTURE = Path(__file__).parent / "fixtures" / "zai_tool_use.sse"
@@ -18,16 +21,25 @@ ANTHROPIC = {"protocol": "anthropic-messages", "client": CLIENT, "request": {"mo
 
 
 @pytest.mark.parametrize("path", sorted(CONFIGS.glob("*.yaml")), ids=lambda p: p.name)
-def test_reference_models_load_and_build(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_reference_models_build(path: Path, references: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ZAI_CODING_API_KEY", "test-key")
-    assert build_model(load_config(path, ModelConfig)).config.protocol
+    plan = check(load_component(path, components_dir=references / COMPONENTS_DIR))
+    assert callable(await build(plan, BuildContext(root=references)))
 
 
-def test_a_model_file_holds_no_conversation(tmp_path: Path) -> None:
-    path = tmp_path / "model.yaml"
-    path.write_text(json.dumps({**ANTHROPIC, "messages": [{"role": "user", "content": "hi"}]}), encoding="utf-8")
+def test_a_model_holds_no_conversation(tmp_path: Path) -> None:
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps({"component": "model-stream:model", "config": {**ANTHROPIC, "messages": []}}), encoding="utf-8")
     with pytest.raises(ConfigError, match="messages"):
-        load_config(path, ModelConfig)
+        check(load_component(path, components_dir=tmp_path))
+
+
+def test_the_factory_checks_the_settings_when_it_builds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("UNSET_MODEL_KEY", raising=False)
+    with pytest.raises(ModelStreamError, match="UNSET_MODEL_KEY is not set"):
+        model_factory(**{**ANTHROPIC, "client": {**CLIENT, "api_key": "${UNSET_MODEL_KEY}"}})  # type: ignore[arg-type]
+    with pytest.raises(ModelStreamError, match="caching applies to anthropic-messages only"):
+        model_factory(**{**ANTHROPIC, "protocol": "chat-completions", "caching": {"system": "1h"}})  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

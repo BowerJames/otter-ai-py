@@ -1,6 +1,11 @@
 """Read-only file tools, confined to a toolset's root folder.
 
-    tools = build_toolset(FileToolset(root=Path("notes")))     # agent-loop Tools
+    tools = build_toolset(FileToolset(root=Path("/abs/notes")))     # Tools: agent-loop Tools
+
+As a component (the `toolset` factory builds the same):
+
+    component: file-tools:toolset
+    config: {root: /abs/notes, tools: [read_file, list_files]}
 
 Every path a model gives is relative to the root, and is refused if it resolves outside it
 (`..`, an absolute path, a symlink out). Secret files (.env, .env.*) are never read, listed or
@@ -16,13 +21,15 @@ from typing import Annotated
 
 from pydantic import Field
 
-from otter_agent_loop.interfaces import Tool, ToolOutput
+from otter_agent_loop.interfaces import ToolOutput
+from otter_core.components import factory
+from otter_core.config import AbsolutePath
 from otter_core.errors import OtterError
-from otter_file_tools.config import FileToolset
+from otter_file_tools.config import SKIP, FileToolset
 from otter_tools import service as tools
-from otter_tools.service import ToolError, tool
+from otter_tools.service import ToolError, Tools, tool
 
-__all__ = ["TOOLS", "FileToolsError", "build_toolset", "list_files", "read_file", "search_files"]
+__all__ = ["TOOLS", "FileToolsError", "build_toolset", "list_files", "read_file", "search_files", "toolset"]
 
 MAX_LIST = 500
 MAX_SEARCH_FILE_BYTES = 2_000_000
@@ -34,12 +41,37 @@ class FileToolsError(OtterError):
     """A file toolset that can't be built, e.g. a root that is not a folder."""
 
 
-def build_toolset(toolset: FileToolset) -> list[Tool]:
-    """The file tools `toolset` chooses, bound to it with its root made absolute."""
-    root = toolset.root.expanduser().resolve()
+def build_toolset(toolset: FileToolset) -> Tools:
+    """The file tools `toolset` chooses, bound to it with its root resolved (symlinks followed)."""
+    root = toolset.root.resolve()
     if not root.is_dir():
         raise FileToolsError(f"the toolset's root is not a folder: {toolset.root}")
     return tools.build_toolset(toolset.model_copy(update={"root": root}), TOOLS)
+
+
+@factory
+def toolset(
+    root: Annotated[
+        AbsolutePath,
+        Field(
+            description=(
+                "The folder the tools may read, as an absolute path: paths a model gives are relative "
+                "to it, and nothing outside it (even through a symlink) can be read."
+            )
+        ),
+    ],
+    skip: Annotated[
+        list[Annotated[str, Field(min_length=1)]],
+        Field(description="Folder names that listing and searching never go into."),
+    ] = list(SKIP),  # noqa: B008  # validated into a fresh list for each component
+    tools: Annotated[
+        list[Annotated[str, Field(min_length=1)]] | None,
+        Field(description="Which tools to give a model, by name: read_file, list_files, search_files. Omit for all."),
+    ] = None,
+) -> Tools:
+    """Read-only file tools confined to `root`: read_file, list_files and search_files. Secret
+    files are never read, listed or searched."""
+    return build_toolset(FileToolset(root=root, skip=skip, tools=tools))
 
 
 @tool

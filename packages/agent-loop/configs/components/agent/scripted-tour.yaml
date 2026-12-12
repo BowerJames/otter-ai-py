@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=../../../src/otter_agent_loop/schemas/agent.component.schema.json
+# Reference agent with a scripted model: repeatable, with no key or network. The model plays
+# scripted-model's repo-tour (two turns of tool calls, then an answer); the tools run for real.
+#   uv run otter agent-loop:agent:scripted-tour run -a agent-loop:ask-packages
+
+component: agent-loop:agent
+config:
+  model: !component scripted-model:scripted-stream:repo-tour
+  tools:
+    - !component file-tools:toolset:repo
+  limits: {max_turns: 4}

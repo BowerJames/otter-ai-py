@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "description": "How a greeter greets.",
+  "properties": {
+    "punctuation": {
+      "default": "!",
+      "description": "What ends each greeting.",
+      "enum": [
+        "!",
+        "."
+      ],
+      "title": "Punctuation",
+      "type": "string"
+    },
+    "word": {
+      "default": "Hello",
+      "description": "The greeting word.",
+      "minLength": 1,
+      "title": "Word",
+      "type": "string"
+    }
+  },
+  "title": "Style",
+  "type": "object"
+}

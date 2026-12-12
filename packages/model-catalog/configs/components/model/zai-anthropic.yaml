@@ -1,13 +1,15 @@
-# yaml-language-server: $schema=../../../src/otter_model_catalog/schemas/CatalogModelConfig.schema.json
-#
-# Reference model component: GLM over Z.ai's Anthropic endpoint, with thinking and caching.
+# yaml-language-server: $schema=../../../src/otter_model_catalog/schemas/model.component.schema.json
+# Reference model: GLM from the catalog over Z.ai's Anthropic endpoint, with thinking and caching.
+#   uv run otter model-catalog:model:zai-anthropic run -a model-stream:weather-call
 
-# catalog: default                         # optional: a catalog component applied over the built-ins
-provider: zai-coding-plan
-model: glm-5.4
-protocol: anthropic-messages               # chat-completions | anthropic-messages
-thinking: low
+component: model-catalog:model
+config:
+  catalog: !component model-catalog:catalog:example   # optional: omit for the built-ins alone
+  provider: zai-coding-plan
+  model: glm-5.4
+  protocol: anthropic-messages             # chat-completions | anthropic-messages
+  thinking: low
 
-overrides:                                 # optional, applied last
-  request: {max_tokens: 2048}              # merged into the protocol's own request settings
-  caching: {system: 1h, conversation: 1h}  # replaces the provider's caching defaults
+  overrides:                               # optional, applied last
+    request: {max_tokens: 2048}            # merged into the protocol's own request settings
+    caching: {system: 1h, conversation: 1h}  # replaces the provider's (and catalog's) caching

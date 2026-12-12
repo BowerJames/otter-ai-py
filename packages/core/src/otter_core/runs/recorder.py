@@ -1,4 +1,4 @@
-"""Record command runs to <root>/runs/ during development, so their output can be explored later.
+"""Record runs to <root>/runs/<id>.jsonl during development, so they can be explored later.
 
 Recording is on when, first match wins:
 
@@ -6,29 +6,15 @@ Recording is on when, first match wins:
 2. `record = true` in the `[tool.otter]` table of the nearest pyproject.toml at or above the
    working directory that sets it. This repo's pyproject.toml does, so runs here are recorded.
 
-Otherwise it is off, nothing is written, and no local root is needed. Each run gets a folder:
-
-    <root>/runs/<package>/<command>/<YYYYMMDD-HHMMSS>-<config name>-<8 random chars>/
-        config.json     the loaded config as given (defaults left out); secrets appear as "**********"
-        events.jsonl    one event per line, flushed as each is recorded
-        run.json        a RunRecord: argv, timings, status and error
-    <root>/runs/latest  symlink to the most recent run
-
-Package CLIs use it like this; services never do:
-
-    with open_run(runs_dir(), package=PACKAGE, command="stream", ref=config, config=loaded,
-                  argv=sys.argv, announce=sys.stderr) as run:
-        for event in events:
-            run.record(event)
+Otherwise it is off, no file is written, and no local root is needed for it. Each run is one
+file, named by a UUID; see otter_core.runs.record for its lines. `<root>/runs/latest` is a
+symlink to the newest run file, for people browsing by hand.
 """
 
 import asyncio
-import json
 import os
-import re
-import secrets
-import string
-from collections.abc import Iterator, Mapping, Sequence
+import uuid
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,25 +22,16 @@ from typing import IO, Literal, TextIO
 
 from pydantic import BaseModel
 
-from otter_core.config import SUPPORTED_SUFFIXES
 from otter_core.errors import ConfigError, OtterError
 from otter_core.paths import find_otter_setting, root_dir
-from otter_core.runs.record import RunRecord
+from otter_core.runs.record import RunEnded, RunStarted
 from otter_core.runs.store import display_path, point_latest
 
-__all__ = [
-    "RECORD_ENV_VAR",
-    "RUNS_DIR_NAME",
-    "Run",
-    "open_run",
-    "recording_enabled",
-    "runs_dir",
-]
+__all__ = ["RECORD_ENV_VAR", "RUNS_DIR_NAME", "RUN_SUFFIX", "Run", "open_run", "recording_enabled", "runs_dir"]
 
 RECORD_ENV_VAR = "OTTER_RECORD"
 RUNS_DIR_NAME = "runs"
-SUFFIX_LENGTH = 8
-_SUFFIX_ALPHABET = string.ascii_lowercase + string.digits
+RUN_SUFFIX = ".jsonl"
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off"})
 
@@ -79,93 +56,61 @@ def recording_enabled(cwd: Path | None = None, environ: Mapping[str, str] | None
 
 
 def runs_dir() -> Path | None:
-    """For cli.py: `<root>/runs` when recording is on, else None (and no root is needed)."""
+    """`<root>/runs` when recording is on, else None (and no root is needed)."""
     return root_dir() / RUNS_DIR_NAME if recording_enabled() else None
 
 
 class Run:
-    """An open run. When recording is off it has no path and records nothing."""
+    """An open run. Each line written goes to its file (when recording) and to `echo`."""
 
-    def __init__(self, path: Path | None = None, record: RunRecord | None = None) -> None:
+    def __init__(self, run_id: str, path: Path | None, echo: Callable[[BaseModel], None] | None) -> None:
+        self.id = run_id
         self.path = path
-        self._record = record
-        self._events: IO[str] | None = None
-        if path is not None:
-            self._events = (path / "events.jsonl").open("a", encoding="utf-8")
+        self._echo = echo
+        self._file: IO[str] | None = path.open("x", encoding="utf-8") if path is not None else None
 
-    @property
-    def id(self) -> str | None:
-        return self._record.id if self._record is not None else None
+    def write(self, line: BaseModel) -> None:
+        """Append one line and flush it, so a crash keeps everything so far."""
+        if self._file is not None:
+            self._file.write(line.model_dump_json() + "\n")
+            self._file.flush()
+        if self._echo is not None:
+            self._echo(line)
 
-    def record(self, event: BaseModel) -> None:
-        """Append one event to events.jsonl and flush it, so a crash keeps everything so far."""
-        if self._events is None or self._record is None:
-            return
-        self._events.write(event.model_dump_json() + "\n")
-        self._events.flush()
-        self._record = self._record.model_copy(update={"events": self._record.events + 1})
-
-    def _finish(self, status: Literal["ok", "error", "interrupted"], error: str | None) -> None:
-        if self._events is not None:
-            self._events.close()
-            self._events = None
-        if self.path is None or self._record is None:
-            return
-        ended = datetime.now(UTC)
-        self._record = self._record.model_copy(
-            update={
-                "ended_at": ended,
-                "duration_seconds": round((ended - self._record.started_at).total_seconds(), 3),
-                "status": status,
-                "error": error,
-            }
-        )
-        _write_record(self.path, self._record)
+    def _close(self) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
 
 
 @contextmanager
 def open_run(
     runs: Path | None,
     *,
-    package: str,
-    command: str,
-    ref: str,
-    config: BaseModel,
     argv: Sequence[str],
     announce: TextIO | None = None,
+    echo: Callable[[BaseModel], None] | None = None,
 ) -> Iterator[Run]:
-    """Open a run folder under `runs` (from `runs_dir()`), or a no-op run if `runs` is None.
-
-    `ref` is the config as given on the command line; its name (or file stem) goes in the id.
-    On exit, run.json records the outcome: ok, error (with the message) or interrupted.
-    When `announce` is given, `[run: <path>]` is printed to it as the run starts and
-    `[run <status>: <path>]` as it ends, so the path is in the output whether it is read
-    from the top or the bottom (agents often see only the end).
-    """
-    if runs is None:
-        yield Run()
-        return
+    """Start a run: a new file `<runs>/<uuid>.jsonl` (none if `runs` is None) opening with its
+    `run` line. On exit the `end` line records the outcome: ok, error (with the message) or
+    interrupted. With `announce`, `[run: <path>]` is printed to it as the run starts and
+    `[run <status>: <path>]` as it ends, so the path is in the output whether it is read from
+    the top or the bottom (agents often see only the end)."""
+    run_id = str(uuid.uuid4())
     started = datetime.now(UTC)
-    path = _create_run_dir(runs / package / command, started, _slug(ref))
-    record = RunRecord(
-        id=path.name,
-        package=package,
-        command=command,
-        config=ref,
-        argv=list(argv),
-        started_at=started,
-        status="running",
-    )
-    _write_json(path / "config.json", config.model_dump(mode="json", exclude_unset=True))
-    _write_record(path, record)
-    point_latest(runs, path)
-    if announce is not None:
-        print(f"[run: {display_path(path)}]", file=announce, flush=True)
-
-    run = Run(path, record)
+    path: Path | None = None
+    if runs is not None:
+        runs.mkdir(parents=True, exist_ok=True)
+        path = runs / f"{run_id}{RUN_SUFFIX}"
+    run = Run(run_id, path, echo)
     status: Literal["ok", "error", "interrupted"] = "ok"
     error: str | None = None
     try:
+        run.write(RunStarted(id=run_id, argv=list(argv), started_at=started))
+        if path is not None and runs is not None:
+            point_latest(runs, path)
+            if announce is not None:
+                print(f"[run: {display_path(path)}]", file=announce, flush=True)
         yield run
     except (KeyboardInterrupt, asyncio.CancelledError):
         status = "interrupted"
@@ -177,42 +122,9 @@ def open_run(
         status, error = "error", f"{type(exc).__name__}: {exc}"
         raise
     finally:
-        run._finish(status, error)
-        if announce is not None:
+        ended = datetime.now(UTC)
+        duration = round((ended - started).total_seconds(), 3)
+        run.write(RunEnded(status=status, ended_at=ended, duration_seconds=duration, error=error))
+        run._close()
+        if path is not None and announce is not None:
             print(f"[run {status}: {display_path(path)}]", file=announce, flush=True)
-
-
-def _suffix() -> str:
-    return "".join(secrets.choice(_SUFFIX_ALPHABET) for _ in range(SUFFIX_LENGTH))
-
-
-def _slug(ref: str) -> str:
-    """The config's name for the run id: a bare name as given, a path's file stem.
-
-    Uses the same rule as `config_path` for telling a name from a path.
-    """
-    as_path = Path(ref)
-    is_path = len(as_path.parts) > 1 or as_path.suffix.lower() in SUPPORTED_SUFFIXES
-    name = as_path.stem if is_path else ref
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "run"
-
-
-def _create_run_dir(parent: Path, started: datetime, slug: str, attempts: int = 5) -> Path:
-    """Create a new, empty run folder. Creation fails if the folder exists, so runs never share one."""
-    parent.mkdir(parents=True, exist_ok=True)
-    for _ in range(attempts):
-        path = parent / f"{started:%Y%m%d-%H%M%S}-{slug}-{_suffix()}"
-        try:
-            path.mkdir()
-        except FileExistsError:
-            continue
-        return path
-    raise RuntimeError(f"could not create a unique run folder in {parent} after {attempts} attempts")
-
-
-def _write_record(path: Path, record: RunRecord) -> None:
-    _write_json(path / "run.json", record.model_dump(mode="json"))
-
-
-def _write_json(path: Path, data: object) -> None:
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

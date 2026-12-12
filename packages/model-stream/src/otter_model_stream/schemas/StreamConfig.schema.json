@@ -85,7 +85,7 @@
     "JsonValue": {},
     "ModelConfig": {
       "additionalProperties": false,
-      "description": "A model, without any conversation: which protocol, and that protocol's own settings.\nA model component: local/components/model-stream/model/<name>.yaml holds one.",
+      "description": "A model, without any conversation: which protocol, and that protocol's own settings.\nThe `model-stream:model` factory builds one from the same fields.",
       "properties": {
         "caching": {
           "anyOf": [
@@ -392,7 +392,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Configuration for `otter model-stream stream`: which model, plus one turn's conversation.",
+  "description": "One turn, the input of service.stream: which model, plus the conversation.",
   "properties": {
     "messages": {
       "description": "The conversation so far, oldest first.",
@@ -421,17 +421,8 @@
       "type": "array"
     },
     "model": {
-      "anyOf": [
-        {
-          "minLength": 1,
-          "type": "string"
-        },
-        {
-          "$ref": "#/$defs/ModelConfig"
-        }
-      ],
-      "description": "The model: a model component's name (in local/components/model-stream/model/) or path, or its settings written inline.",
-      "title": "Model"
+      "$ref": "#/$defs/ModelConfig",
+      "description": "The model's settings."
     },
     "system_message": {
       "anyOf": [

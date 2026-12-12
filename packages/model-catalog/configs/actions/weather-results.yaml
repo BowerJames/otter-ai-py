@@ -1,0 +1,47 @@
+# Action: the follow-up turn to model-stream:weather-call, with both tool results. Its reasoning
+# block came from anthropic-messages, so only that protocol is sent its signature.
+#   uv run otter model-catalog:model:zai-anthropic run -a model-catalog:weather-results
+method: __call__
+args:
+  system_message: >-
+    You have no knowledge of current weather. For any question about current weather,
+    call get_weather once per city before answering, then answer in one sentence.
+
+  tools:
+    - name: get_weather
+      description: Current weather for a city.
+      parameters:
+        type: object
+        properties:
+          city: {type: string, description: City name, e.g. Paris.}
+        required: [city]
+
+  messages:
+    - role: user
+      content: Is it warmer in Paris or Tokyo right now?
+
+    - role: assistant                        # blocks, in the order the model produced them
+      content:
+        - type: reasoning
+          text: I need the current weather for both cities.
+          protocol: anthropic-messages       # who produced it: opaque fields only work there
+          signature: wz7x/ZjW0Jul2pROhuIxEzWK3MmS6G6HQ91Sliws6QHgTlTTrAIcVNbgaqdGyg
+          # encrypted: ...                   # redacted / encrypted reasoning, where a protocol has it
+        - type: text
+          text: I'll check both cities.
+        - type: tool_call
+          id: call_paris
+          name: get_weather
+          arguments: {city: Paris}           # a mapping, or the model's raw JSON text
+        - type: tool_call
+          id: call_tokyo
+          name: get_weather
+          arguments: {city: Tokyo}
+
+    - role: tool                             # one message per result, in any protocol
+      tool_call_id: call_paris
+      content: "Paris: 14 °C, light rain"
+    - role: tool
+      tool_call_id: call_tokyo
+      content: "Tokyo: 22 °C, clear"
+      # is_error: true                       # marks a failed call

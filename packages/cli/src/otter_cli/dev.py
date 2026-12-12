@@ -16,7 +16,7 @@ from otter_core.schemas import stale_schemas, write_schemas
 app = cyclopts.App(name="dev", help="Tools for working on the otter workspace.")
 runs = cyclopts.App(
     name="runs",
-    help="List and remove run records in <root>/runs.",
+    help="List and remove run files in <root>/runs.",
     default_parameter=cyclopts.Parameter(negative=()),  # no --no-all / --empty-status noise
 )
 app.command(runs)
@@ -54,25 +54,22 @@ def schemas(*, check: bool = False) -> int:
 @runs.command(name="list")
 def list_runs(
     *,
-    package: str | None = None,
-    command: str | None = None,
+    component: str | None = None,
     status: list[Status] | None = None,
     last: int | None = None,
 ) -> None:
-    """List recorded runs, newest first: id, status, event count and path.
+    """List recorded runs, newest first: status, component, actions, lines and path.
 
     Parameters
     ----------
-    package
-        Only runs of this package, e.g. chat-completions.
-    command
-        Only runs of this command, e.g. stream.
+    component
+        Only runs of components built by this factory, e.g. scripted-model:scripted_stream.
     status
         Only runs with this status; repeat to allow several.
     last
         Only the newest N runs.
     """
-    found = find_runs(_runs_dir(), package=package, command=command, status=status)
+    found = find_runs(_runs_dir(), status=status, component=component)
     shown = found[:last] if last is not None else found
     for run in shown:
         print(_describe(run))
@@ -84,8 +81,7 @@ def clean(
     *,
     older_than: str | None = None,
     keep: int | None = None,
-    package: str | None = None,
-    command: str | None = None,
+    component: str | None = None,
     status: list[Status] | None = None,
     all_runs: Annotated[bool, cyclopts.Parameter(name="--all")] = False,
     dry_run: bool = False,
@@ -93,9 +89,9 @@ def clean(
 ) -> int:
     """Remove recorded runs. Choose what to remove with --older-than, --keep, --status or --all.
 
-    Filters combine: `--package chat-completions --older-than 1d` removes that package's runs
-    older than a day. A run still marked running that started under an hour ago is kept, in case
-    its process is live. `latest` is repointed at the newest run left.
+    Filters combine: `--status error --older-than 1d` removes failed runs older than a day. A run
+    without an end that started under an hour ago is kept, in case its process is live. `latest`
+    is repointed at the newest run left.
 
     The runs are listed first. At a terminal, removing them needs a `y` answer; elsewhere (agents,
     scripts) the command refuses unless -y is given, so it never waits for input.
@@ -105,11 +101,9 @@ def clean(
     older_than
         Only runs that started longer ago than this, e.g. 30m, 12h, 7d or 2w.
     keep
-        Keep the newest N runs of each package and command; remove the rest.
-    package
-        Only runs of this package.
-    command
-        Only runs of this command.
+        Keep the newest N runs (of those the other filters allow); remove the rest.
+    component
+        Only runs of components built by this factory.
     status
         Only runs with this status; repeat to allow several.
     all_runs
@@ -126,9 +120,7 @@ def clean(
     age = parse_age(older_than) if older_than is not None else None
     now = datetime.now(UTC)
     root = _runs_dir()
-    candidates = select_runs(
-        find_runs(root, package=package, command=command, status=status), now=now, older_than=age, keep=keep
-    )
+    candidates = select_runs(find_runs(root, status=status, component=component), now=now, older_than=age, keep=keep)
     selected = [run for run in candidates if not run.may_be_running(now)]
     for run in candidates:
         if run.may_be_running(now):
@@ -158,8 +150,11 @@ def _runs_dir() -> Path:
 
 
 def _describe(run: StoredRun) -> str:
-    record = run.record
-    return f"{record.status:<11}  {record.events:>5} events  {display_path(run.path)}"
+    started = f"{run.started.started_at:%Y-%m-%d %H:%M:%S}"
+    return (
+        f"{started}  {run.status:<11}  {run.component or '-':<36}  {run.actions:>2} actions  "
+        f"{run.lines:>5} lines  {display_path(run.path)}"
+    )
 
 
 def _interactive() -> bool:

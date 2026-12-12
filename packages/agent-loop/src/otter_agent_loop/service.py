@@ -11,21 +11,38 @@ conversation, and the next turn starts. A turn without tool calls ends the run.
 
 Tools fail by returning a ToolOutput with is_error=True; an unknown tool name or a timeout is
 reported to the model the same way. A tool that raises has a bug: the exception stops the run.
+
+As a component, the `agent` factory gives an Agent: a model, its toolsets, the limits and the
+instructions, ready to continue any conversation with `run` (an action):
+
+    component: agent-loop:agent
+    config:
+      model: !component model-catalog:model:zai-chat
+      tools: [!component file-tools:toolset:repo]
+      system_message: Answer from the files.
+
+    method: run
+    args: {messages: [{role: user, content: What is in the root folder?}]}
 """
 
 import asyncio
 import time
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
+from typing import Annotated
+
+from pydantic import Field
 
 from otter_agent_loop.config import Limits
 from otter_agent_loop.events import Done, LoopEvent, ToolResult, Transcript, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, Model, Tool, ToolOutput
+from otter_core.components import Built, factory
 from otter_core.errors import OtterError
-from otter_model_stream.config import AssistantMessage, ToolCallBlock, ToolMessage
+from otter_model_stream.config import AssistantMessage, ToolCallBlock, ToolMessage, check_conversation
+from otter_model_stream.config import Message as ConversationItem
 from otter_model_stream.events import Finish, Message, ReplyMessage, Usage
 
-__all__ = ["AgentLoopError", "run"]
+__all__ = ["Agent", "AgentLoopError", "agent", "run"]
 
 
 class AgentLoopError(OtterError):
@@ -82,6 +99,57 @@ async def run(
     yield Transcript(messages=conversation)
     yield Done(reason="max_turns", turns=limits.max_turns, usage=_total(usages))
 
+
+
+class Agent:
+    """A model with its tools, limits and instructions: it continues a conversation until the
+    model answers (`run`), as often as it is asked."""
+
+    def __init__(
+        self, model: Model, tools: Sequence[Tool], *, system_message: str | None = None, limits: Limits | None = None
+    ) -> None:
+        given: list[object] = [model, *tools]
+        if not callable(given[0]):
+            raise AgentLoopError(f"the model must be callable, not {type(given[0]).__name__}")
+        for each in given[1:]:
+            if not (callable(each) and hasattr(each, "definition")):
+                raise AgentLoopError(f"a tool must be callable and have a definition, not {type(each).__name__}")
+        _by_name(tools)
+        self.model = model
+        self.tools = list(tools)
+        self.system_message = system_message
+        self.limits = limits or Limits()
+
+    async def run(
+        self,
+        messages: Annotated[
+            list[ConversationItem], Field(min_length=1, description="The conversation to continue, oldest first.")
+        ],
+    ) -> AsyncGenerator[LoopEvent]:
+        """Continue `messages` until the model answers or the turn limit is reached: model-stream's
+        events for each turn, a result per tool call, then the transcript and `done`."""
+        try:
+            check_conversation(messages, [])
+        except ValueError as exc:
+            raise AgentLoopError(str(exc)) from exc
+        async with aclosing(
+            run(self.model, self.tools, system_message=self.system_message, messages=messages, limits=self.limits)
+        ) as events:
+            async for event in events:
+                yield event
+
+
+@factory
+def agent(
+    model: Annotated[Built[Model], Field(description="A model component: anything that streams a turn when called.")],
+    tools: Annotated[
+        list[Built[Sequence[Tool]]], Field(description="Toolset components; their tools' names must be unique.")
+    ] = [],  # noqa: B006  # validated into a fresh list for each component
+    system_message: Annotated[str | None, Field(min_length=1, description="Instructions for the model.")] = None,
+    limits: Annotated[Limits, Field(description="What each run may use before it stops.")] = Limits(),
+) -> Agent:
+    """An agent: a model and its toolsets, run in a loop until the model answers."""
+    return Agent(model, [tool for toolset in tools for tool in toolset], system_message=system_message, limits=limits)
 
 def _by_name(tools: Sequence[Tool]) -> dict[str, Tool]:
     by_name: dict[str, Tool] = {}

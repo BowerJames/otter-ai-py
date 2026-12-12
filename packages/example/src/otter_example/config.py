@@ -1,18 +1,24 @@
-"""The package's contract: the config models its commands accept.
+"""The package's input contract: the config models and types its factories take.
+
+A factory's parameters are the settings of the component files that use it (its signature is
+their schema); a parameter may be typed by a config model from here when its settings are
+structured, or shared with another package.
 
 Every model in __all__ has a JSON Schema snapshot in schemas/. After changing a model,
 run `uv run otter dev schemas` and commit the regenerated snapshot with the change.
 """
 
+from typing import Literal
+
 from pydantic import Field
 
 from otter_core.config import BaseConfig
 
-__all__ = ["GreetConfig"]
+__all__ = ["Style"]
 
 
-class GreetConfig(BaseConfig):
-    """Configuration for `otter example greet`."""
+class Style(BaseConfig):
+    """How a greeter greets."""
 
-    name: str = Field(min_length=1, description="Who to greet.")
-    times: int = Field(default=1, ge=1, le=10, description="How many greetings to produce.")
+    word: str = Field(default="Hello", min_length=1, description="The greeting word.")
+    punctuation: Literal["!", "."] = Field(default="!", description="What ends each greeting.")
