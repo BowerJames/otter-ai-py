@@ -44,12 +44,12 @@ local/
 ## Components and actions
 
 ```yaml
-# local/components/scripted/repo-tour.yaml
-component: otter_scripted_model:scripted_stream           # a factory: <module>:<name>
+# local/components/scripted_models/scripted_streamer/tour.yaml
+component: otter_scripted_model:scripted_streamer         # a factory: <module>:<name>
 config:                                                   # its arguments, checked against its signature
   streams:
-    - !ref scripted:fixed-stream:list-packages            # another component file
-    - !component {component: otter_scripted_model:fixed_stream, config: {events: [...]}}
+    - !ref scripted_models:fixed_streamer:hello           # another component file
+    - !component {component: otter_scripted_model:fixed_streamer, config: {events: [...]}}
   after_last: error
 ```
 ```yaml
@@ -67,7 +67,7 @@ args:                            # by name, or a list in order
   inputs: every path in a config is absolute (`otter_core.config.AbsolutePath`).
 - What a call returns decides how it is observed: awaitables are awaited, async and sync iterators
   run to the end (one item each), anything else is the result. Behaviour over time is observed by
-  repeating actions on the same instance (`-a scripted:ask` three times).
+  repeating actions on the same instance (`-a stream:empty` three times).
 
 ## Run files
 
@@ -164,7 +164,7 @@ packages/
 ├── file-tools/  otter-file-tools  read-only file tools confined to a root folder (`toolset`);
 │              the reference for a tool package
 └── scripted-model/  otter-scripted-model  models for repeatable examples, with no key or network:
-               `fixed_stream` (events, played exactly) and `scripted_stream` (call n plays stream n)
+               `fixed_streamer` (events, played exactly) and `scripted_streamer` (call n plays stream n)
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 

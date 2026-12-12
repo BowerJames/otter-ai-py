@@ -3,21 +3,21 @@
 A model is a callable: `model(system_message=..., messages=..., tools=...)` streams one turn as
 model-stream's events. Both of this package's models ignore what they are sent:
 
-    model = fixed_stream(events)                     # plays the same generation on every call
-    model = scripted_stream([first, second, ...])    # call n plays the n-th model
+    model = fixed_streamer(events)                   # plays the same generation on every call
+    model = scripted_streamer([first, second, ...])  # call n plays the n-th model
 
 As components:
 
-    component: otter_scripted_model:fixed_stream
+    component: otter_scripted_model:fixed_streamer
     config:
       events: [...]                                  # model-stream's events, played exactly
 
-    component: otter_scripted_model:scripted_stream
+    component: otter_scripted_model:scripted_streamer
     config:
       streams: [!ref a:b:give-up, ...]               # any models, by reference or inline
       after_last: error                              # error | repeat | cycle
 
-`scripted_stream` takes any models, so it can sequence real ones as well as fixed streams. Each
+`scripted_streamer` takes any models, so it can sequence real ones as well as fixed streams. Each
 build starts at call 1; the position is the only state, and two builds never share it.
 """
 
@@ -32,7 +32,7 @@ from otter_model_stream.config import Tool
 from otter_model_stream.events import StreamEvent
 from otter_scripted_model.config import AfterLast
 
-__all__ = ["Model", "ScriptedModelError", "fixed_stream", "scripted_stream"]
+__all__ = ["Model", "ScriptedModelError", "fixed_streamer", "scripted_streamer"]
 
 
 class Model(Protocol):
@@ -51,7 +51,7 @@ class ScriptedModelError(OtterError):
     """A scripted stream was called after its last stream (after_last: error)."""
 
 
-def fixed_stream(
+def fixed_streamer(
     events: Annotated[
         list[StreamEvent],
         Field(
@@ -79,7 +79,7 @@ def fixed_stream(
     return play
 
 
-def scripted_stream(
+def scripted_streamer(
     streams: Annotated[
         list[Model],
         Field(min_length=1, description="The models in call order, usually fixed streams: call n plays the n-th."),
