@@ -21,7 +21,6 @@ from otter_model_stream.events import (
     ReplyToolCall,
     StreamEvent,
     TextDelta,
-    ToolCall,
 )
 
 # --- a scripted model, tools and a listener ---------------------------------------------------
@@ -37,7 +36,6 @@ def answer(text: str) -> list[StreamEvent]:
 def calls(*calls: tuple[str, str, dict[str, JsonValue]]) -> list[StreamEvent]:
     blocks: list[ReplyBlock] = [ReplyToolCall(id=i, name=n, arguments=a) for i, n, a in calls]
     return [
-        *(ToolCall(id=i, name=n, arguments=a) for i, n, a in calls),
         AssistantMessageEvent(message=ReplyMessage(content=blocks), reason="tool_calls", provider_reason="tool_use"),
     ]
 

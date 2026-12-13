@@ -229,8 +229,10 @@ An event that adds a message to the conversation is named by the message's role 
 as it was added, in `message`: `user_message` (agent), `assistant_message` (model-stream; its
 `message` validates as an assistant message; it ends the turn, with the finish reason and the
 turn's usage), `tool_message` (agent-loop). The conversation is the `message` of each, in order.
-Deltas are `text_delta`, `reasoning_delta` and `tool_call_delta`. A run's `done` says only why it
-ended: its turns are the `turn` events, its usage the sum of the `assistant_message` usages.
+Deltas are `text_delta`, `reasoning_delta` and `tool_call_delta`: a preview, abandoned if the
+turn fails; a tool call is announced only in its turn's `assistant_message`. A run's `done` says
+only why it ended: its turns are the `turn` events, its usage the sum of the `assistant_message`
+usages.
 
 Agent-facing code streams through model-stream's neutral shape (`model(system_message=...,
 messages=..., tools=...)`), not a protocol package: only it keeps the conversation the same

@@ -22,7 +22,6 @@ from otter_model_stream.events import (
     ReplyToolCall,
     StreamEvent,
     TextDelta,
-    ToolCall,
     ToolCallDelta,
 )
 from otter_model_stream.service import ConversationMessage, ModelStreamError, NeutralStreamer, neutral_streamer
@@ -95,8 +94,6 @@ async def test_chat_completions_stream_becomes_neutral_events() -> None:
     bodies: list[dict[str, Any]] = []
     events = await collect_turn(chat_model("zai_reasoning_text_tool_calls.sse", bodies), messages=HI, tools=TOOLS)
 
-    calls = of(events, ToolCall)
-    assert len(calls) == 3 and all(isinstance(call.arguments, str) for call in calls)
     assert of(events, ToolCallDelta)
     assert of(events, ReasoningDelta)
     assert of(events, TextDelta)
@@ -104,8 +101,10 @@ async def test_chat_completions_stream_becomes_neutral_events() -> None:
     blocks = message.message.content
     assert isinstance(blocks[0], ReplyReasoning) and blocks[0].protocol == "chat-completions"
     assert blocks[0].text == "".join(event.text for event in of(events, ReasoningDelta))
-    replied = [(block.id, block.arguments) for block in blocks if isinstance(block, ReplyToolCall)]
-    assert replied == [(call.id, call.arguments) for call in calls]
+    calls = [block for block in blocks if isinstance(block, ReplyToolCall)]
+    assert len(calls) == 3 and all(isinstance(call.arguments, str) for call in calls)
+    # a call is announced only in the message: no event of its own while the turn streams
+    assert {event.type for event in events} == {"reasoning_delta", "text_delta", "tool_call_delta", "assistant_message"}
     assert events[-1] is message  # the turn's last event: the message, why it ended, and its usage
     assert (message.reason, message.provider_reason) == ("tool_calls", "tool_calls")
     assert message.usage is not None and message.usage.output_tokens > 0
@@ -114,11 +113,12 @@ async def test_chat_completions_stream_becomes_neutral_events() -> None:
 
 async def test_anthropic_stream_becomes_neutral_events() -> None:
     events = await collect_turn(anthropic_model("zai_tool_use.sse", []), messages=HI, tools=TOOLS)
-    calls = of(events, ToolCall)
-    assert calls and all(isinstance(call.arguments, dict) for call in calls)
     assert of(events, ToolCallDelta)
     message = events[-1]
     assert isinstance(message, AssistantMessageEvent)
+    calls = [block for block in message.message.content if isinstance(block, ReplyToolCall)]
+    assert calls and all(isinstance(call.arguments, dict) for call in calls)
+    assert "tool_call" not in {event.type for event in events}
     assert (message.reason, message.provider_reason) == ("tool_calls", "tool_use")
 
 

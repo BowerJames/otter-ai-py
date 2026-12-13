@@ -26,7 +26,6 @@ from otter_model_stream.events import (
     ReplyToolCall,
     StreamEvent,
     TextDelta,
-    ToolCall,
     Usage,
 )
 from otter_model_stream.service import neutral_streamer
@@ -50,7 +49,6 @@ def answer(text: str, usage: Usage | None = None) -> list[StreamEvent]:
 def calls(*calls: tuple[str, str, dict[str, JsonValue] | str], usage: Usage | None = None) -> list[StreamEvent]:
     blocks: list[ReplyBlock] = [ReplyToolCall(id=i, name=n, arguments=a) for i, n, a in calls]
     return [
-        *(ToolCall(id=i, name=n, arguments=a) for i, n, a in calls),
         AssistantMessageEvent(
             message=ReplyMessage(content=blocks), reason="tool_calls", provider_reason="tool_use", usage=usage
         ),

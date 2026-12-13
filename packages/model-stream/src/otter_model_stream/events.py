@@ -1,10 +1,13 @@
 """The package's output contract: the neutral events `service.stream` yields, whatever the protocol.
 
 A stream yields, in order of arrival, any number of TextDelta, ReasoningDelta and ToolCallDelta
-events; then one ToolCall per complete tool call; then exactly one AssistantMessageEvent, always
-last: the whole turn, why it ended and its token usage. Each event serializes to one line of JSON
-with `event.model_dump_json()`; its `type` names it (`text_delta`, `reasoning_delta`,
-`tool_call_delta`, `tool_call`, `assistant_message`).
+events; then exactly one AssistantMessageEvent, always last: the whole turn, why it ended and its
+token usage. Each event serializes to one line of JSON with `event.model_dump_json()`; its `type`
+names it (`text_delta`, `reasoning_delta`, `tool_call_delta`, `assistant_message`).
+
+The deltas are a preview of the turn as it is generated. Only the AssistantMessageEvent is final:
+a stream that fails before it leaves its deltas behind, and no text, reasoning or tool call of
+that turn counts. So a tool call is announced, complete, only in the AssistantMessageEvent.
 
 AssistantMessageEvent.message has the shape of an assistant message in a stream config, so
 continuing a conversation is: append it to `messages`, then add a tool message per tool call.
@@ -22,7 +25,6 @@ __all__ = [
     "ReplyText",
     "ReplyToolCall",
     "TextDelta",
-    "ToolCall",
     "ToolCallDelta",
     "Usage",
 ]
@@ -57,17 +59,6 @@ class ToolCallDelta(_Event):
     id: str | None = Field(default=None, description="The call's id, if this fragment carries it.")
     name: str | None = Field(default=None, description="The tool's name, if this fragment carries it.")
     arguments: str = Field(default="", description="The next piece of the arguments' JSON text.")
-
-
-class ToolCall(_Event):
-    """A complete tool call. Run it and send the result back in a tool message."""
-
-    type: Literal["tool_call"] = "tool_call"
-    id: str = Field(description="The call's id; send the result back with this tool_call_id.")
-    name: str = Field(description="The tool to call.")
-    arguments: dict[str, JsonValue] | str = Field(
-        description="A mapping (anthropic-messages), or JSON text exactly as the model produced it (chat-completions)."
-    )
 
 
 class ReplyText(_Event):
@@ -125,5 +116,5 @@ class AssistantMessageEvent(_Event):
 
 
 StreamEvent = Annotated[
-    TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | AssistantMessageEvent, Field(discriminator="type")
+    TextDelta | ReasoningDelta | ToolCallDelta | AssistantMessageEvent, Field(discriminator="type")
 ]

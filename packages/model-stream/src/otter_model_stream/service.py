@@ -51,7 +51,6 @@ from otter_model_stream.events import (
     ReplyToolCall,
     StreamEvent,
     TextDelta,
-    ToolCall,
     ToolCallDelta,
     Usage,
 )
@@ -232,7 +231,7 @@ def _from_chat(event: cc_events.StreamEvent) -> _Mapped:
         case cc_events.ToolCallDelta():
             return ToolCallDelta(index=event.index, id=event.id, name=event.name, arguments=event.arguments)
         case cc_events.ToolCall():
-            return ToolCall(id=event.id, name=event.name, arguments=event.arguments)
+            return None  # announced, complete, in the turn's AssistantMessageEvent
         case cc_events.Message(message=reply):
             blocks: list[ReplyBlock] = []
             if reply.reasoning_content:
@@ -344,7 +343,7 @@ def _from_anthropic(event: am_events.StreamEvent) -> _Mapped:
         case am_events.ToolUseDelta():
             return ToolCallDelta(index=event.index, id=event.id, name=event.name, arguments=event.partial_json)
         case am_events.ToolUse():
-            return ToolCall(id=event.id, name=event.name, arguments=event.input)
+            return None  # announced, complete, in the turn's AssistantMessageEvent
         case am_events.Message(message=reply):
             blocks: list[ReplyBlock] = []
             for block in reply.content:

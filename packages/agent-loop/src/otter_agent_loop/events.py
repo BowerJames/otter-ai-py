@@ -1,10 +1,11 @@
 """The package's output contract: what `service.run` yields.
 
 A run yields, for each model turn: a TurnStart, then the model's own model-stream events unchanged
-(text_delta, reasoning_delta, tool_call_delta, tool_call, then assistant_message, which carries the
-turn's usage), then one ToolMessageEvent per tool call, in the order the model made them. With a
-hook bus, each ToolMessageEvent comes after its call's Hook events: `before_tool_call`, then
-`tool_result` (not for a blocked call). It ends with a Done, always last, saying why the run ended.
+(text_delta, reasoning_delta and tool_call_delta, then assistant_message, which announces the
+turn's tool calls and carries its usage), then one ToolMessageEvent per tool call, in the order
+the model made them. No tool runs before the turn's assistant_message. With a hook bus, each
+ToolMessageEvent comes after its call's Hook events: `before_tool_call`, then `tool_result` (not
+for a blocked call). It ends with a Done, always last, saying why the run ended.
 Its turns are the TurnStart events; its usage is the sum of its assistant_message events' usage.
 
 The conversation a run builds is its input, then the `message` of each turn's
@@ -20,7 +21,6 @@ from otter_model_stream.events import (
     AssistantMessageEvent,
     ReasoningDelta,
     TextDelta,
-    ToolCall,
     ToolCallDelta,
 )
 
@@ -74,7 +74,7 @@ class Done(_Event):
 
 
 LoopEvent = Annotated[
-    TurnStart | TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | AssistantMessageEvent
+    TurnStart | TextDelta | ReasoningDelta | ToolCallDelta | AssistantMessageEvent
     | Hook | ToolMessageEvent | Done,
     Field(discriminator="type"),
 ]
