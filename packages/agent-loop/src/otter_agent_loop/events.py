@@ -68,10 +68,13 @@ class Done(_Event):
     """The end of the run. Always the last event."""
 
     type: Literal["done"] = "done"
-    reason: Literal["answered", "max_turns"] = Field(
-        description="answered: the model's last turn called no tools; max_turns: the limit was reached."
+    reason: Literal["answered", "max_turns", "aborted"] = Field(
+        description=(
+            "answered: the model's last turn called no tools; max_turns: the limit was reached; "
+            "aborted: the run's abort event was set before a model call."
+        )
     )
-    turns: int = Field(ge=1, description="Model turns taken.")
+    turns: int = Field(ge=0, description="Model turns taken; 0 if aborted before the first.")
     usage: Usage | None = Field(default=None, description="Token usage summed over every turn that reported it.")
 
 

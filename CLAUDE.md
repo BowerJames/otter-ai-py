@@ -82,6 +82,13 @@ actions:
 
 - `!ref` names a component file, `!component` writes one inline, `!env NAME` passes an
   environment variable (recorded as its value), `!secret NAME` likewise (recorded as its name).
+- Each `!ref` and `!component` builds a fresh instance, unless the component has an `id`: then
+  it is one instance for the whole run, and `!shared ID` is that same instance anywhere in the
+  run (the component, nested components, action arguments). Declare an id in one place
+  (`!component {id: abort, component: asyncio:Event}`, or `id:` in a component file) and write
+  `!shared ID` everywhere else, so the sharing shows without opening another file. A component
+  file with an id inside it shares that instance across every copy in a run: declare what each
+  copy needs of its own outside it.
 - A component's config and the code determine the instance up to the application's boundary
   (HTTP replies, file contents, secrets, models.dev data, the clock). No working-folder or ambient
   inputs: a path in a config is absolute, never relative to where the command runs.
@@ -182,7 +189,8 @@ packages/
 │              level (`catalog`, `model`): a protocol streamer built from shipped provider data, made
 │              neutral; the reference for package data (providers/ by hand, models/ generated)
 ├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; owns the Model,
-│              Tool and HookBus interfaces (interfaces.py); `agent` builds an Agent (`run(messages)`)
+│              Tool and HookBus interfaces (interfaces.py); `agent` builds an Agent
+│              (`run(messages, abort=None)`: an asyncio.Event checked before each model call)
 └── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
                name, run in order, first decision wins)
 tests/         workspace contracts (tests/test_contracts.py)

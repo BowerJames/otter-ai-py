@@ -111,10 +111,14 @@ def weather_tool(delays: dict[str, float] | None = None) -> FunctionTool:
 
 
 async def collect(
-    model: Model, tools: Sequence[Tool], limits: Limits | None = None, hooks: HookBus | None = None
+    model: Model,
+    tools: Sequence[Tool],
+    limits: Limits | None = None,
+    hooks: HookBus | None = None,
+    abort: asyncio.Event | None = None,
 ) -> list[LoopEvent]:
     async with aclosing(
-        run(model, tools, system_message="Be brief.", messages=ASK, limits=limits, hooks=hooks)
+        run(model, tools, system_message="Be brief.", messages=ASK, limits=limits, hooks=hooks, abort=abort)
     ) as events:
         return [event async for event in events]
 
@@ -411,6 +415,105 @@ async def test_stopping_early_closes_the_model_stream() -> None:
             if isinstance(event, TextDelta):
                 break
     assert model.closed == 1
+
+
+# --- aborting --------------------------------------------------------------------------------
+
+
+def stop_tool(event: asyncio.Event) -> FunctionTool:
+    """A tool that sets `event`: the trigger inside the run."""
+
+    async def stop(arguments: dict[str, JsonValue] | str) -> ToolOutput:
+        event.set()
+        return ToolOutput(output="Stopping.")
+
+    return FunctionTool(ToolDefinition(name="stop"), stop)
+
+
+async def test_an_abort_event_that_is_never_set_changes_nothing() -> None:
+    model = ScriptedModel([calls(("c1", "get_weather", {"city": "Paris"})), answer("Rainy.")])
+    events = await collect(model, [weather_tool()], abort=asyncio.Event())
+    assert events[-1] == Done(reason="answered", turns=2)
+    assert len(model.seen) == 2
+
+
+async def test_an_abort_set_before_the_run_stops_it_before_the_model_is_called() -> None:
+    abort = asyncio.Event()
+    abort.set()
+    model = ScriptedModel([answer("never")])
+    events = await collect(model, [weather_tool()], abort=abort)
+
+    assert events == [Transcript(messages=list(ASK)), Done(reason="aborted", turns=0)]
+    assert model.seen == []
+    assert abort.is_set()  # the loop never clears it
+
+
+async def test_an_abort_set_by_a_tool_stops_the_run_before_the_next_model_call() -> None:
+    abort = asyncio.Event()
+    usage = Usage(input_tokens=10, output_tokens=2)
+    model = ScriptedModel([
+        calls(("c1", "get_weather", {"city": "Paris"}), ("c2", "stop", {}), usage=usage),
+        answer("never"),
+    ])
+    events = await collect(model, [weather_tool(), stop_tool(abort)], abort=abort)
+
+    assert len(model.seen) == 1
+    assert [type(e).__name__ for e in events if isinstance(e, TurnStart | ToolResult | Transcript | Done)] == [
+        "TurnStart", "ToolResult", "ToolResult", "Transcript", "Done",
+    ]
+    assert events[-1] == Done(reason="aborted", turns=1, usage=usage)
+    transcript = of(events, Transcript)[0].messages
+    assert isinstance(transcript[1], AssistantMessage) and len(transcript[1].tool_calls()) == 2
+    assert transcript[2:] == [  # every call answered: the transcript can be continued
+        ToolMessage(role="tool", tool_call_id="c1", content="Paris: 14 °C, light rain"),
+        ToolMessage(role="tool", tool_call_id="c2", content="Stopping."),
+    ]
+
+
+async def test_an_abort_set_during_a_stream_waits_for_that_turns_tool_calls() -> None:
+    abort = asyncio.Event()
+    turn = calls(("c1", "get_weather", {"city": "Paris"}))
+
+    async def model(
+        *, system_message: str | None, messages: Sequence[ConversationMessage], tools: Sequence[ToolDefinition] = ()
+    ) -> AsyncGenerator[StreamEvent]:
+        for event in turn:
+            abort.set()  # mid-stream: the turn and its tool calls still finish
+            yield event
+
+    tool = weather_tool()
+    events = await collect(model, [tool], abort=abort)
+    assert tool.received == [{"city": "Paris"}]
+    assert [r.output for r in of(events, ToolResult)] == ["Paris: 14 °C, light rain"]
+    assert events[-1] == Done(reason="aborted", turns=1)
+
+
+async def test_an_abort_set_during_the_answering_turn_still_answers() -> None:
+    abort = asyncio.Event()
+
+    async def model(
+        *, system_message: str | None, messages: Sequence[ConversationMessage], tools: Sequence[ToolDefinition] = ()
+    ) -> AsyncGenerator[StreamEvent]:
+        for event in answer("Tokyo."):
+            abort.set()
+            yield event
+
+    events = await collect(model, [], abort=abort)
+    assert events[-1] == Done(reason="answered", turns=1)
+
+
+async def test_an_agent_takes_an_abort_event_per_run() -> None:
+    abort = asyncio.Event()
+    model = ScriptedModel([calls(("c1", "stop", {})), answer("never")])
+    built = agent(model, [stop_tool(abort)])
+
+    async with aclosing(built.run(list(ASK), abort=abort)) as events:
+        first = [e async for e in events]
+    async with aclosing(built.run(list(ASK), abort=abort)) as events:
+        again = [e async for e in events]
+    assert first[-1] == Done(reason="aborted", turns=1)
+    assert again[-1] == Done(reason="aborted", turns=0)  # still set: the caller owns it
+    assert len(model.seen) == 1
 
 
 # --- with a real model -----------------------------------------------------------------------

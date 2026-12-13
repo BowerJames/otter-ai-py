@@ -12,6 +12,12 @@ conversation, and the next turn starts. A turn without tool calls ends the run.
 Tools fail by returning a ToolOutput with is_error=True; an unknown tool name or a timeout is
 reported to the model the same way. A tool that raises has a bug: the exception stops the run.
 
+Given an abort event, the loop checks it before each model call, the first included. Once it is
+set, the run ends there: a transcript of the conversation so far (every tool call in it answered,
+so it can be continued) and `done` with reason `aborted`. The loop never clears the event; whoever
+passes it in owns it. An event set during a stream or a tool call takes effect once that turn's
+tool calls are done.
+
 Given a hook bus, the loop emits `before_tool_call` before each call (a decision may block it)
 and `tool_result` after a call that wasn't blocked (a decision may replace the result), and yields a Hook event for each
 (interfaces.py describes both). A decision of the wrong shape stops the run with AgentLoopError.
@@ -27,7 +33,9 @@ instructions, ready to continue any conversation with `run` (an action):
       system_message: Use the add tool for arithmetic.
 
     method: run
-    args: {messages: [{role: user, content: What is 5 + 6?}]}
+    args:
+      messages: [{role: user, content: "What is 5 + 6?"}]
+      abort: !shared abort                        # optional: an asyncio.Event, e.g. one a tool sets
 """
 
 import asyncio
@@ -72,10 +80,11 @@ async def run(
     messages: Sequence[ConversationMessage],
     limits: Limits | None = None,
     hooks: HookBus | None = None,
+    abort: asyncio.Event | None = None,
 ) -> AsyncGenerator[LoopEvent]:
-    """Run `model` with `tools` from `messages` until a turn makes no tool calls, or
-    `limits.max_turns` is reached, emitting tool hook points on `hooks` if given. Wrap the result
-    in contextlib.aclosing."""
+    """Run `model` with `tools` from `messages` until a turn makes no tool calls, `limits.max_turns`
+    is reached, or `abort` is found set before a model call, emitting tool hook points on `hooks`
+    if given. Wrap the result in contextlib.aclosing."""
     limits = limits or Limits()
     by_name = _by_name(tools)
     definitions = [tool.definition for tool in tools]
@@ -83,6 +92,10 @@ async def run(
     usages: list[Usage] = []
 
     for turn in range(1, limits.max_turns + 1):
+        if abort is not None and abort.is_set():
+            yield Transcript(messages=conversation)
+            yield Done(reason="aborted", turns=turn - 1, usage=_total(usages))
+            return
         yield TurnStart(turn=turn)
         reply: ReplyMessage | None = None
         async with aclosing(
@@ -153,9 +166,13 @@ class Agent:
         messages: Annotated[
             list[ConversationItem], Field(min_length=1, description="The conversation to continue, oldest first.")
         ],
+        abort: Annotated[
+            asyncio.Event | None,
+            Field(description="Checked before each model call; once set, the run ends with reason aborted."),
+        ] = None,
     ) -> AsyncGenerator[LoopEvent]:
-        """Continue `messages` until the model answers or the turn limit is reached: model-stream's
-        events for each turn, a result per tool call, then the transcript and `done`."""
+        """Continue `messages` until the model answers, the turn limit is reached or `abort` is set:
+        model-stream's events for each turn, a result per tool call, then the transcript and `done`."""
         try:
             check_conversation(messages, [])
         except ValueError as exc:
@@ -168,6 +185,7 @@ class Agent:
                 messages=messages,
                 limits=self.limits,
                 hooks=self.hooks,
+                abort=abort,
             )
         ) as events:
             async for event in events:
