@@ -3,11 +3,11 @@
 A uv workspace of Python packages: models, tools and agents, each built by plain functions
 (factories) from typed arguments. We observe what they build with **otter-dev**, a separate tool
 (github.com/BowerJames/otter-dev-py, checked out at `../otter-dev-py` and installed here
-editable): a **component** file names a factory by import path and gives its arguments, an
-**action** file names a method to call on the built instance, a **scenario** file lists actions to
-apply in sequence, and `otter-dev run COMPONENT -s SCENARIO -a ACTION ...` builds the component
-once, applies the actions in order and records everything in one run file.
-Components and actions are how we agree on interfaces and check that things behave as intended.
+editable): a **scenario** file names the components to build (each with an id, from a factory's
+import path and its arguments), how they are wired together, and the actions to take on them in
+order; `otter-dev run SCENARIO` builds them, takes the actions and records everything in one run
+file. **Component** and **action** files keep large pieces out of scenarios.
+Scenarios are how we agree on interfaces and check that things behave as intended.
 otter-dev's README is the reference for its commands and file formats.
 
 ## Commands
@@ -18,12 +18,12 @@ uv sync                                  # install/update everything (all packag
 ./scripts/typecheck.sh                   # mypy --strict, once per package, then conftest.py and tests/
 uv run lint-imports                      # import boundary contracts
 uv run pytest                            # all tests (asyncio auto mode)
-uv run otter-dev run COMPONENT -a ACTION -a ACTION   # build COMPONENT once, apply the actions in order
-uv run otter-dev run COMPONENT -s SCENARIO           # the same, with the actions listed in a scenario file
+uv run otter-dev run SCENARIO                        # build its components, take its actions in order
+uv run otter-dev run SCENARIO --set ID=COMPONENT     # the same, with component ID built from another file
 uv run otter-dev run ... --log-level info            # record info logs too, not only warnings and errors
 uv run otter-dev rerun ID                            # run a recorded run again, with the code as it is now
 uv run otter-dev root                    # print the local root directory and its source
-uv run otter-dev runs list               # run files, newest first (--component, --status, --last N)
+uv run otter-dev runs list               # run files, newest first (--scenario, --component, --status, --last N)
 uv run scripts/generate_catalog.py       # regenerate model-catalog's models/<id>.json from models.dev
 uv run otter-dev runs clean --older-than 7d -y   # remove runs (--keep N, --status, --all, --dry-run)
 ```
@@ -35,66 +35,76 @@ uv run otter-dev runs clean --older-than 7d -y   # remove runs (--keep N, --stat
 
 ```
 local/
-├── components/<a>/<b>/<c>.yaml   component files, referenced as a:b:c (any folders you like)
-├── actions/<a>/<b>.yaml          action files, referenced as a:b
-├── scenarios/<a>/<b>.yaml        scenario files, referenced as a:b
+├── scenarios/<a>/<b>.yaml        scenario files, run as a:b (any folders you like)
+├── components/<a>/<b>/<c>.yaml   component files, used in a scenario as !ref a:b:c
+├── actions/<a>/<b>.yaml          action files (a call and its args), used as action: a:b
 ├── scratch/<module>.py           code runs need but the framework doesn't ship, imported as scratch.<module>
-└── runs/<uuid>.jsonl     otter-dev's run files
+└── runs/<scenario>_<time>_<id>.jsonl   otter-dev's run files
 ```
 
 - Never write local working files anywhere else in the repo.
 - Code that only exists to make runs (fake models that replay fixed events, demo tools, hook
   handlers) goes in `scratch/`, not in a package. Scratch code is importable only under
   otter-dev; no package or test may import it.
-- Components, actions and scenarios are written by hand.
+- Scenarios, components and actions are written by hand.
 - **Never run `otter-dev clean` without asking first** (`--dry-run` is fine). It removes everything
-  in `local/`: components, actions, scenarios, runs and all of `scratch/`. None of it is in git,
+  in `local/`: scenarios, components, actions, runs and all of `scratch/`. None of it is in git,
   so it can't be recovered. To remove only runs, use
   `otter-dev runs clean`.
 
-## Components and actions
+## Scenarios
 
 ```yaml
-# local/components/model_catalog/model/glm-chat-low.yaml
-component: otter_model_catalog:model                      # a factory: <module>:<name>
-config:                                                   # its arguments, checked against its signature
-  catalog: !ref model_catalog:catalog:zai                 # another component file, or one inline:
-  # catalog: !component {component: otter_model_catalog:catalog,
-  #                      config: {api_keys: {zai-coding-plan: !secret ZAI_CODING_API_KEY}}}
-  provider: zai-coding-plan
-  model: glm-5.4
-  thinking: low
+# local/scenarios/stream/ask-glm.yaml
+components:                                     # each entry: an id and how to build it
+  catalog: !ref model_catalog:catalog:zai       # from a component file
+  model: !component                             # or written here
+    factory: otter_model_catalog:model          # a factory: <module>:<name>
+    config:                                     # its arguments, checked against its signature
+      catalog: !id catalog                      # the scenario's component with that id
+      provider: zai-coding-plan
+      model: glm-5.4
+      thinking: low
+actions:                                        # in order; leave out to check only that it builds
+  - target: model                               # the id of the component to act on
+    call: __call__                              # any public method, dunders included; dotted paths reach attributes
+    args:                                       # by name, or a list in order
+      system_message: Answer briefly.
+      messages: [{role: user, content: Hello}]
+  - {target: model, action: stream:ask}         # the call and args from an action file
 ```
 ```yaml
-# local/actions/stream/ask.yaml
-method: __call__                 # any public method, dunders included; dotted paths reach attributes
-args:                            # by name, or a list in order
+# local/components/model_catalog/catalog/zai.yaml
+factory: otter_model_catalog:catalog
+config:
+  api_keys: {zai-coding-plan: !secret ZAI_CODING_API_KEY}
+```
+```yaml
+# local/actions/stream/ask.yaml: an action file never says what it acts on
+call: __call__
+args:
   system_message: Answer briefly.
-  messages: [{role: user, content: Hello}]
-```
-```yaml
-# local/scenarios/stream/ask-twice.yaml
-actions:
-  - stream:ask                   # an action file, named without a tag
-  - method: __call__             # or an action written here
-    args: {messages: [{role: user, content: And again}]}
+  messages: [{role: user, content: And again}]
 ```
 
-- `!ref` names a component file, `!component` writes one inline, `!env NAME` passes an
+- `!ref a:b:c` builds from a component file, `!component {factory: ..., config: ...}` builds one
+  written in place, `!id NAME` is the scenario's component with that id, `!env NAME` passes an
   environment variable (recorded as its value), `!secret NAME` likewise (recorded as its name).
-- Each `!ref` and `!component` builds a fresh instance, unless the component has an `id`: then
-  it is one instance for the whole run, and `!shared ID` is that same instance anywhere in the
-  run (the component, nested components, action arguments). Declare an id in one place
-  (`!component {id: abort, component: asyncio:Event}`, or `id:` in a component file) and write
-  `!shared ID` everywhere else, so the sharing shows without opening another file. A component
-  file with an id inside it shares that instance across every copy in a run: declare what each
-  copy needs of its own outside it.
+- Ids come only from a scenario's `components`. Each `!ref` and `!component` builds a fresh
+  instance; a component with an id is built once, and every `!id` naming it gets that instance
+  (in configs at any depth and in action args). To share something, or act on it, give it an entry
+  under `components`, so whatever is shared shows in the scenario. A component or action file may
+  use `!id NAME`, and then works in any scenario that has a NAME.
+- `--set ID=a:b:c` builds one of a scenario's components from another component file, for one
+  run: write a scenario once and run it against several implementations
+  (`otter-dev run stream:ask-glm --set model=models:scripted`).
 - A component's config and the code determine the instance up to the application's boundary
   (HTTP replies, file contents, secrets, models.dev data, the clock). No working-folder or ambient
   inputs: a path in a config is absolute, never relative to where the command runs.
 - What a call returns decides how it is observed: awaitables are awaited, async and sync iterators
   run to the end (one item each), anything else is the result. Behaviour over time is observed by
-  repeating actions on the same instance (`-a stream:ask` three times).
+  repeating actions on the same instance (listing an action again in `actions`).
+- After the last action, the scenario's components are closed in reverse (`aclose()`/`close()`).
 
 ## Run files
 
@@ -102,15 +112,16 @@ In this repo every otter-dev run is recorded (`[tool.otter-dev] record = true`;
 `OTTER_DEV_RECORD=0` turns it off for one run). The command prints `[run: <path>]` to stderr as
 it starts and `[run ok|error|interrupted: <path>]` as it ends; take a run's path from those lines.
 
-`local/runs/<uuid>.jsonl`, one JSON object per line: `run`, `component` and one `action` per
-action (the starting conditions, configs written out in full; a scenario is recorded as its
-actions), then per action `start`, its `item`s and a `result` or `error` (with type, message and
-traceback), and finally `end`. What the code logs through Python's `logging` is there too, as `log`
+`local/runs/<scenario>_<time>_<id>.jsonl`, one JSON object per line: `run` (its id, start time,
+scenario name and what `--set` gave) and `scenario` (the starting conditions: components and
+actions written out in full, each `!ref` as the `!component` it named), then per action `start`,
+its `item`s and a `result` or `error` (with type, message and traceback; an error can also come
+while building or closing), and finally `end`. What the code logs through Python's `logging` is there too, as `log`
 lines in order with the rest. Values, errors and logs are recorded as they are, so keep secrets out
 of them. Explore with jq (a system tool, installed here; not managed by uv), e.g. the message events:
 `jq -c 'select(.kind == "item" and .value.type == "message").value.message' <run file>`
 
-- `otter-dev rerun ID` takes a run's id (its file name without `.jsonl`) or the start of it. It
+- `otter-dev rerun ID` takes a run's id or enough of its start (the last part of the file name). It
   needs only the run file, but uses scratch code and packages as they are now; `!secret`s are read
   from the environment again, `!env`s are the values recorded.
 - Exit codes: 0 ok, 1 the code under observation raised, 2 invalid input, 3 otter-dev crashed.

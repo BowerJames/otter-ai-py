@@ -11,7 +11,7 @@ model:
 
 As a component:
 
-    component: otter_anthropic_messages:anthropic_messages_streamer
+    factory: otter_anthropic_messages:anthropic_messages_streamer
     config:
       base_url: https://api.z.ai/api/anthropic
       api_key: !secret ZAI_CODING_API_KEY

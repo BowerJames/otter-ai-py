@@ -6,7 +6,7 @@ a decision (anything but None) ends the chain, and its decision is what `emit` r
 means every handler let it pass. What a payload holds and which decisions count is the emitter's
 business: agent-loop documents its own hook points.
 
-    component: otter_hooks:hook_bus
+    factory: otter_hooks:hook_bus
     config:
       handlers:
         before_tool_call: [!ref hooks:block_big_numbers:over-100]

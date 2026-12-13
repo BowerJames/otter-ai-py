@@ -4,7 +4,7 @@ Async and CLI-free.
 `neutral_streamer(streamer)` adapts a protocol package's own streamer, built as a component of
 its own, into a model:
 
-    component: otter_model_stream:neutral_streamer
+    factory: otter_model_stream:neutral_streamer
     config:
       streamer: !ref chat_completions:streamer:glm    # or an anthropic-messages streamer
 

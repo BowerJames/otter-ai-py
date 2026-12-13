@@ -9,11 +9,11 @@
 
 As components:
 
-    component: otter_model_catalog:catalog
+    factory: otter_model_catalog:catalog
     config:
       api_keys: {zai-coding-plan: !secret ZAI_CODING_API_KEY}
 
-    component: otter_model_catalog:model
+    factory: otter_model_catalog:model
     config:
       catalog: !ref model_catalog:catalog:zai
       provider: zai-coding-plan
@@ -23,7 +23,7 @@ As components:
 A choice becomes the protocol package's own streamer, with the provider's settings for that
 protocol, then the thinking level's, then `overrides`, made a model by model-stream's
 neutral_streamer. Acting on a catalog shows what it would build without building it
-(`method: resolve`), or lists a provider's models (`method: models`).
+(`call: resolve`), or lists a provider's models (`call: models`).
 
 Without an explicit protocol, the catalog uses the one models.dev gives the model (from its `npm`
 package), or the provider's only configured protocol. Everything the catalog knows ships with the

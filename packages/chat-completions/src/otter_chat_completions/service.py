@@ -10,7 +10,7 @@ A streamer is a model on an OpenAI-compatible API, with the same call as every o
 
 As a component:
 
-    component: otter_chat_completions:chat_completions_streamer
+    factory: otter_chat_completions:chat_completions_streamer
     config:
       base_url: https://api.z.ai/api/coding/paas/v4
       api_key: !secret ZAI_CODING_API_KEY

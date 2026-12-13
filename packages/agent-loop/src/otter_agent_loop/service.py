@@ -23,19 +23,23 @@ and `tool_result` after a call that wasn't blocked (a decision may replace the r
 (interfaces.py describes both). A decision of the wrong shape stops the run with AgentLoopError.
 
 As a component, the `agent` factory gives an Agent: a model, its tools, the limits and the
-instructions, ready to continue any conversation with `run` (an action):
+instructions, ready to continue any conversation with `run` (an action). In a scenario:
 
-    component: otter_agent_loop:agent
-    config:
-      model: !ref model_catalog:model:glm-chat-low
-      tools: [!ref tools:add]                     # component files, each building a Tool
-      hooks: !ref hooks:demo                      # optional: one building a hook bus
-      system_message: Use the add tool for arithmetic.
-
-    method: run
-    args:
-      messages: [{role: user, content: "What is 5 + 6?"}]
-      abort: !shared abort                        # optional: an asyncio.Event, e.g. one a tool sets
+    components:
+      abort: !component {factory: asyncio:Event}      # optional: shared with whatever sets it
+      agent: !component
+        factory: otter_agent_loop:agent
+        config:
+          model: !ref model_catalog:model:glm-chat-low
+          tools: [!ref tools:add]                     # component files, each building a Tool
+          hooks: !ref hooks:demo                      # optional: one building a hook bus
+          system_message: Use the add tool for arithmetic.
+    actions:
+      - target: agent
+        call: run
+        args:
+          messages: [{role: user, content: "What is 5 + 6?"}]
+          abort: !id abort                            # optional
 """
 
 import asyncio
