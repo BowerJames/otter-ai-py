@@ -118,8 +118,8 @@ actions written out in full, each `!ref` as the `!component` it named), then per
 its `item`s and a `result` or `error` (with type, message and traceback; an error can also come
 while building or closing), and finally `end`. What the code logs through Python's `logging` is there too, as `log`
 lines in order with the rest. Values, errors and logs are recorded as they are, so keep secrets out
-of them. Explore with jq (a system tool, installed here; not managed by uv), e.g. the message events:
-`jq -c 'select(.kind == "item" and .value.type == "message").value.message' <run file>`
+of them. Explore with jq (a system tool, installed here; not managed by uv), e.g. the model's turns:
+`jq -c 'select(.kind == "item" and .value.type == "assistant_message").value.message' <run file>`
 
 - `otter-dev rerun ID` takes a run's id or enough of its start (the last part of the file name). It
   needs only the run file, but uses scratch code and packages as they are now; `!secret`s are read
@@ -206,8 +206,9 @@ packages/
 │              name, run in order, first decision wins)
 └── agent/     otter-agent    a persistent agent over agent-loop: `agent` keeps a conversation and runs
                each prompt in the background (`prompt`, `is_idle`, `wait_for_idle`, `abort`,
-               `add_listener`); listeners receive every loop event, and a RunFailed if a run raises
-               or a PromptBlocked if `before_run` blocks a prompt
+               `add_listener`); listeners receive a `user_message` as each prompt enters the
+               conversation, every loop event, and a RunFailed if a run raises or a PromptBlocked
+               if `before_run` blocks a prompt
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
@@ -222,6 +223,11 @@ Protocol in its own `interfaces.py` and yields an event per emit so runs show th
 `before_run` may replace or block a prompt; agent-loop: `before_tool_call` may block a call,
 `tool_result` may replace the result). One bus can serve several emitters: the agent passes its bus
 on to the loop.
+
+An event that adds a message to the conversation is named by the message's role and carries it
+as it was added, in `message`: `user_message` (agent), `assistant_message` (model-stream; its
+`message` validates as an assistant message), `tool_message` (agent-loop). The conversation is the
+`message` of each, in order. Deltas are `text_delta`, `reasoning_delta` and `tool_call_delta`.
 
 Agent-facing code streams through model-stream's neutral shape (`model(system_message=...,
 messages=..., tools=...)`), not a protocol package: only it keeps the conversation the same
@@ -275,7 +281,8 @@ edited (correct models.dev in the YAML's `models:` section). Show where values c
 - Streaming services are async generators annotated `AsyncGenerator[Event]`; callers wrap them
   in `contextlib.aclosing(...)` so the HTTP stream closes as soon as they stop iterating.
 - When output feeds a later input, also emit it whole in the input's shape. A model turn ends with
-  a `message` event that is a valid assistant message for the next conversation.
+  an event holding the whole turn (model-stream's `assistant_message`) that is a valid assistant
+  message for the next conversation.
 
 ## Conventions
 

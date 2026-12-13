@@ -1,11 +1,13 @@
 """The package's output contract: the neutral events `service.stream` yields, whatever the protocol.
 
 A stream yields, in order of arrival, any number of TextDelta, ReasoningDelta and ToolCallDelta
-events; then one ToolCall per complete tool call; then one Message holding the whole turn; then
-exactly one Finish. Each event serializes to one line of JSON with `event.model_dump_json()`.
+events; then one ToolCall per complete tool call; then one AssistantMessageEvent holding the whole
+turn; then exactly one Finish. Each event serializes to one line of JSON with
+`event.model_dump_json()`; its `type` names it (`text_delta`, `reasoning_delta`, `tool_call_delta`,
+`tool_call`, `assistant_message`, `finish`).
 
-Message.message has the shape of an assistant message in a stream config, so continuing a
-conversation is: append it to `messages`, then add a tool message per tool call.
+AssistantMessageEvent.message has the shape of an assistant message in a stream config, so
+continuing a conversation is: append it to `messages`, then add a tool message per tool call.
 """
 
 from typing import Annotated, Literal
@@ -13,8 +15,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 __all__ = [
+    "AssistantMessageEvent",
     "Finish",
-    "Message",
     "ReasoningDelta",
     "ReplyMessage",
     "ReplyReasoning",
@@ -36,14 +38,14 @@ class _Event(BaseModel):
 class TextDelta(_Event):
     """The next piece of the answer text."""
 
-    type: Literal["text"] = "text"
+    type: Literal["text_delta"] = "text_delta"
     text: str = Field(min_length=1)
 
 
 class ReasoningDelta(_Event):
     """The next piece of the model's reasoning."""
 
-    type: Literal["reasoning"] = "reasoning"
+    type: Literal["reasoning_delta"] = "reasoning_delta"
     text: str = Field(min_length=1)
 
 
@@ -99,10 +101,11 @@ class ReplyMessage(_Event):
     content: list[ReplyBlock]
 
 
-class Message(_Event):
-    """The whole turn. Copy `message` into the next config to continue the conversation."""
+class AssistantMessageEvent(_Event):
+    """The whole turn, as the assistant message it adds to the conversation. Copy `message` into
+    the next config to continue the conversation."""
 
-    type: Literal["message"] = "message"
+    type: Literal["assistant_message"] = "assistant_message"
     message: ReplyMessage
 
 
@@ -126,5 +129,5 @@ class Finish(_Event):
 
 
 StreamEvent = Annotated[
-    TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | Message | Finish, Field(discriminator="type")
+    TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | AssistantMessageEvent | Finish, Field(discriminator="type")
 ]

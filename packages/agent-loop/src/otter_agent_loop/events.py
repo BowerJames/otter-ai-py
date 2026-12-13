@@ -1,20 +1,23 @@
 """The package's output contract: what `service.run` yields.
 
 A run yields, for each model turn: a TurnStart, then the model's own model-stream events
-unchanged (text, reasoning, tool calls, message, finish), then one ToolResult per tool call, in
-the order the model made them. With a hook bus, each ToolResult comes after its call's Hook
-events: `before_tool_call`, then `tool_result` (not for a blocked call). It ends with a Done, always
-last. The conversation a run builds is its input, then each turn's Message (as an assistant message)
-and a tool message per ToolResult.
+unchanged (text_delta, reasoning_delta, tool_call_delta, tool_call, assistant_message, finish),
+then one ToolMessageEvent per tool call, in the order the model made them. With a hook bus, each
+ToolMessageEvent comes after its call's Hook events: `before_tool_call`, then `tool_result` (not
+for a blocked call). It ends with a Done, always last.
+
+The conversation a run builds is its input, then the `message` of each turn's
+`assistant_message` (unless its content is empty) and of each `tool_message`, in order.
 """
 
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from otter_model_stream.config import ToolMessage
 from otter_model_stream.events import (
+    AssistantMessageEvent,
     Finish,
-    Message,
     ReasoningDelta,
     TextDelta,
     ToolCall,
@@ -22,7 +25,7 @@ from otter_model_stream.events import (
     Usage,
 )
 
-__all__ = ["Done", "Hook", "ToolResult", "TurnStart"]
+__all__ = ["Done", "Hook", "ToolMessageEvent", "TurnStart"]
 
 
 class _Event(BaseModel):
@@ -36,14 +39,16 @@ class TurnStart(_Event):
     turn: int = Field(ge=1, description="1 for the first turn of the run.")
 
 
-class ToolResult(_Event):
-    """The result of one tool call, as sent back to the model (plus details the model never sees)."""
+class ToolMessageEvent(_Event):
+    """One tool call's result: the tool message added to the conversation, exactly as the model
+    gets it, plus what the model never sees."""
 
-    type: Literal["tool_result"] = "tool_result"
-    id: str = Field(description="The tool call's id.")
+    type: Literal["tool_message"] = "tool_message"
+    message: ToolMessage = Field(
+        description="The tool message added: tool_call_id, content, and is_error (true for an error output, "
+        "a blocked call, an unknown tool or a timeout)."
+    )
     name: str = Field(description="The tool called.")
-    output: str = Field(description="What the model sees.")
-    is_error: bool = Field(description="The call failed: an error output, an unknown tool, or a timeout.")
     details: dict[str, JsonValue] | None = Field(default=None, description="The tool's details; not sent to the model.")
     duration: float = Field(ge=0, description="Seconds the call took.")
 
@@ -72,7 +77,7 @@ class Done(_Event):
 
 
 LoopEvent = Annotated[
-    TurnStart | TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | Message | Finish
-    | Hook | ToolResult | Done,
+    TurnStart | TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | AssistantMessageEvent | Finish
+    | Hook | ToolMessageEvent | Done,
     Field(discriminator="type"),
 ]

@@ -12,15 +12,15 @@ from anthropic import AsyncAnthropic
 from pydantic import JsonValue
 
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import Done, Hook, LoopEvent, ToolResult, TurnStart
+from otter_agent_loop.events import Done, Hook, LoopEvent, ToolMessageEvent, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, HookBus, Model, Tool, ToolDefinition, ToolOutput
 from otter_agent_loop.service import AgentLoopError, run
 from otter_anthropic_messages.config import RequestSettings as AnthropicSettings
 from otter_anthropic_messages.service import AnthropicMessagesStreamer
 from otter_model_stream.config import AssistantMessage, ToolMessage, UserMessage
 from otter_model_stream.events import (
+    AssistantMessageEvent,
     Finish,
-    Message,
     ReplyBlock,
     ReplyMessage,
     ReplyText,
@@ -42,7 +42,7 @@ ASK = [UserMessage(role="user", content="Is it warmer in Paris or Tokyo?")]
 def answer(text: str, usage: Usage | None = None) -> list[StreamEvent]:
     return [
         TextDelta(text=text),
-        Message(message=ReplyMessage(content=[ReplyText(text=text)])),
+        AssistantMessageEvent(message=ReplyMessage(content=[ReplyText(text=text)])),
         Finish(reason="stop", provider_reason="end_turn", usage=usage),
     ]
 
@@ -51,7 +51,7 @@ def calls(*calls: tuple[str, str, dict[str, JsonValue] | str], usage: Usage | No
     blocks: list[ReplyBlock] = [ReplyToolCall(id=i, name=n, arguments=a) for i, n, a in calls]
     return [
         *(ToolCall(id=i, name=n, arguments=a) for i, n, a in calls),
-        Message(message=ReplyMessage(content=blocks)),
+        AssistantMessageEvent(message=ReplyMessage(content=blocks)),
         Finish(reason="tool_calls", provider_reason="tool_use", usage=usage),
     ]
 
@@ -136,7 +136,7 @@ async def test_a_turn_without_tool_calls_answers() -> None:
 
     assert isinstance(events[0], TurnStart) and events[0].turn == 1
     assert TextDelta(text="Tokyo.") in events  # the model's own events pass through unchanged
-    assert of(events, Message) == [Message(message=ReplyMessage(content=[ReplyText(text="Tokyo.")]))]
+    assert of(events, AssistantMessageEvent) == [AssistantMessageEvent(message=ReplyMessage(content=[ReplyText(text="Tokyo.")]))]
     assert model.seen == [list(ASK)]
     assert events[-1] == Done(reason="answered", turns=1)
     assert model.tools_seen == [["get_weather"]]
@@ -151,10 +151,10 @@ async def test_tool_calls_are_run_and_sent_back() -> None:
     events = await collect(model, [tool])
 
     assert tool.received == [{"city": "Paris"}, '{"city": "Tokyo"}']  # exactly as the model sent them
-    results = of(events, ToolResult)
-    assert [(r.id, r.output, r.is_error, r.details) for r in results] == [
-        ("c1", "Paris: 14 °C, light rain", False, {"source": "test"}),
-        ("c2", "Tokyo: 22 °C, clear", False, {"source": "test"}),
+    results = of(events, ToolMessageEvent)
+    assert [(r.message.tool_call_id, r.message.content, r.message.is_error, r.details) for r in results] == [
+        ("c1", "Paris: 14 °C, light rain", None, {"source": "test"}),
+        ("c2", "Tokyo: 22 °C, clear", None, {"source": "test"}),
     ]
     second_turn = model.seen[1]
     assert isinstance(second_turn[1], AssistantMessage) and len(second_turn[1].tool_calls()) == 2
@@ -162,8 +162,8 @@ async def test_tool_calls_are_run_and_sent_back() -> None:
         ToolMessage(role="tool", tool_call_id="c1", content="Paris: 14 °C, light rain"),
         ToolMessage(role="tool", tool_call_id="c2", content="Tokyo: 22 °C, clear"),
     ]
-    assert [type(e).__name__ for e in events if isinstance(e, TurnStart | ToolResult | Done)] == [
-        "TurnStart", "ToolResult", "ToolResult", "TurnStart", "Done",
+    assert [type(e).__name__ for e in events if isinstance(e, TurnStart | ToolMessageEvent | Done)] == [
+        "TurnStart", "ToolMessageEvent", "ToolMessageEvent", "TurnStart", "Done",
     ]
     assert events[-1] == Done(reason="answered", turns=2)
 
@@ -180,7 +180,7 @@ async def test_failures_go_back_to_the_model_as_errors() -> None:
     tools = [weather_tool(), FunctionTool(ToolDefinition(name="slow"), slow)]
     events = await collect(model, tools, Limits(tool_timeout=0.05))
 
-    assert [(r.output, r.is_error) for r in of(events, ToolResult)] == [
+    assert [(r.message.content, r.message.is_error) for r in of(events, ToolMessageEvent)] == [
         ("no weather for Atlantis", True),
         ("unknown tool 'lookup'; available tools: get_weather, slow", True),
         ("the tool timed out after 0.05 seconds", True),
@@ -205,7 +205,7 @@ async def test_calls_run_concurrently_up_to_the_limit_and_keep_their_order() -> 
     events = await collect(model, [FunctionTool(ToolDefinition(name="track"), track)], Limits(max_parallel_tools=2))
 
     assert peak == 2
-    assert [r.id for r in of(events, ToolResult)] == ["c0", "c1", "c2", "c3", "c4"]
+    assert [r.message.tool_call_id for r in of(events, ToolMessageEvent)] == ["c0", "c1", "c2", "c3", "c4"]
 
 
 async def test_max_turns_stops_the_run() -> None:
@@ -215,7 +215,7 @@ async def test_max_turns_stops_the_run() -> None:
     assert events[-1] == Done(reason="max_turns", turns=2)
     assert len(model.seen) == 2
     assert [m.role for m in model.seen[1]] == ["user", "assistant", "tool"]
-    assert [r.id for r in of(events, ToolResult)] == ["c1", "c2"]  # turn 2's call still ran
+    assert [r.message.tool_call_id for r in of(events, ToolMessageEvent)] == ["c1", "c2"]  # turn 2's call still ran
 
 
 async def test_usage_is_summed_over_turns() -> None:
@@ -291,19 +291,21 @@ async def test_before_tool_call_can_block_a_call() -> None:
     ]
 
     assert tool.received == ['{"city": "Tokyo"}']  # the blocked call never reached the tool
-    assert [(r.id, r.output, r.is_error) for r in of(events, ToolResult)] == [
+    assert [(r.message.tool_call_id, r.message.content, r.message.is_error) for r in of(events, ToolMessageEvent)] == [
         ("c1", "no weather for Paris today", True),
-        ("c2", "Tokyo: 22 °C, clear", False),
+        ("c2", "Tokyo: 22 °C, clear", None),
     ]
     assert model.seen[1][2] == ToolMessage(
         role="tool", tool_call_id="c1", content="no weather for Paris today", is_error=True
     )
-    # each call: before_tool_call, then tool_result unless it was blocked, then its ToolResult
-    order = [(e.hook if isinstance(e, Hook) else e.type, e.id if isinstance(e, ToolResult) else None)
-             for e in events if isinstance(e, Hook | ToolResult)]
+    # each call: before_tool_call, then tool_result unless it was blocked, then its tool_message
+    order = [
+        (e.hook, None) if isinstance(e, Hook) else (e.type, e.message.tool_call_id)
+        for e in events if isinstance(e, Hook | ToolMessageEvent)
+    ]
     assert order == [
-        ("before_tool_call", None), ("tool_result", "c1"),
-        ("before_tool_call", None), ("tool_result", None), ("tool_result", "c2"),
+        ("before_tool_call", None), ("tool_message", "c1"),
+        ("before_tool_call", None), ("tool_result", None), ("tool_message", "c2"),
     ]
     hooks = of(events, Hook)
     assert hooks[0] == Hook(
@@ -337,8 +339,8 @@ async def test_tool_result_can_replace_the_result_whole() -> None:
     ])
     events = await collect(model, [weather_tool()], hooks=FakeBus({"tool_result": label}))
 
-    assert [(r.output, r.is_error, r.details) for r in of(events, ToolResult)] == [
-        ("Reported: Tokyo: 22 °C, clear", False, None),  # replaced whole: the tool's details are gone
+    assert [(r.message.content, r.message.is_error, r.details) for r in of(events, ToolMessageEvent)] == [
+        ("Reported: Tokyo: 22 °C, clear", None, None),  # replaced whole: the tool's details are gone
         ("no weather for Atlantis", True, None),
     ]
     assert model.seen[1][2] == ToolMessage(role="tool", tool_call_id="c1", content="Reported: Tokyo: 22 °C, clear")
@@ -367,7 +369,7 @@ async def test_a_block_that_is_false_carries_on() -> None:
     model = ScriptedModel([calls(("c1", "get_weather", {"city": "Tokyo"})), answer("Warm.")])
     bus = FakeBus({"before_tool_call": lambda payload: {"block": False}})
     events = await collect(model, [weather_tool()], hooks=bus)
-    assert of(events, ToolResult)[0].output == "Tokyo: 22 °C, clear"
+    assert of(events, ToolMessageEvent)[0].message.content == "Tokyo: 22 °C, clear"
 
 
 async def test_tool_names_must_be_unique() -> None:
@@ -377,7 +379,7 @@ async def test_tool_names_must_be_unique() -> None:
 
 async def test_a_turn_must_end_with_a_message_event() -> None:
     model = ScriptedModel([[TextDelta(text="hi"), Finish(reason="stop", provider_reason="stop")]])
-    with pytest.raises(AgentLoopError, match="turn 1: the model's stream ended without a message event"):
+    with pytest.raises(AgentLoopError, match="turn 1: the model's stream ended without an assistant_message event"):
         await collect(model, [])
 
 
@@ -443,12 +445,12 @@ async def test_an_abort_set_by_a_tool_stops_the_run_before_the_next_model_call()
     events = await collect(model, [weather_tool(), stop_tool(abort)], abort=abort)
 
     assert len(model.seen) == 1
-    assert [type(e).__name__ for e in events if isinstance(e, TurnStart | ToolResult | Done)] == [
-        "TurnStart", "ToolResult", "ToolResult", "Done",
+    assert [type(e).__name__ for e in events if isinstance(e, TurnStart | ToolMessageEvent | Done)] == [
+        "TurnStart", "ToolMessageEvent", "ToolMessageEvent", "Done",
     ]
     assert events[-1] == Done(reason="aborted", turns=1, usage=usage)
     # every call made has its result: the conversation can be continued
-    assert [(r.id, r.output) for r in of(events, ToolResult)] == [("c1", "Paris: 14 °C, light rain"), ("c2", "Stopping.")]
+    assert [(r.message.tool_call_id, r.message.content) for r in of(events, ToolMessageEvent)] == [("c1", "Paris: 14 °C, light rain"), ("c2", "Stopping.")]
 
 
 async def test_an_abort_set_during_a_stream_waits_for_that_turns_tool_calls() -> None:
@@ -465,7 +467,7 @@ async def test_an_abort_set_during_a_stream_waits_for_that_turns_tool_calls() ->
     tool = weather_tool()
     events = await collect(model, [tool], abort=abort)
     assert tool.received == [{"city": "Paris"}]
-    assert [r.output for r in of(events, ToolResult)] == ["Paris: 14 °C, light rain"]
+    assert [r.message.content for r in of(events, ToolMessageEvent)] == ["Paris: 14 °C, light rain"]
     assert events[-1] == Done(reason="aborted", turns=1)
 
 
@@ -519,7 +521,7 @@ async def test_runs_model_streams_model() -> None:
 
     events = await collect(model, [tool])
 
-    assert [r.output for r in of(events, ToolResult)] == ["Paris: 14 °C, light rain", "Tokyo: 22 °C, clear"]
+    assert [r.message.content for r in of(events, ToolMessageEvent)] == ["Paris: 14 °C, light rain", "Tokyo: 22 °C, clear"]
     assert bodies[0]["tools"][0]["name"] == "get_weather"
     tool_results = bodies[1]["messages"][2]
     assert tool_results["role"] == "user"

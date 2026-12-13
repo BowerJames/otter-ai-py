@@ -15,7 +15,7 @@ its own to declare (agent-loop's `Model` is a callable); this package only provi
 """
 
 import json
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
 from typing import Annotated
 
@@ -40,9 +40,9 @@ from otter_model_stream.config import (
     UserMessage,
 )
 from otter_model_stream.events import (
+    AssistantMessageEvent,
     Finish,
     FinishReason,
-    Message,
     ReasoningDelta,
     ReplyBlock,
     ReplyMessage,
@@ -216,7 +216,7 @@ def _from_chat(event: cc_events.StreamEvent) -> StreamEvent | None:
                 ReplyToolCall(id=call.id, name=call.function.name, arguments=call.function.arguments)
                 for call in reply.tool_calls or []
             )
-            return Message(message=ReplyMessage(content=blocks))
+            return AssistantMessageEvent(message=ReplyMessage(content=blocks))
         case cc_events.Finish(reason=reason, usage=usage):
             return Finish(
                 reason=CHAT_FINISH.get(reason or "", "other"),
@@ -332,7 +332,7 @@ def _from_anthropic(event: am_events.StreamEvent) -> StreamEvent:
                         blocks.append(ReplyReasoning(protocol="anthropic-messages", encrypted=data))
                     case am_events.ReplyToolUse():
                         blocks.append(ReplyToolCall(id=block.id, name=block.name, arguments=block.input))
-            return Message(message=ReplyMessage(content=blocks))
+            return AssistantMessageEvent(message=ReplyMessage(content=blocks))
         case am_events.Finish(reason=reason, usage=usage):
             return Finish(
                 reason=ANTHROPIC_FINISH.get(reason or "", "other"),

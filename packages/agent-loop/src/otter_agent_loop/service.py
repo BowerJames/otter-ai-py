@@ -34,7 +34,7 @@ from contextlib import aclosing
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import Done, Hook, LoopEvent, ToolResult, TurnStart
+from otter_agent_loop.events import Done, Hook, LoopEvent, ToolMessageEvent, TurnStart
 from otter_agent_loop.interfaces import (
     BEFORE_TOOL_CALL,
     TOOL_RESULT,
@@ -47,7 +47,7 @@ from otter_agent_loop.interfaces import (
 )
 from otter_core.errors import OtterError
 from otter_model_stream.config import AssistantMessage, ToolCallBlock, ToolMessage
-from otter_model_stream.events import Finish, Message, ReplyMessage, Usage
+from otter_model_stream.events import AssistantMessageEvent, Finish, ReplyMessage, Usage
 
 __all__ = ["AgentLoopError", "run"]
 
@@ -87,12 +87,12 @@ async def run(
         ) as events:
             async for event in events:
                 yield event
-                if isinstance(event, Message):
+                if isinstance(event, AssistantMessageEvent):
                     reply = event.message
                 elif isinstance(event, Finish) and event.usage is not None:
                     usages.append(event.usage)
         if reply is None:
-            raise AgentLoopError(f"turn {turn}: the model's stream ended without a message event")
+            raise AgentLoopError(f"turn {turn}: the model's stream ended without an assistant_message event")
 
         calls: list[ToolCallBlock] = []
         if reply.content:
@@ -107,9 +107,7 @@ async def run(
             for hook in emitted:
                 yield hook
             yield result
-            conversation.append(
-                ToolMessage(role="tool", tool_call_id=result.id, content=result.output, is_error=result.is_error or None)
-            )
+            conversation.append(result.message)
 
     yield Done(reason="max_turns", turns=limits.max_turns, usage=_total(usages))
 
@@ -127,11 +125,11 @@ def _by_name(tools: Sequence[Tool]) -> dict[str, Tool]:
 
 async def _call_all(
     calls: Sequence[ToolCallBlock], tools: dict[str, Tool], limits: Limits, hooks: HookBus | None
-) -> list[tuple[list[Hook], ToolResult]]:
+) -> list[tuple[list[Hook], ToolMessageEvent]]:
     """Every call's hook events and result, in the order the model made the calls."""
     slots = asyncio.Semaphore(limits.max_parallel_tools)
 
-    async def call(block: ToolCallBlock) -> tuple[list[Hook], ToolResult]:
+    async def call(block: ToolCallBlock) -> tuple[list[Hook], ToolMessageEvent]:
         async with slots:
             return await _call(block, tools, limits, hooks)
 
@@ -145,7 +143,7 @@ async def _call_all(
 
 async def _call(
     block: ToolCallBlock, tools: dict[str, Tool], limits: Limits, hooks: HookBus | None
-) -> tuple[list[Hook], ToolResult]:
+) -> tuple[list[Hook], ToolMessageEvent]:
     started = time.monotonic()
     emitted: list[Hook] = []
     output: ToolOutput | None = None
@@ -160,11 +158,11 @@ async def _call(
         output = await _run_tool(block, tools, limits)
         if hooks is not None:  # only calls that reached a tool have a result to inspect
             output = await _tool_result(hooks, block, output, emitted)
-    result = ToolResult(
-        id=block.id,
+    result = ToolMessageEvent(
+        message=ToolMessage(
+            role="tool", tool_call_id=block.id, content=output.output, is_error=output.is_error or None
+        ),
         name=block.name,
-        output=output.output,
-        is_error=output.is_error,
         details=output.details,
         duration=time.monotonic() - started,
     )

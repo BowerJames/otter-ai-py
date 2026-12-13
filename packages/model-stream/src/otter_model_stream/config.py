@@ -44,7 +44,7 @@ class TextBlock(BaseConfig):
 
 
 class ReasoningBlock(BaseConfig):
-    """The model's reasoning. Send it back as the `message` event gave it."""
+    """The model's reasoning. Send it back as the `assistant_message` event gave it."""
 
     type: Literal["reasoning"]
     text: str = Field(default="", description="The reasoning text; empty when the API withheld it.")
@@ -81,7 +81,7 @@ class UserMessage(BaseConfig):
 
 
 class AssistantMessage(BaseConfig):
-    """An earlier model turn, as its `message` event gave it, or plain text."""
+    """An earlier model turn, as its `assistant_message` event gave it, or plain text."""
 
     role: Literal["assistant"]
     content: Annotated[str, StringConstraints(min_length=1)] | Annotated[list[AssistantBlock], Field(min_length=1)] = (

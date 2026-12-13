@@ -16,8 +16,8 @@ from otter_chat_completions.config import RequestSettings as ChatSettings
 from otter_chat_completions.service import ChatCompletionsStreamer
 from otter_model_stream.config import AssistantMessage, Message as ConversationEntry, Tool, ToolMessage, UserMessage
 from otter_model_stream.events import (
+    AssistantMessageEvent,
     Finish,
-    Message,
     ReasoningDelta,
     ReplyReasoning,
     ReplyToolCall,
@@ -101,7 +101,7 @@ async def test_chat_completions_stream_becomes_neutral_events() -> None:
     assert of(events, ToolCallDelta)
     assert of(events, ReasoningDelta)
     assert of(events, TextDelta)
-    [message] = of(events, Message)
+    [message] = of(events, AssistantMessageEvent)
     blocks = message.message.content
     assert isinstance(blocks[0], ReplyReasoning) and blocks[0].protocol == "chat-completions"
     assert blocks[0].text == "".join(event.text for event in of(events, ReasoningDelta))
@@ -126,7 +126,7 @@ async def test_anthropic_stream_becomes_neutral_events() -> None:
 
 async def test_anthropic_reasoning_keeps_its_signature() -> None:
     events = await collect_turn(anthropic_model("zai_thinking_text.sse", []), messages=HI)
-    [message] = of(events, Message)
+    [message] = of(events, AssistantMessageEvent)
     [reasoning] = [block for block in message.message.content if isinstance(block, ReplyReasoning)]
     assert reasoning.protocol == "anthropic-messages" and reasoning.signature
     assert reasoning.text == "".join(event.text for event in of(events, ReasoningDelta))
@@ -163,9 +163,9 @@ def _expected_anthropic(reply: dict[str, Any]) -> list[dict[str, Any]]:
     ids=["chat-completions", "anthropic-thinking", "anthropic-tools"],
 )
 async def test_message_event_continues_the_conversation(make: Any, fixture: str) -> None:
-    """The message event is a valid assistant message, and goes back to its protocol unchanged."""
+    """The assistant_message event is a valid assistant message, and goes back to its protocol unchanged."""
     events = await collect_turn(make(fixture, []), messages=HI, tools=TOOLS)
-    [message] = of(events, Message)
+    [message] = of(events, AssistantMessageEvent)
     reply = message.message.model_dump(mode="json", exclude_none=True)
     assert isinstance(AssistantMessage.model_validate(reply), AssistantMessage)
 
@@ -311,7 +311,7 @@ async def test_chat_completions_streamer_speaks_the_neutral_conversation() -> No
     assert sent["tools"] == [{"type": "function", "function": WEATHER}]
     assert any(isinstance(event, TextDelta) for event in events)
     assert isinstance(events[-1], Finish)
-    replies = [event for event in events if isinstance(event, Message)]
+    replies = [event for event in events if isinstance(event, AssistantMessageEvent)]
     assert len(replies) == 1
 
 
@@ -331,7 +331,7 @@ async def test_anthropic_streamer_speaks_the_neutral_conversation() -> None:
     assert sent["tools"] == [
         {"name": "get_weather", "description": WEATHER["description"], "input_schema": WEATHER["parameters"]}
     ]
-    (reply,) = [event for event in events if isinstance(event, Message)]
+    (reply,) = [event for event in events if isinstance(event, AssistantMessageEvent)]
     assert any(isinstance(block, ReplyToolCall) for block in reply.message.content)
     assert isinstance(events[-1], Finish)
 
@@ -368,5 +368,5 @@ def test_only_a_protocol_streamer_is_accepted_by_its_component() -> None:
 @pytest.mark.parametrize("fixture", ["zai_tool_use.sse"])
 async def test_a_reply_continues_the_neutral_conversation(fixture: str) -> None:
     model = anthropic_model(fixture, [])
-    (reply,) = [event for event in await collect_turn(model, system_message=None, messages=CONVERSATION[:1]) if isinstance(event, Message)]
+    (reply,) = [event for event in await collect_turn(model, system_message=None, messages=CONVERSATION[:1]) if isinstance(event, AssistantMessageEvent)]
     AssistantMessage.model_validate(reply.message.model_dump(mode="json", exclude_none=True))

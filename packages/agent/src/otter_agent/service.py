@@ -24,8 +24,8 @@ background:
   removes it), receive every event of every run, unchanged, in order. A listener that raises is
   logged and skipped; the others, and the agent, carry on.
 
-The agent builds its conversation from the loop's `message` and `tool_result` events, the same
-events listeners see. An idle agent holds no task, so there is nothing to close: to stop, call
+The agent builds its conversation from the same events listeners see: the `user_message` it emits
+as each prompt enters the conversation, and the loop's `assistant_message` and `tool_message`. An idle agent holds no task, so there is nothing to close: to stop, call
 `abort()` then `wait_for_idle()`. The model, tools and hook bus belong to whoever built them.
 
 In a scenario:
@@ -53,16 +53,16 @@ from typing import Annotated
 
 from pydantic import Field, JsonValue, ValidationError
 
-from otter_agent.events import AgentEvent, PromptBlocked, RunFailed
+from otter_agent.events import AgentEvent, PromptBlocked, RunFailed, UserMessageEvent
 from otter_agent.interfaces import BEFORE_RUN, BlockPrompt, HookBus, Listener, ReplacePrompt
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import Hook, ToolResult
+from otter_agent_loop.events import Hook, ToolMessageEvent
 from otter_agent_loop.interfaces import ConversationMessage, Model, Tool
 from otter_agent_loop.service import run
 from otter_core.errors import OtterError
 from otter_model_stream.config import AssistantMessage, ToolMessage, UserMessage, check_conversation
 from otter_model_stream.config import Message as ConversationItem
-from otter_model_stream.events import Message
+from otter_model_stream.events import AssistantMessageEvent
 
 __all__ = ["Agent", "AgentError", "agent"]
 
@@ -180,7 +180,9 @@ class Agent:
                 await self._emit(PromptBlocked(prompt=text, reason=decision.reason or "", cleared=cleared))
                 return
             sent = decision.prompt if isinstance(decision, ReplacePrompt) else text
-            self._conversation.append(UserMessage(role="user", content=sent))
+            message = UserMessage(role="user", content=sent)
+            self._conversation.append(message)
+            await self._emit(UserMessageEvent(message=message, prompt=text))
             async with aclosing(
                 run(
                     self.model,
@@ -193,21 +195,14 @@ class Agent:
                 )
             ) as events:
                 async for event in events:
-                    if isinstance(event, Message) and event.message.content:
+                    if isinstance(event, AssistantMessageEvent) and event.message.content:
                         reply = AssistantMessage.model_validate(event.message.model_dump(mode="json", exclude_none=True))
                         if reply.tool_calls():
                             turn, results = reply, []
                         else:
                             self._conversation.append(reply)
-                    elif isinstance(event, ToolResult) and turn is not None:
-                        results.append(
-                            ToolMessage(
-                                role="tool",
-                                tool_call_id=event.id,
-                                content=event.output,
-                                is_error=event.is_error or None,
-                            )
-                        )
+                    elif isinstance(event, ToolMessageEvent) and turn is not None:
+                        results.append(event.message)
                         if len(results) == len(turn.tool_calls()):  # the turn is complete: keep it
                             self._conversation.extend([turn, *results])
                             turn, results = None, []

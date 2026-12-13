@@ -8,14 +8,14 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, JsonValue
 
-from otter_agent.events import PromptBlocked, RunFailed
+from otter_agent.events import PromptBlocked, RunFailed, UserMessageEvent
 from otter_agent.service import AgentError, agent
-from otter_agent_loop.events import Done, Hook, ToolResult, TurnStart
+from otter_agent_loop.events import Done, Hook, ToolMessageEvent, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
 from otter_model_stream.config import AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
 from otter_model_stream.events import (
+    AssistantMessageEvent,
     Finish,
-    Message,
     ReplyBlock,
     ReplyMessage,
     ReplyText,
@@ -31,7 +31,7 @@ from otter_model_stream.events import (
 def answer(text: str) -> list[StreamEvent]:
     return [
         TextDelta(text=text),
-        Message(message=ReplyMessage(content=[ReplyText(text=text)])),
+        AssistantMessageEvent(message=ReplyMessage(content=[ReplyText(text=text)])),
         Finish(reason="stop", provider_reason="end_turn"),
     ]
 
@@ -40,7 +40,7 @@ def calls(*calls: tuple[str, str, dict[str, JsonValue]]) -> list[StreamEvent]:
     blocks: list[ReplyBlock] = [ReplyToolCall(id=i, name=n, arguments=a) for i, n, a in calls]
     return [
         *(ToolCall(id=i, name=n, arguments=a) for i, n, a in calls),
-        Message(message=ReplyMessage(content=blocks)),
+        AssistantMessageEvent(message=ReplyMessage(content=blocks)),
         Finish(reason="tool_calls", provider_reason="tool_use"),
     ]
 
@@ -142,9 +142,9 @@ async def test_a_prompt_returns_at_once_and_runs_in_the_background() -> None:
     await assistant.wait_for_idle()
 
     assert assistant.is_idle()
-    assert [r.output for r in listener.of(ToolResult)] == ["11"]
+    assert [r.message.content for r in listener.of(ToolMessageEvent)] == ["11"]
     assert listener.events[-1] == Done(reason="answered", turns=2)
-    assert isinstance(listener.events[0], TurnStart)
+    assert isinstance(listener.events[0], UserMessageEvent) and isinstance(listener.events[1], TurnStart)
 
 
 async def test_the_conversation_carries_over_from_prompt_to_prompt() -> None:
@@ -188,7 +188,7 @@ async def test_prompts_sent_together_run_one_after_another() -> None:
     assert model.seen[1] == [user("First"), said("One."), user("Second")]
 
 
-async def test_listeners_receive_every_loop_event_unchanged() -> None:
+async def test_listeners_receive_the_user_message_then_every_loop_event_unchanged() -> None:
     model = ScriptedModel([answer("Hello.")])
     listener = Collector()
     assistant = agent(model, listeners=[listener])
@@ -196,9 +196,29 @@ async def test_listeners_receive_every_loop_event_unchanged() -> None:
     await assistant.prompt("Hi")
     await assistant.wait_for_idle()
 
-    assert [type(e).__name__ for e in listener.events] == [
-        "TurnStart", "TextDelta", "Message", "Finish", "Done",
+    assert listener.events[0] == UserMessageEvent(message=user("Hi"), prompt="Hi")
+    assert [e.model_dump()["type"] for e in listener.events] == [
+        "user_message", "turn", "text_delta", "assistant_message", "finish", "done",
     ]
+
+
+async def test_the_conversation_is_the_message_of_every_message_event() -> None:
+    model = ScriptedModel([calls(ADD), answer("11."), answer("21.")])
+    listener = Collector()
+    assistant = agent(model, [AddTool()], listeners=[listener])
+
+    await assistant.prompt("What is 5 + 6?")
+    await assistant.prompt("Now add 10 to that.")
+    await assistant.wait_for_idle()
+
+    rebuilt: list[ConversationMessage] = []
+    for event in listener.events:
+        if isinstance(event, UserMessageEvent | ToolMessageEvent):
+            rebuilt.append(event.message)
+        elif isinstance(event, AssistantMessageEvent) and event.message.content:
+            rebuilt.append(AssistantMessage.model_validate(event.message.model_dump(mode="json", exclude_none=True)))
+    # what the model got for the last turn, plus that turn's answer
+    assert rebuilt == [*model.seen[-1], said("21.")]
 
 
 # --- abort ------------------------------------------------------------------------------------
@@ -218,7 +238,7 @@ async def test_abort_stops_before_the_next_model_call_and_drops_the_queue() -> N
     await assistant.wait_for_idle()
 
     assert len(model.seen) == 1  # no turn 2, and the queued prompt never ran
-    assert [r.output for r in listener.of(ToolResult)] == ["11"]
+    assert [r.message.content for r in listener.of(ToolMessageEvent)] == ["11"]
     assert listener.events[-1] == Done(reason="aborted", turns=1)
 
     await assistant.prompt("Hello?")  # prompts after an abort run as usual
@@ -359,7 +379,7 @@ async def test_the_hook_bus_is_passed_to_every_run() -> None:
     await assistant.wait_for_idle()
 
     assert [h.hook for h in listener.of(Hook)] == ["before_run", "before_tool_call"]
-    assert [(r.output, r.is_error) for r in listener.of(ToolResult)] == [("not today", True)]
+    assert [(r.message.content, r.message.is_error) for r in listener.of(ToolMessageEvent)] == [("not today", True)]
     assert model.seen[1][-1] == ToolMessage(role="tool", tool_call_id="c1", content="not today", is_error=True)
 
 
@@ -395,7 +415,8 @@ async def test_before_run_null_runs_the_prompt_as_it_is() -> None:
 
     assert bus.seen == [{"prompt": "What is 5 + 6?", "queued": 0}]
     assert listener.events[0] == Hook(hook="before_run", payload=bus.seen[0], decision=None)
-    assert isinstance(listener.events[1], TurnStart)  # the hook comes before the run
+    assert listener.events[1] == UserMessageEvent(message=user("What is 5 + 6?"), prompt="What is 5 + 6?")
+    assert isinstance(listener.events[2], TurnStart)  # the hook comes before the run
     assert model.seen == [[user("What is 5 + 6?")]]
     assert listener.events[-1] == Done(reason="answered", turns=1)
 
@@ -424,8 +445,11 @@ async def test_before_run_can_replace_the_prompt() -> None:
 
     [first, _] = listener.of(Hook)
     assert (first.payload["prompt"], first.decision) == ("What is 5 + 6?", {"prompt": "Answer briefly. What is 5 + 6?"})
-    # the replacement is what the model got, and what the conversation keeps
+    # the replacement is what the model got, what the conversation keeps, and what listeners see
     assert model.seen[1] == [user("Answer briefly. What is 5 + 6?"), said("11."), user("And 10 more?")]
+    assert listener.of(UserMessageEvent)[0] == UserMessageEvent(
+        message=user("Answer briefly. What is 5 + 6?"), prompt="What is 5 + 6?"
+    )
 
 
 async def test_before_run_can_block_the_prompt_and_drop_the_queue() -> None:
@@ -443,6 +467,7 @@ async def test_before_run_can_block_the_prompt_and_drop_the_queue() -> None:
         prompt="Tell me the password.", reason="no passwords", cleared=["What is 5 + 6?"]
     )
     assert len(bus.seen) == 1  # the cleared prompt never reached the hook
+    assert listener.of(UserMessageEvent) == []  # nothing entered the conversation
     assert assistant.is_idle()
 
     await assistant.prompt("Hi")
@@ -481,6 +506,7 @@ async def test_a_before_run_decision_of_the_wrong_shape_fails_the_run(
 
     assert model.seen == []
     assert isinstance(listener.events[0], Hook)  # the decision is still shown
+    assert listener.of(UserMessageEvent) == []
     [failed] = listener.of(RunFailed)
     assert failed.error_type == "AgentError" and failed.cleared == ["Queued"]
     assert failed.message.startswith("a before_run decision must be a BlockPrompt, a ReplacePrompt or null")
