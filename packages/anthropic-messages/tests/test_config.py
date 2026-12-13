@@ -34,7 +34,8 @@ def test_a_conversation_with_tool_calls_and_thinking() -> None:
     ])
     assistant = messages[1]
     assert isinstance(assistant, AssistantMessage)
-    assert [block.type for block in assistant.blocks()] == ["thinking", "tool_use"]
+    assert not isinstance(assistant.content, str)
+    assert [block.type for block in assistant.content] == ["thinking", "tool_use"]
 
 
 @pytest.mark.parametrize(

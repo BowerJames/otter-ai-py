@@ -112,9 +112,6 @@ class UserMessage(BaseConfig):
         description="A string, or a list of text and tool_result blocks. Tool results come first."
     )
 
-    def blocks(self) -> list[TextBlock | ToolResultBlock]:
-        return [TextBlock(type="text", text=self.content)] if isinstance(self.content, str) else list(self.content)
-
 
 class AssistantMessage(BaseConfig):
     """An earlier model turn, or the start of one to continue (a prefill, as the last message)."""
@@ -123,9 +120,6 @@ class AssistantMessage(BaseConfig):
     content: str | list[AssistantBlock] = Field(
         description="A string, or a list of text, thinking, redacted_thinking and tool_use blocks."
     )
-
-    def blocks(self) -> list[TextBlock | ThinkingBlock | RedactedThinkingBlock | ToolUseBlock]:
-        return [TextBlock(type="text", text=self.content)] if isinstance(self.content, str) else list(self.content)
 
 
 Message = Annotated[UserMessage | AssistantMessage, Field(discriminator="role")]
