@@ -21,9 +21,9 @@ instructions, ready to continue any conversation with `run` (an action):
 
     component: otter_agent_loop:agent
     config:
-      model: !ref models:neutral_streamer:glm-chat
-      tools: [!ref tools:add_tool:add]
-      hooks: !ref hooks:hook_bus:add-demo        # optional
+      model: !ref model_catalog:model:glm-chat-low
+      tools: [!ref tools:add]                     # component files, each building a Tool
+      hooks: !ref hooks:demo                      # optional: one building a hook bus
       system_message: Use the add tool for arithmetic.
 
     method: run

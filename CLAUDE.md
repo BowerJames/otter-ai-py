@@ -43,39 +43,39 @@ local/
 ```
 
 - Never write local working files anywhere else in the repo.
-- Code that only exists to make runs (fake models, demo tools and handlers) goes in `scratch/`,
-  not in a package: `scripted_models.py` (`fixed_streamer`, `scripted_streamer`: models that
-  replay fixed events with no key or network), `tools.py` (`add_tool`) and `hooks.py`
-  (`block_big_numbers`, `label_result`). Scratch code is importable only under otter-dev; no
-  package or test may import it.
+- Code that only exists to make runs (fake models that replay fixed events, demo tools, hook
+  handlers) goes in `scratch/`, not in a package. Scratch code is importable only under
+  otter-dev; no package or test may import it.
 - Components, actions and scenarios are written by hand.
 - **Never run `otter-dev clean` without asking first** (`--dry-run` is fine). It removes everything
-  in `local/`: components, actions, scenarios, runs and all of `scratch/`, including the models and
-  tools above. None of it is in git, so it can't be recovered. To remove only runs, use
+  in `local/`: components, actions, scenarios, runs and all of `scratch/`. None of it is in git,
+  so it can't be recovered. To remove only runs, use
   `otter-dev runs clean`.
 
 ## Components and actions
 
 ```yaml
-# local/components/scripted_models/scripted_streamer/tour.yaml
-component: scratch.scripted_models:scripted_streamer      # a factory: <module>:<name>
+# local/components/model_catalog/model/glm-chat-low.yaml
+component: otter_model_catalog:model                      # a factory: <module>:<name>
 config:                                                   # its arguments, checked against its signature
-  streams:
-    - !ref scripted_models:fixed_streamer:hello           # another component file
-    - !component {component: scratch.scripted_models:fixed_streamer, config: {events: [...]}}
-  after_last: error
+  catalog: !ref model_catalog:catalog:zai                 # another component file, or one inline:
+  # catalog: !component {component: otter_model_catalog:catalog,
+  #                      config: {api_keys: {zai-coding-plan: !secret ZAI_CODING_API_KEY}}}
+  provider: zai-coding-plan
+  model: glm-5.4
+  thinking: low
 ```
 ```yaml
-# local/actions/scripted/ask.yaml
+# local/actions/stream/ask.yaml
 method: __call__                 # any public method, dunders included; dotted paths reach attributes
 args:                            # by name, or a list in order
   system_message: Answer briefly.
   messages: [{role: user, content: Hello}]
 ```
 ```yaml
-# local/scenarios/scripted/ask-twice.yaml
+# local/scenarios/stream/ask-twice.yaml
 actions:
-  - scripted:ask                 # an action file, named without a tag
+  - stream:ask                   # an action file, named without a tag
   - method: __call__             # or an action written here
     args: {messages: [{role: user, content: And again}]}
 ```
@@ -87,7 +87,7 @@ actions:
   inputs: a path in a config is absolute, never relative to where the command runs.
 - What a call returns decides how it is observed: awaitables are awaited, async and sync iterators
   run to the end (one item each), anything else is the result. Behaviour over time is observed by
-  repeating actions on the same instance (`-a stream:greet` three times).
+  repeating actions on the same instance (`-a stream:ask` three times).
 
 ## Run files
 
