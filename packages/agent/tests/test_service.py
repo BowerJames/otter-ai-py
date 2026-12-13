@@ -15,7 +15,6 @@ from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, Too
 from otter_model_stream.config import AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
 from otter_model_stream.events import (
     AssistantMessageEvent,
-    Finish,
     ReplyBlock,
     ReplyMessage,
     ReplyText,
@@ -31,8 +30,7 @@ from otter_model_stream.events import (
 def answer(text: str) -> list[StreamEvent]:
     return [
         TextDelta(text=text),
-        AssistantMessageEvent(message=ReplyMessage(content=[ReplyText(text=text)])),
-        Finish(reason="stop", provider_reason="end_turn"),
+        AssistantMessageEvent(message=ReplyMessage(content=[ReplyText(text=text)]), reason="stop", provider_reason="end_turn"),
     ]
 
 
@@ -40,8 +38,7 @@ def calls(*calls: tuple[str, str, dict[str, JsonValue]]) -> list[StreamEvent]:
     blocks: list[ReplyBlock] = [ReplyToolCall(id=i, name=n, arguments=a) for i, n, a in calls]
     return [
         *(ToolCall(id=i, name=n, arguments=a) for i, n, a in calls),
-        AssistantMessageEvent(message=ReplyMessage(content=blocks)),
-        Finish(reason="tool_calls", provider_reason="tool_use"),
+        AssistantMessageEvent(message=ReplyMessage(content=blocks), reason="tool_calls", provider_reason="tool_use"),
     ]
 
 
@@ -143,7 +140,7 @@ async def test_a_prompt_returns_at_once_and_runs_in_the_background() -> None:
 
     assert assistant.is_idle()
     assert [r.message.content for r in listener.of(ToolMessageEvent)] == ["11"]
-    assert listener.events[-1] == Done(reason="answered", turns=2)
+    assert (listener.events[-1], len(listener.of(TurnStart))) == (Done(reason="answered"), 2)
     assert isinstance(listener.events[0], UserMessageEvent) and isinstance(listener.events[1], TurnStart)
 
 
@@ -198,7 +195,7 @@ async def test_listeners_receive_the_user_message_then_every_loop_event_unchange
 
     assert listener.events[0] == UserMessageEvent(message=user("Hi"), prompt="Hi")
     assert [e.model_dump()["type"] for e in listener.events] == [
-        "user_message", "turn", "text_delta", "assistant_message", "finish", "done",
+        "user_message", "turn", "text_delta", "assistant_message", "done",
     ]
 
 
@@ -240,7 +237,7 @@ async def test_abort_stops_before_the_next_model_call_and_drops_the_queue() -> N
     assert len(model.seen) == 1  # no turn 2, and the queued prompt never ran
     assert [r.message.content for r in listener.of(ToolMessageEvent)] == ["11"]
     assert listener.events[-2:] == [  # the dropped prompt is reported once the aborted run has ended
-        Done(reason="aborted", turns=1),
+        Done(reason="aborted"),
         PromptsDropped(reason="aborted", prompts=["Now add 10 to that."]),
     ]
 
@@ -279,7 +276,7 @@ async def test_prompts_sent_after_an_abort_run_once_the_dropped_ones_are_reporte
 
     kinds = [e.model_dump()["type"] for e in listener.events if not isinstance(e, Hook)]
     assert kinds[kinds.index("done"):] == [
-        "done", "prompts_dropped", "user_message", "turn", "text_delta", "assistant_message", "finish", "done",
+        "done", "prompts_dropped", "user_message", "turn", "text_delta", "assistant_message", "done",
     ]
     assert listener.of(PromptsDropped) == [PromptsDropped(reason="aborted", prompts=["Queued"])]
     assert [e.prompt for e in listener.of(UserMessageEvent)] == ["What is 5 + 6?", "Hello?"]
@@ -385,7 +382,7 @@ async def test_a_listener_that_raises_is_logged_and_skipped(caplog: pytest.LogCa
         await assistant.prompt("Hi")
         await assistant.wait_for_idle()
 
-    assert listener.events[-1] == Done(reason="answered", turns=1)
+    assert (listener.events[-1], len(listener.of(TurnStart))) == (Done(reason="answered"), 1)
     assert len(caplog.records) == len(listener.events)  # one log per event the broken listener missed
 
 
@@ -445,7 +442,7 @@ async def test_before_run_null_runs_the_prompt_as_it_is() -> None:
     assert listener.events[1] == UserMessageEvent(message=user("What is 5 + 6?"), prompt="What is 5 + 6?")
     assert isinstance(listener.events[2], TurnStart)  # the hook comes before the run
     assert model.seen == [[user("What is 5 + 6?")]]
-    assert listener.events[-1] == Done(reason="answered", turns=1)
+    assert (listener.events[-1], len(listener.of(TurnStart))) == (Done(reason="answered"), 1)
 
 
 async def test_before_run_sees_how_many_prompts_are_still_queued() -> None:

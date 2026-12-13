@@ -1,10 +1,10 @@
 """The package's output contract: the neutral events `service.stream` yields, whatever the protocol.
 
 A stream yields, in order of arrival, any number of TextDelta, ReasoningDelta and ToolCallDelta
-events; then one ToolCall per complete tool call; then one AssistantMessageEvent holding the whole
-turn; then exactly one Finish. Each event serializes to one line of JSON with
-`event.model_dump_json()`; its `type` names it (`text_delta`, `reasoning_delta`, `tool_call_delta`,
-`tool_call`, `assistant_message`, `finish`).
+events; then one ToolCall per complete tool call; then exactly one AssistantMessageEvent, always
+last: the whole turn, why it ended and its token usage. Each event serializes to one line of JSON
+with `event.model_dump_json()`; its `type` names it (`text_delta`, `reasoning_delta`,
+`tool_call_delta`, `tool_call`, `assistant_message`).
 
 AssistantMessageEvent.message has the shape of an assistant message in a stream config, so
 continuing a conversation is: append it to `messages`, then add a tool message per tool call.
@@ -16,7 +16,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 __all__ = [
     "AssistantMessageEvent",
-    "Finish",
     "ReasoningDelta",
     "ReplyMessage",
     "ReplyReasoning",
@@ -101,12 +100,6 @@ class ReplyMessage(_Event):
     content: list[ReplyBlock]
 
 
-class AssistantMessageEvent(_Event):
-    """The whole turn, as the assistant message it adds to the conversation. Copy `message` into
-    the next config to continue the conversation."""
-
-    type: Literal["assistant_message"] = "assistant_message"
-    message: ReplyMessage
 
 
 class Usage(_Event):
@@ -119,15 +112,18 @@ class Usage(_Event):
     reasoning_tokens: int | None = Field(default=None, description="Generated tokens spent reasoning, if reported.")
 
 
-class Finish(_Event):
-    """The end of the stream. Always the last event."""
+class AssistantMessageEvent(_Event):
+    """The whole turn, as the assistant message it adds to the conversation, with why it ended and
+    what it cost. Always the last event. Copy `message` into the next config to continue the
+    conversation."""
 
-    type: Literal["finish"] = "finish"
+    type: Literal["assistant_message"] = "assistant_message"
+    message: ReplyMessage
     reason: FinishReason = Field(description="Why generation stopped, the same for every protocol.")
     provider_reason: str | None = Field(description="The protocol's own value, e.g. end_turn or tool_use.")
-    usage: Usage | None = Field(default=None, description="Token usage, if the API reported it.")
+    usage: Usage | None = Field(default=None, description="This turn's token usage, if the API reported it.")
 
 
 StreamEvent = Annotated[
-    TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | AssistantMessageEvent | Finish, Field(discriminator="type")
+    TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | AssistantMessageEvent, Field(discriminator="type")
 ]

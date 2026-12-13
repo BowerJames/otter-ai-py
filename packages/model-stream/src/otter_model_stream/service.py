@@ -15,8 +15,9 @@ its own to declare (agent-loop's `Model` is a callable); this package only provi
 """
 
 import json
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Annotated
 
 from pydantic import Field, JsonValue, TypeAdapter, ValidationError
@@ -41,7 +42,6 @@ from otter_model_stream.config import (
 )
 from otter_model_stream.events import (
     AssistantMessageEvent,
-    Finish,
     FinishReason,
     ReasoningDelta,
     ReplyBlock,
@@ -106,9 +106,8 @@ class NeutralStreamer:
             async with aclosing(
                 streamer(system_message=system_message, messages=chat_messages, tools=chat_tools)
             ) as chat_events:
-                async for chat_event in chat_events:
-                    if (event := _from_chat(chat_event)) is not None:
-                        yield event
+                async for event in _turn(_from_chat(raw) async for raw in chat_events):
+                    yield event
         else:
             anthropic_messages = _convert(
                 _ANTHROPIC_MESSAGES, _anthropic_messages(list(messages)), "anthropic-messages messages"
@@ -117,8 +116,8 @@ class NeutralStreamer:
             async with aclosing(
                 streamer(system_message=system_message, messages=anthropic_messages, tools=anthropic_tools)
             ) as anthropic_events:
-                async for anthropic_event in anthropic_events:
-                    yield _from_anthropic(anthropic_event)
+                async for event in _turn(_from_anthropic(raw) async for raw in anthropic_events):
+                    yield event
 
     async def aclose(self) -> None:
         """Close the streamer, and with it its SDK client."""
@@ -133,6 +132,34 @@ def neutral_streamer(
 ) -> NeutralStreamer:
     """A model that streams turns of the neutral conversation through `streamer`'s protocol."""
     return NeutralStreamer(streamer)
+
+
+@dataclass(frozen=True)
+class _Ending:
+    """How a protocol's turn ended: it becomes part of the turn's AssistantMessageEvent."""
+
+    reason: FinishReason
+    provider_reason: str | None
+    usage: Usage | None
+
+
+_Mapped = StreamEvent | ReplyMessage | _Ending | None
+
+
+async def _turn(mapped: AsyncIterator[_Mapped]) -> AsyncGenerator[StreamEvent]:
+    """Pass the mapped events on, holding the protocol's whole message until its finish, which
+    both protocols send last; together they are the turn's AssistantMessageEvent."""
+    reply: ReplyMessage | None = None
+    async for item in mapped:
+        if isinstance(item, ReplyMessage):
+            reply = item
+        elif isinstance(item, _Ending):
+            if reply is not None:
+                yield AssistantMessageEvent(
+                    message=reply, reason=item.reason, provider_reason=item.provider_reason, usage=item.usage
+                )
+        elif item is not None:
+            yield item
 
 
 def _convert[T](adapter: TypeAdapter[list[T]], value: list[JsonValue], what: str) -> list[T]:
@@ -196,7 +223,7 @@ def _chat_assistant(message: AssistantMessage) -> JsonObject:
     return reply
 
 
-def _from_chat(event: cc_events.StreamEvent) -> StreamEvent | None:
+def _from_chat(event: cc_events.StreamEvent) -> _Mapped:
     match event:
         case cc_events.TextDelta(text=text):
             return TextDelta(text=text)
@@ -216,9 +243,9 @@ def _from_chat(event: cc_events.StreamEvent) -> StreamEvent | None:
                 ReplyToolCall(id=call.id, name=call.function.name, arguments=call.function.arguments)
                 for call in reply.tool_calls or []
             )
-            return AssistantMessageEvent(message=ReplyMessage(content=blocks))
+            return ReplyMessage(content=blocks)
         case cc_events.Finish(reason=reason, usage=usage):
-            return Finish(
+            return _Ending(
                 reason=CHAT_FINISH.get(reason or "", "other"),
                 provider_reason=reason,
                 usage=(
@@ -308,7 +335,7 @@ def _input(call: ToolCallBlock) -> JsonValue:
     return parsed
 
 
-def _from_anthropic(event: am_events.StreamEvent) -> StreamEvent:
+def _from_anthropic(event: am_events.StreamEvent) -> _Mapped:
     match event:
         case am_events.TextDelta(text=text):
             return TextDelta(text=text)
@@ -332,9 +359,9 @@ def _from_anthropic(event: am_events.StreamEvent) -> StreamEvent:
                         blocks.append(ReplyReasoning(protocol="anthropic-messages", encrypted=data))
                     case am_events.ReplyToolUse():
                         blocks.append(ReplyToolCall(id=block.id, name=block.name, arguments=block.input))
-            return AssistantMessageEvent(message=ReplyMessage(content=blocks))
+            return ReplyMessage(content=blocks)
         case am_events.Finish(reason=reason, usage=usage):
-            return Finish(
+            return _Ending(
                 reason=ANTHROPIC_FINISH.get(reason or "", "other"),
                 provider_reason=reason,
                 usage=_anthropic_usage(usage) if usage is not None else None,

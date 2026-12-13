@@ -1,10 +1,11 @@
 """The package's output contract: what `service.run` yields.
 
-A run yields, for each model turn: a TurnStart, then the model's own model-stream events
-unchanged (text_delta, reasoning_delta, tool_call_delta, tool_call, assistant_message, finish),
-then one ToolMessageEvent per tool call, in the order the model made them. With a hook bus, each
-ToolMessageEvent comes after its call's Hook events: `before_tool_call`, then `tool_result` (not
-for a blocked call). It ends with a Done, always last.
+A run yields, for each model turn: a TurnStart, then the model's own model-stream events unchanged
+(text_delta, reasoning_delta, tool_call_delta, tool_call, then assistant_message, which carries the
+turn's usage), then one ToolMessageEvent per tool call, in the order the model made them. With a
+hook bus, each ToolMessageEvent comes after its call's Hook events: `before_tool_call`, then
+`tool_result` (not for a blocked call). It ends with a Done, always last, saying why the run ended.
+Its turns are the TurnStart events; its usage is the sum of its assistant_message events' usage.
 
 The conversation a run builds is its input, then the `message` of each turn's
 `assistant_message` (unless its content is empty) and of each `tool_message`, in order.
@@ -17,12 +18,10 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from otter_model_stream.config import ToolMessage
 from otter_model_stream.events import (
     AssistantMessageEvent,
-    Finish,
     ReasoningDelta,
     TextDelta,
     ToolCall,
     ToolCallDelta,
-    Usage,
 )
 
 __all__ = ["Done", "Hook", "ToolMessageEvent", "TurnStart"]
@@ -72,12 +71,10 @@ class Done(_Event):
             "aborted: the run's abort event was set before a model call."
         )
     )
-    turns: int = Field(ge=0, description="Model turns taken; 0 if aborted before the first.")
-    usage: Usage | None = Field(default=None, description="Token usage summed over every turn that reported it.")
 
 
 LoopEvent = Annotated[
-    TurnStart | TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | AssistantMessageEvent | Finish
+    TurnStart | TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | AssistantMessageEvent
     | Hook | ToolMessageEvent | Done,
     Field(discriminator="type"),
 ]

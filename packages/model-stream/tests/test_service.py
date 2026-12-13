@@ -17,7 +17,6 @@ from otter_chat_completions.service import ChatCompletionsStreamer
 from otter_model_stream.config import AssistantMessage, Message as ConversationEntry, Tool, ToolMessage, UserMessage
 from otter_model_stream.events import (
     AssistantMessageEvent,
-    Finish,
     ReasoningDelta,
     ReplyReasoning,
     ReplyToolCall,
@@ -107,10 +106,9 @@ async def test_chat_completions_stream_becomes_neutral_events() -> None:
     assert blocks[0].text == "".join(event.text for event in of(events, ReasoningDelta))
     replied = [(block.id, block.arguments) for block in blocks if isinstance(block, ReplyToolCall)]
     assert replied == [(call.id, call.arguments) for call in calls]
-    assert events[-2] is message
-    finish = events[-1]
-    assert isinstance(finish, Finish)
-    assert (finish.reason, finish.provider_reason) == ("tool_calls", "tool_calls")
+    assert events[-1] is message  # the turn's last event: the message, why it ended, and its usage
+    assert (message.reason, message.provider_reason) == ("tool_calls", "tool_calls")
+    assert message.usage is not None and message.usage.output_tokens > 0
     assert bodies[0]["tools"][0]["function"]["name"] == "get_weather"
 
 
@@ -119,9 +117,9 @@ async def test_anthropic_stream_becomes_neutral_events() -> None:
     calls = of(events, ToolCall)
     assert calls and all(isinstance(call.arguments, dict) for call in calls)
     assert of(events, ToolCallDelta)
-    finish = events[-1]
-    assert isinstance(finish, Finish)
-    assert (finish.reason, finish.provider_reason) == ("tool_calls", "tool_use")
+    message = events[-1]
+    assert isinstance(message, AssistantMessageEvent)
+    assert (message.reason, message.provider_reason) == ("tool_calls", "tool_use")
 
 
 async def test_anthropic_reasoning_keeps_its_signature() -> None:
@@ -134,10 +132,10 @@ async def test_anthropic_reasoning_keeps_its_signature() -> None:
 
 async def test_anthropic_usage_counts_the_whole_prompt() -> None:
     events = await collect_turn(anthropic_model("zai_cache_read.sse", []), messages=HI)
-    finish = events[-1]
-    assert isinstance(finish, Finish) and finish.usage is not None
-    assert finish.usage.cache_read_tokens == 4416
-    assert finish.usage.input_tokens == 53 + 4416
+    message = events[-1]
+    assert isinstance(message, AssistantMessageEvent) and message.usage is not None
+    assert message.usage.cache_read_tokens == 4416
+    assert message.usage.input_tokens == 53 + 4416
 
 
 def _expected_anthropic(reply: dict[str, Any]) -> list[dict[str, Any]]:
@@ -310,9 +308,8 @@ async def test_chat_completions_streamer_speaks_the_neutral_conversation() -> No
     ]
     assert sent["tools"] == [{"type": "function", "function": WEATHER}]
     assert any(isinstance(event, TextDelta) for event in events)
-    assert isinstance(events[-1], Finish)
     replies = [event for event in events if isinstance(event, AssistantMessageEvent)]
-    assert len(replies) == 1
+    assert len(replies) == 1 and events[-1] is replies[0]
 
 
 async def test_anthropic_streamer_speaks_the_neutral_conversation() -> None:
@@ -333,7 +330,7 @@ async def test_anthropic_streamer_speaks_the_neutral_conversation() -> None:
     ]
     (reply,) = [event for event in events if isinstance(event, AssistantMessageEvent)]
     assert any(isinstance(block, ReplyToolCall) for block in reply.message.content)
-    assert isinstance(events[-1], Finish)
+    assert events[-1] is reply
 
 
 async def test_no_system_message_is_sent_as_none() -> None:

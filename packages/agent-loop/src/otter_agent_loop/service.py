@@ -47,7 +47,7 @@ from otter_agent_loop.interfaces import (
 )
 from otter_core.errors import OtterError
 from otter_model_stream.config import AssistantMessage, ToolCallBlock, ToolMessage
-from otter_model_stream.events import AssistantMessageEvent, Finish, ReplyMessage, Usage
+from otter_model_stream.events import AssistantMessageEvent, ReplyMessage
 
 __all__ = ["AgentLoopError", "run"]
 
@@ -74,11 +74,10 @@ async def run(
     by_name = _by_name(tools)
     definitions = [tool.definition for tool in tools]
     conversation = list(messages)
-    usages: list[Usage] = []
 
     for turn in range(1, limits.max_turns + 1):
         if abort is not None and abort.is_set():
-            yield Done(reason="aborted", turns=turn - 1, usage=_total(usages))
+            yield Done(reason="aborted")
             return
         yield TurnStart(turn=turn)
         reply: ReplyMessage | None = None
@@ -89,8 +88,6 @@ async def run(
                 yield event
                 if isinstance(event, AssistantMessageEvent):
                     reply = event.message
-                elif isinstance(event, Finish) and event.usage is not None:
-                    usages.append(event.usage)
         if reply is None:
             raise AgentLoopError(f"turn {turn}: the model's stream ended without an assistant_message event")
 
@@ -100,7 +97,7 @@ async def run(
             conversation.append(assistant)
             calls = assistant.tool_calls()
         if not calls:
-            yield Done(reason="answered", turns=turn, usage=_total(usages))
+            yield Done(reason="answered")
             return
 
         for emitted, result in await _call_all(calls, by_name, limits, hooks):
@@ -109,7 +106,7 @@ async def run(
             yield result
             conversation.append(result.message)
 
-    yield Done(reason="max_turns", turns=limits.max_turns, usage=_total(usages))
+    yield Done(reason="max_turns")
 
 
 
@@ -215,20 +212,3 @@ def _parsed(arguments: dict[str, JsonValue] | str) -> JsonValue:
         return arguments
     return parsed
 
-
-def _total(usages: Sequence[Usage]) -> Usage | None:
-    """Usage summed over turns; an optional count is summed over the turns that reported it."""
-    if not usages:
-        return None
-
-    def optional(counts: list[int | None]) -> int | None:
-        given = [count for count in counts if count is not None]
-        return sum(given) if given else None
-
-    return Usage(
-        input_tokens=sum(usage.input_tokens for usage in usages),
-        output_tokens=sum(usage.output_tokens for usage in usages),
-        cache_read_tokens=optional([usage.cache_read_tokens for usage in usages]),
-        cache_write_tokens=optional([usage.cache_write_tokens for usage in usages]),
-        reasoning_tokens=optional([usage.reasoning_tokens for usage in usages]),
-    )

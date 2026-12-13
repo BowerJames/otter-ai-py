@@ -20,7 +20,6 @@ from otter_anthropic_messages.service import AnthropicMessagesStreamer
 from otter_model_stream.config import AssistantMessage, ToolMessage, UserMessage
 from otter_model_stream.events import (
     AssistantMessageEvent,
-    Finish,
     ReplyBlock,
     ReplyMessage,
     ReplyText,
@@ -42,8 +41,9 @@ ASK = [UserMessage(role="user", content="Is it warmer in Paris or Tokyo?")]
 def answer(text: str, usage: Usage | None = None) -> list[StreamEvent]:
     return [
         TextDelta(text=text),
-        AssistantMessageEvent(message=ReplyMessage(content=[ReplyText(text=text)])),
-        Finish(reason="stop", provider_reason="end_turn", usage=usage),
+        AssistantMessageEvent(
+            message=ReplyMessage(content=[ReplyText(text=text)]), reason="stop", provider_reason="end_turn", usage=usage
+        ),
     ]
 
 
@@ -51,8 +51,9 @@ def calls(*calls: tuple[str, str, dict[str, JsonValue] | str], usage: Usage | No
     blocks: list[ReplyBlock] = [ReplyToolCall(id=i, name=n, arguments=a) for i, n, a in calls]
     return [
         *(ToolCall(id=i, name=n, arguments=a) for i, n, a in calls),
-        AssistantMessageEvent(message=ReplyMessage(content=blocks)),
-        Finish(reason="tool_calls", provider_reason="tool_use", usage=usage),
+        AssistantMessageEvent(
+            message=ReplyMessage(content=blocks), reason="tool_calls", provider_reason="tool_use", usage=usage
+        ),
     ]
 
 
@@ -136,9 +137,9 @@ async def test_a_turn_without_tool_calls_answers() -> None:
 
     assert isinstance(events[0], TurnStart) and events[0].turn == 1
     assert TextDelta(text="Tokyo.") in events  # the model's own events pass through unchanged
-    assert of(events, AssistantMessageEvent) == [AssistantMessageEvent(message=ReplyMessage(content=[ReplyText(text="Tokyo.")]))]
+    assert of(events, AssistantMessageEvent) == answer("Tokyo.")[1:]
     assert model.seen == [list(ASK)]
-    assert events[-1] == Done(reason="answered", turns=1)
+    assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 1)
     assert model.tools_seen == [["get_weather"]]
 
 
@@ -165,7 +166,7 @@ async def test_tool_calls_are_run_and_sent_back() -> None:
     assert [type(e).__name__ for e in events if isinstance(e, TurnStart | ToolMessageEvent | Done)] == [
         "TurnStart", "ToolMessageEvent", "ToolMessageEvent", "TurnStart", "Done",
     ]
-    assert events[-1] == Done(reason="answered", turns=2)
+    assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 2)
 
 
 async def test_failures_go_back_to_the_model_as_errors() -> None:
@@ -186,7 +187,7 @@ async def test_failures_go_back_to_the_model_as_errors() -> None:
         ("the tool timed out after 0.05 seconds", True),
     ]
     assert all(isinstance(m, ToolMessage) and m.is_error for m in model.seen[1][2:])
-    assert events[-1] == Done(reason="answered", turns=2)
+    assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 2)
 
 
 async def test_calls_run_concurrently_up_to_the_limit_and_keep_their_order() -> None:
@@ -212,20 +213,20 @@ async def test_max_turns_stops_the_run() -> None:
     model = ScriptedModel([calls(("c1", "get_weather", {"city": "Paris"})), calls(("c2", "get_weather", {"city": "Paris"}))])
     events = await collect(model, [weather_tool()], Limits(max_turns=2))
 
-    assert events[-1] == Done(reason="max_turns", turns=2)
+    assert (events[-1], len(of(events, TurnStart))) == (Done(reason="max_turns"), 2)
     assert len(model.seen) == 2
     assert [m.role for m in model.seen[1]] == ["user", "assistant", "tool"]
     assert [r.message.tool_call_id for r in of(events, ToolMessageEvent)] == ["c1", "c2"]  # turn 2's call still ran
 
 
-async def test_usage_is_summed_over_turns() -> None:
-    model = ScriptedModel([
-        calls(("c1", "get_weather", {"city": "Paris"}), usage=Usage(input_tokens=100, output_tokens=10, cache_read_tokens=80)),
-        answer("ok", usage=Usage(input_tokens=130, output_tokens=5, reasoning_tokens=3)),
-    ])
-    done = (await collect(model, [weather_tool()]))[-1]
-    assert isinstance(done, Done)
-    assert done.usage == Usage(input_tokens=230, output_tokens=15, cache_read_tokens=80, reasoning_tokens=3)
+async def test_each_turns_usage_comes_on_its_assistant_message() -> None:
+    first = Usage(input_tokens=100, output_tokens=10, cache_read_tokens=80)
+    second = Usage(input_tokens=130, output_tokens=5, reasoning_tokens=3)
+    model = ScriptedModel([calls(("c1", "get_weather", {"city": "Paris"}), usage=first), answer("ok", usage=second)])
+    events = await collect(model, [weather_tool()])
+
+    assert [event.usage for event in of(events, AssistantMessageEvent)] == [first, second]
+    assert events[-1] == Done(reason="answered")
 
 
 async def test_a_tool_that_raises_stops_the_run() -> None:
@@ -378,7 +379,7 @@ async def test_tool_names_must_be_unique() -> None:
 
 
 async def test_a_turn_must_end_with_a_message_event() -> None:
-    model = ScriptedModel([[TextDelta(text="hi"), Finish(reason="stop", provider_reason="stop")]])
+    model = ScriptedModel([[TextDelta(text="hi")]])
     with pytest.raises(AgentLoopError, match="turn 1: the model's stream ended without an assistant_message event"):
         await collect(model, [])
 
@@ -392,7 +393,7 @@ async def test_a_plain_async_function_is_a_model() -> None:
 
     events = await collect(model, [weather_tool()])
     assert [e.text for e in of(events, TextDelta)] == ["1 message, 1 tool"]
-    assert events[-1] == Done(reason="answered", turns=1)
+    assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 1)
 
 
 async def test_stopping_early_closes_the_model_stream() -> None:
@@ -420,7 +421,7 @@ def stop_tool(event: asyncio.Event) -> FunctionTool:
 async def test_an_abort_event_that_is_never_set_changes_nothing() -> None:
     model = ScriptedModel([calls(("c1", "get_weather", {"city": "Paris"})), answer("Rainy.")])
     events = await collect(model, [weather_tool()], abort=asyncio.Event())
-    assert events[-1] == Done(reason="answered", turns=2)
+    assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 2)
     assert len(model.seen) == 2
 
 
@@ -430,7 +431,7 @@ async def test_an_abort_set_before_the_run_stops_it_before_the_model_is_called()
     model = ScriptedModel([answer("never")])
     events = await collect(model, [weather_tool()], abort=abort)
 
-    assert events == [Done(reason="aborted", turns=0)]
+    assert events == [Done(reason="aborted")]  # no turn started
     assert model.seen == []
     assert abort.is_set()  # the loop never clears it
 
@@ -448,7 +449,8 @@ async def test_an_abort_set_by_a_tool_stops_the_run_before_the_next_model_call()
     assert [type(e).__name__ for e in events if isinstance(e, TurnStart | ToolMessageEvent | Done)] == [
         "TurnStart", "ToolMessageEvent", "ToolMessageEvent", "Done",
     ]
-    assert events[-1] == Done(reason="aborted", turns=1, usage=usage)
+    assert (events[-1], len(of(events, TurnStart))) == (Done(reason="aborted"), 1)
+    assert of(events, AssistantMessageEvent)[0].usage == usage  # the finished turn's usage is reported
     # every call made has its result: the conversation can be continued
     assert [(r.message.tool_call_id, r.message.content) for r in of(events, ToolMessageEvent)] == [("c1", "Paris: 14 °C, light rain"), ("c2", "Stopping.")]
 
@@ -468,7 +470,7 @@ async def test_an_abort_set_during_a_stream_waits_for_that_turns_tool_calls() ->
     events = await collect(model, [tool], abort=abort)
     assert tool.received == [{"city": "Paris"}]
     assert [r.message.content for r in of(events, ToolMessageEvent)] == ["Paris: 14 °C, light rain"]
-    assert events[-1] == Done(reason="aborted", turns=1)
+    assert (events[-1], len(of(events, TurnStart))) == (Done(reason="aborted"), 1)
 
 
 async def test_an_abort_set_during_the_answering_turn_still_answers() -> None:
@@ -482,7 +484,7 @@ async def test_an_abort_set_during_the_answering_turn_still_answers() -> None:
             yield event
 
     events = await collect(model, [], abort=abort)
-    assert events[-1] == Done(reason="answered", turns=1)
+    assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 1)
 
 
 async def test_an_abort_event_stays_set_for_later_runs() -> None:
@@ -492,8 +494,8 @@ async def test_an_abort_event_stays_set_for_later_runs() -> None:
 
     first = await collect(model, tools, abort=abort)
     again = await collect(model, tools, abort=abort)
-    assert first[-1] == Done(reason="aborted", turns=1)
-    assert again[-1] == Done(reason="aborted", turns=0)  # still set: the caller owns it
+    assert (first[-1], len(of(first, TurnStart))) == (Done(reason="aborted"), 1)
+    assert (again[-1], len(of(again, TurnStart))) == (Done(reason="aborted"), 0)  # still set: the caller owns it
     assert len(model.seen) == 1
 
 
@@ -526,4 +528,5 @@ async def test_runs_model_streams_model() -> None:
     tool_results = bodies[1]["messages"][2]
     assert tool_results["role"] == "user"
     assert [block["type"] for block in tool_results["content"]] == ["tool_result", "tool_result"]
-    assert events[-1] == Done(reason="answered", turns=2, usage=of(events, Done)[0].usage)
+    assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 2)
+    assert all(event.usage is not None for event in of(events, AssistantMessageEvent))
