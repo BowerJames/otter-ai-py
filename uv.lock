@@ -8,7 +8,7 @@ resolution-markers = [
 
 [manifest]
 members = [
-    "otter-agent",
+    "otter-agent-core",
     "otter-agent-loop",
     "otter-anthropic-messages",
     "otter-chat-completions",
@@ -636,9 +636,9 @@ wheels = [
 ]
 
 [[package]]
-name = "otter-agent"
+name = "otter-agent-core"
 version = "0.1.0"
-source = { editable = "packages/agent" }
+source = { editable = "packages/agent-core" }
 dependencies = [
     { name = "otter-agent-loop" },
     { name = "otter-core" },

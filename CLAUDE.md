@@ -133,11 +133,11 @@ of them. Explore with jq (a system tool, installed here; not managed by uv), e.g
 ## Factories
 
 ```python
-def agent(
+def agent_core(
     model: Annotated[Model, Field(description="A model: anything that streams a turn when called.")],
     tools: Annotated[list[Tool], Field(description="Tools.")] = [],
     limits: Annotated[Limits, Field(description="...")] = Limits(),
-) -> Agent: ...
+) -> AgentCore: ...
 ```
 
 - Factories are plain functions defined in the package's `service.py` and exported from its
@@ -147,7 +147,7 @@ def agent(
   interface.
 - Everything a factory needs comes through its parameters (model-catalog's `catalog` takes API keys
   as `api_keys: {provider: !secret NAME}`), never from the working folder or the environment.
-- Check that what you are given fits your interface when you build (agent checks the model
+- Check that what you are given fits your interface when you build (agent-core checks the model
   is callable), with an `OtterError` that says what was wrong.
 - A factory may be async. Instances may have `aclose()`/`close()`; otter-dev calls it at the end.
 
@@ -201,11 +201,11 @@ packages/
 │              neutral; the reference for package data (providers/ by hand, models/ generated)
 ├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; owns the Model,
 │              Tool and HookBus interfaces (interfaces.py); no factory: `service.run` is the
-│              loop (`abort`: an asyncio.Event checked before each model call), used by agent
+│              loop (`abort`: an asyncio.Event checked before each model call), used by agent-core
 ├── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
 │              name, run in order, first decision wins)
-└── agent/     otter-agent    a persistent agent over agent-loop: `agent` keeps a conversation and runs
-               each prompt in the background (`prompt`, `is_idle`, `wait_for_idle`, `abort`,
+└── agent-core/  otter-agent-core  a persistent agent over agent-loop: `agent_core` keeps a
+               conversation and runs each prompt in the background (`prompt`, `is_idle`, `wait_for_idle`, `abort`,
                `add_listener`); listeners receive a `user_message` as each prompt enters the
                conversation, every loop event, a RunFailed if a run raises, a PromptBlocked if
                `before_run` blocks a prompt, and a PromptsDropped for queued prompts that will
@@ -220,13 +220,13 @@ A tool is what agent-loop's `Tool` protocol describes: a `definition` for the mo
 A component that offers hook points takes an optional hook bus and emits on it:
 `await hooks.emit(name, payload)` returns a decision (a JSON object) or None for no change. The
 emitter names its hook points and defines their payloads and decisions; it declares a `HookBus`
-Protocol in its own `interfaces.py` and yields an event per emit so runs show them (agent:
+Protocol in its own `interfaces.py` and yields an event per emit so runs show them (agent-core:
 `before_run` may replace or block a prompt; agent-loop: `before_tool_call` may block a call,
-`tool_result` may replace the result). One bus can serve several emitters: the agent passes its bus
+`tool_result` may replace the result). One bus can serve several emitters: agent-core passes its bus
 on to the loop.
 
 An event that adds a message to the conversation is named by the message's role and carries it
-as it was added, in `message`: `user_message` (agent), `assistant_message` (model-stream; it ends
+as it was added, in `message`: `user_message` (agent-core), `assistant_message` (model-stream; it ends
 the turn, with the finish reason and the turn's usage, and its `message` is null for a turn with
 no content), `tool_message` (agent-loop). Each `message` is the conversation's own type, so the
 conversation is the `message` of each, in order, nulls left out. Deltas are `text_delta`,

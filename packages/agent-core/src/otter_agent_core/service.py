@@ -3,7 +3,7 @@
 The agent keeps a conversation and runs agent-loop's loop on it, one prompt at a time, in the
 background:
 
-    assistant = agent(model, tools, system_message=..., listeners=[listener])
+    assistant = agent_core(model, tools, system_message=..., listeners=[listener])
     await assistant.prompt("What is 5 + 6?")      # returns at once; the run goes on
     await assistant.prompt("Now add 10 to that.")  # queued: it runs once the first has finished
     await assistant.wait_for_idle()                # both have run
@@ -35,7 +35,7 @@ In a scenario:
     components:
       log: !component {factory: scratch.listeners:log_listener, config: {name: log}}
       assistant: !component
-        factory: otter_agent:agent
+        factory: otter_agent_core:agent_core
         config:
           model: !ref model_catalog:model:glm-chat-low
           tools: [!ref tools:add]
@@ -55,8 +55,8 @@ from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, ValidationError
 
-from otter_agent.events import AgentEvent, PromptBlocked, PromptsDropped, RunFailed, UserMessageEvent
-from otter_agent.interfaces import BEFORE_RUN, BlockPrompt, HookBus, Listener, ReplacePrompt
+from otter_agent_core.events import AgentCoreEvent, PromptBlocked, PromptsDropped, RunFailed, UserMessageEvent
+from otter_agent_core.interfaces import BEFORE_RUN, BlockPrompt, HookBus, Listener, ReplacePrompt
 from otter_agent_loop.config import Limits
 from otter_agent_loop.events import Hook, ToolMessageEvent
 from otter_agent_loop.interfaces import ConversationMessage, Model, Tool
@@ -67,12 +67,12 @@ from otter_model_stream.conversation import AssistantMessage, ToolMessage, UserM
 from otter_model_stream.conversation import Message as ConversationItem
 from otter_model_stream.events import AssistantMessageEvent
 
-__all__ = ["Agent", "AgentError", "agent"]
+__all__ = ["AgentCore", "AgentCoreError", "agent_core"]
 
 logger = logging.getLogger(__name__)
 
 
-class AgentError(OtterError):
+class AgentCoreError(OtterError):
     """The agent was given something it can't work with."""
 
 
@@ -83,7 +83,7 @@ class _Subscription:
         self.listener = listener
 
 
-class Agent:
+class AgentCore:
     """A conversation, the loop's parts to continue it, a queue of prompts and the listeners to tell."""
 
     def __init__(
@@ -98,20 +98,20 @@ class Agent:
         listeners: Sequence[Listener] = (),
     ) -> None:
         if not callable(model):
-            raise AgentError(f"the model must be callable, not {type(model).__name__}")
+            raise AgentCoreError(f"the model must be callable, not {type(model).__name__}")
         names: set[str] = set()
         for tool in tools:
             given: object = tool  # the runtime guard: a component may be anything
             if not (callable(given) and hasattr(given, "definition")):
-                raise AgentError(f"a tool must be callable and have a definition, not {type(given).__name__}")
+                raise AgentCoreError(f"a tool must be callable and have a definition, not {type(given).__name__}")
             if tool.definition.name in names:
-                raise AgentError(f"two tools are named {tool.definition.name!r}; tool names must be unique")
+                raise AgentCoreError(f"two tools are named {tool.definition.name!r}; tool names must be unique")
             names.add(tool.definition.name)
         if hooks is not None and not callable(getattr(hooks, "emit", None)):
-            raise AgentError(f"the hooks must be a hook bus with an emit method, not {type(hooks).__name__}")
+            raise AgentCoreError(f"the hooks must be a hook bus with an emit method, not {type(hooks).__name__}")
         for listener in listeners:
             if not callable(listener):
-                raise AgentError(f"a listener must be callable, not {type(listener).__name__}")
+                raise AgentCoreError(f"a listener must be callable, not {type(listener).__name__}")
         _check_start(list(messages))
         self.model = model
         self.tools = list(tools)
@@ -242,11 +242,11 @@ class Agent:
             return shape.model_validate(decision)
         except ValidationError as exc:
             problems = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'decision'}: {e['msg']}" for e in exc.errors())
-            raise AgentError(
+            raise AgentCoreError(
                 f"a {BEFORE_RUN} decision must be a BlockPrompt, a ReplacePrompt or null: {problems}"
             ) from None
 
-    async def _emit(self, event: AgentEvent) -> None:
+    async def _emit(self, event: AgentCoreEvent) -> None:
         for subscription in list(self._subscriptions):
             try:
                 await subscription.listener(event)
@@ -258,13 +258,13 @@ def _check_start(messages: list[ConversationMessage]) -> None:
     try:
         check_conversation(messages, [])
     except ValueError as exc:
-        raise AgentError(f"the starting conversation: {exc}") from exc
+        raise AgentCoreError(f"the starting conversation: {exc}") from exc
     last = messages[-1] if messages else None
     if isinstance(last, AssistantMessage) and last.tool_calls():
-        raise AgentError("the starting conversation ends with tool calls that have no results")
+        raise AgentCoreError("the starting conversation ends with tool calls that have no results")
 
 
-def agent(
+def agent_core(
     model: Annotated[Model, Field(description="A model component: anything that streams a turn when called.")],
     tools: Annotated[list[Tool], Field(description="Tool components; their names must be unique.")] = [],  # noqa: B006  # validated into a fresh list for each component
     system_message: Annotated[str | None, Field(min_length=1, description="Instructions for the model.")] = None,
@@ -281,9 +281,9 @@ def agent(
     listeners: Annotated[
         list[Listener], Field(description="Listener components: each receives every event, as it happens.")
     ] = [],  # noqa: B006  # validated into a fresh list for each component
-) -> Agent:
+) -> AgentCore:
     """A persistent agent: it keeps its conversation and runs each prompt in the background."""
-    return Agent(
+    return AgentCore(
         model,
         tools,
         system_message=system_message,

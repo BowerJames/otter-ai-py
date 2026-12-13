@@ -25,7 +25,7 @@ Given a hook bus, the loop emits `before_tool_call` before each call (a decision
 and `tool_result` after a call that wasn't blocked (a decision may replace the result), and yields a Hook event for each
 (interfaces.py describes both). A decision of the wrong shape stops the run with AgentLoopError.
 
-The loop holds no state between runs. otter-agent's persistent agent keeps a conversation and
+The loop holds no state between runs. otter-agent-core's persistent agent keeps a conversation and
 calls `run` for each prompt.
 """
 

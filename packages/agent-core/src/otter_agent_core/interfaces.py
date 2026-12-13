@@ -24,7 +24,7 @@ BEFORE_RUN = "before_run"
 
 
 class Listener(Protocol):
-    """Receives every event the agent emits (an AgentEvent from events.py), in order, as it happens."""
+    """Receives every event the agent emits (an AgentCoreEvent from events.py), in order, as it happens."""
 
     async def __call__(self, event: BaseModel) -> None: ...
 

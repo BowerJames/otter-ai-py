@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from otter_agent_loop.events import LoopEvent
 from otter_model_stream.conversation import UserMessage
 
-__all__ = ["AgentEvent", "PromptBlocked", "PromptsDropped", "RunFailed", "UserMessageEvent"]
+__all__ = ["AgentCoreEvent", "PromptBlocked", "PromptsDropped", "RunFailed", "UserMessageEvent"]
 
 
 class UserMessageEvent(BaseModel):
@@ -71,5 +71,5 @@ class PromptsDropped(BaseModel):
     prompts: list[str] = Field(min_length=1, description="The prompts, as sent, in the order they were sent.")
 
 
-AgentEvent = UserMessageEvent | LoopEvent | RunFailed | PromptBlocked | PromptsDropped
+AgentCoreEvent = UserMessageEvent | LoopEvent | RunFailed | PromptBlocked | PromptsDropped
 """Anything a listener receives."""

@@ -1,5 +1,5 @@
 [project]
-name = "otter-agent"
+name = "otter-agent-core"
 version = "0.1.0"
 description = "A persistent agent: it keeps its conversation, takes prompts in the background, and tells listeners what happens"
 requires-python = ">=3.13"

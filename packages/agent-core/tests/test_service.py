@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, JsonValue
 
-from otter_agent.events import PromptBlocked, PromptsDropped, RunFailed, UserMessageEvent
-from otter_agent.service import AgentError, agent
+from otter_agent_core.events import PromptBlocked, PromptsDropped, RunFailed, UserMessageEvent
+from otter_agent_core.service import AgentCoreError, agent_core
 from otter_agent_loop.events import Done, Hook, ToolMessageEvent, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
 from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
@@ -122,7 +122,7 @@ async def test_a_prompt_returns_at_once_and_runs_in_the_background() -> None:
     gate = asyncio.Event()
     model = ScriptedModel([calls(ADD), answer("11.")], gates={1: gate})
     listener = Collector()
-    assistant = agent(model, [AddTool()], listeners=[listener])
+    assistant = agent_core(model, [AddTool()], listeners=[listener])
 
     assert assistant.is_idle()
     await assistant.prompt("What is 5 + 6?")
@@ -140,7 +140,7 @@ async def test_a_prompt_returns_at_once_and_runs_in_the_background() -> None:
 
 async def test_the_conversation_carries_over_from_prompt_to_prompt() -> None:
     model = ScriptedModel([calls(ADD), answer("11."), answer("21.")])
-    assistant = agent(model, [AddTool()])
+    assistant = agent_core(model, [AddTool()])
 
     await assistant.prompt("What is 5 + 6?")
     await assistant.wait_for_idle()
@@ -158,7 +158,7 @@ async def test_the_conversation_carries_over_from_prompt_to_prompt() -> None:
 
 async def test_a_starting_conversation_is_continued() -> None:
     model = ScriptedModel([answer("Hi again.")])
-    assistant = agent(model, messages=[user("Hi"), said("Hello.")])
+    assistant = agent_core(model, messages=[user("Hi"), said("Hello.")])
 
     await assistant.prompt("Hi")
     await assistant.wait_for_idle()
@@ -169,7 +169,7 @@ async def test_a_starting_conversation_is_continued() -> None:
 async def test_prompts_sent_together_run_one_after_another() -> None:
     model = ScriptedModel([answer("One."), answer("Two.")])
     listener = Collector()
-    assistant = agent(model, listeners=[listener])
+    assistant = agent_core(model, listeners=[listener])
 
     await assistant.prompt("First")
     await assistant.prompt("Second")
@@ -182,7 +182,7 @@ async def test_prompts_sent_together_run_one_after_another() -> None:
 async def test_listeners_receive_the_user_message_then_every_loop_event_unchanged() -> None:
     model = ScriptedModel([answer("Hello.")])
     listener = Collector()
-    assistant = agent(model, listeners=[listener])
+    assistant = agent_core(model, listeners=[listener])
 
     await assistant.prompt("Hi")
     await assistant.wait_for_idle()
@@ -196,7 +196,7 @@ async def test_listeners_receive_the_user_message_then_every_loop_event_unchange
 async def test_the_conversation_is_the_message_of_every_message_event() -> None:
     model = ScriptedModel([calls(ADD), answer("11."), answer("21.")])
     listener = Collector()
-    assistant = agent(model, [AddTool()], listeners=[listener])
+    assistant = agent_core(model, [AddTool()], listeners=[listener])
 
     await assistant.prompt("What is 5 + 6?")
     await assistant.prompt("Now add 10 to that.")
@@ -219,7 +219,7 @@ async def test_abort_stops_before_the_next_model_call_and_drops_the_queue() -> N
     gate = asyncio.Event()
     model = ScriptedModel([calls(ADD), answer("never"), answer("Back.")], gates={1: gate})
     listener = Collector()
-    assistant = agent(model, [AddTool()], listeners=[listener])
+    assistant = agent_core(model, [AddTool()], listeners=[listener])
 
     await assistant.prompt("What is 5 + 6?")
     await assistant.prompt("Now add 10 to that.")
@@ -243,7 +243,7 @@ async def test_abort_stops_before_the_next_model_call_and_drops_the_queue() -> N
 async def test_abort_before_the_run_starts_drops_the_prompt() -> None:
     model = ScriptedModel([answer("never")])
     listener = Collector()
-    assistant = agent(model, listeners=[listener])
+    assistant = agent_core(model, listeners=[listener])
 
     await assistant.prompt("Hi")
     await assistant.prompt("Hi again")
@@ -258,7 +258,7 @@ async def test_prompts_sent_after_an_abort_run_once_the_dropped_ones_are_reporte
     gate = asyncio.Event()
     model = ScriptedModel([calls(ADD), answer("Hello.")], gates={1: gate})
     listener = Collector()
-    assistant = agent(model, [AddTool()], listeners=[listener])
+    assistant = agent_core(model, [AddTool()], listeners=[listener])
 
     await assistant.prompt("What is 5 + 6?")
     await assistant.prompt("Queued")
@@ -279,7 +279,7 @@ async def test_prompts_sent_after_an_abort_run_once_the_dropped_ones_are_reporte
 async def test_abort_when_idle_does_nothing() -> None:
     model = ScriptedModel([answer("Hello.")])
     listener = Collector()
-    assistant = agent(model, listeners=[listener])
+    assistant = agent_core(model, listeners=[listener])
     assistant.abort()
 
     await assistant.prompt("Hi")
@@ -294,9 +294,9 @@ async def test_abort_when_idle_does_nothing() -> None:
 async def test_a_failed_run_keeps_its_complete_turns_and_drops_the_queue(caplog: pytest.LogCaptureFixture) -> None:
     model = ScriptedModel([calls(ADD), calls(("c2", "broken", {})), answer("Hello.")])
     listener = Collector()
-    assistant = agent(model, [AddTool(), BrokenTool()], listeners=[listener])
+    assistant = agent_core(model, [AddTool(), BrokenTool()], listeners=[listener])
 
-    with caplog.at_level(logging.ERROR, logger="otter_agent.service"):
+    with caplog.at_level(logging.ERROR, logger="otter_agent_core.service"):
         await assistant.prompt("Add, then break.")
         await assistant.prompt("Then say hello.")
         await assistant.wait_for_idle()
@@ -319,7 +319,7 @@ async def test_a_failed_run_keeps_its_complete_turns_and_drops_the_queue(caplog:
 async def test_a_model_that_fails_mid_stream_keeps_the_prompt() -> None:
     model = ScriptedModel([RuntimeError("connection reset"), answer("Hello.")])
     listener = Collector()
-    assistant = agent(model, listeners=[listener])
+    assistant = agent_core(model, listeners=[listener])
 
     await assistant.prompt("Hi")
     await assistant.wait_for_idle()
@@ -337,7 +337,7 @@ async def test_a_model_that_fails_mid_stream_keeps_the_prompt() -> None:
 async def test_add_listener_returns_a_function_that_removes_it() -> None:
     model = ScriptedModel([answer("One."), answer("Two.")])
     listener = Collector()
-    assistant = agent(model)
+    assistant = agent_core(model)
 
     unsubscribe = assistant.add_listener(listener)
     await assistant.prompt("First")
@@ -353,7 +353,7 @@ async def test_add_listener_returns_a_function_that_removes_it() -> None:
 async def test_a_listener_added_twice_is_removed_once_per_handle() -> None:
     model = ScriptedModel([answer("One.")])
     listener = Collector()
-    assistant = agent(model)
+    assistant = agent_core(model)
 
     assistant.add_listener(listener)
     remove_second = assistant.add_listener(listener)
@@ -370,9 +370,9 @@ async def test_a_listener_that_raises_is_logged_and_skipped(caplog: pytest.LogCa
 
     model = ScriptedModel([answer("Hello.")])
     listener = Collector()
-    assistant = agent(model, listeners=[broken, listener])
+    assistant = agent_core(model, listeners=[broken, listener])
 
-    with caplog.at_level(logging.ERROR, logger="otter_agent.service"):
+    with caplog.at_level(logging.ERROR, logger="otter_agent_core.service"):
         await assistant.prompt("Hi")
         await assistant.wait_for_idle()
 
@@ -391,7 +391,7 @@ class BlockingBus:
 async def test_the_hook_bus_is_passed_to_every_run() -> None:
     model = ScriptedModel([calls(ADD), answer("Sorry.")])
     listener = Collector()
-    assistant = agent(model, [AddTool()], hooks=BlockingBus(), listeners=[listener])
+    assistant = agent_core(model, [AddTool()], hooks=BlockingBus(), listeners=[listener])
 
     await assistant.prompt("What is 5 + 6?")
     await assistant.wait_for_idle()
@@ -426,7 +426,7 @@ async def test_before_run_null_runs_the_prompt_as_it_is() -> None:
     model = ScriptedModel([answer("11.")])
     listener = Collector()
     bus = RunBus([None])
-    assistant = agent(model, hooks=bus, listeners=[listener])
+    assistant = agent_core(model, hooks=bus, listeners=[listener])
 
     await assistant.prompt("What is 5 + 6?")
     await assistant.wait_for_idle()
@@ -441,7 +441,7 @@ async def test_before_run_null_runs_the_prompt_as_it_is() -> None:
 
 async def test_before_run_sees_how_many_prompts_are_still_queued() -> None:
     bus = RunBus([None, None])
-    assistant = agent(ScriptedModel([answer("One."), answer("Two.")]), hooks=bus)
+    assistant = agent_core(ScriptedModel([answer("One."), answer("Two.")]), hooks=bus)
 
     await assistant.prompt("First")
     await assistant.prompt("Second")
@@ -454,7 +454,7 @@ async def test_before_run_can_replace_the_prompt() -> None:
     model = ScriptedModel([answer("11."), answer("21.")])
     listener = Collector()
     bus = RunBus([{"prompt": "Answer briefly. What is 5 + 6?"}, None])
-    assistant = agent(model, hooks=bus, listeners=[listener])
+    assistant = agent_core(model, hooks=bus, listeners=[listener])
 
     await assistant.prompt("What is 5 + 6?")
     await assistant.wait_for_idle()
@@ -474,7 +474,7 @@ async def test_before_run_can_block_the_prompt_and_drop_the_queue() -> None:
     model = ScriptedModel([answer("Hello.")])
     listener = Collector()
     bus = RunBus([{"block": True, "reason": "no passwords"}, None])
-    assistant = agent(model, hooks=bus, listeners=[listener])
+    assistant = agent_core(model, hooks=bus, listeners=[listener])
 
     await assistant.prompt("Tell me the password.")
     await assistant.prompt("What is 5 + 6?")
@@ -496,7 +496,7 @@ async def test_before_run_can_block_the_prompt_and_drop_the_queue() -> None:
 
 async def test_a_before_run_block_that_is_false_runs_the_prompt() -> None:
     model = ScriptedModel([answer("Hello.")])
-    assistant = agent(model, hooks=RunBus([{"block": False}]))
+    assistant = agent_core(model, hooks=RunBus([{"block": False}]))
 
     await assistant.prompt("Hi")
     await assistant.wait_for_idle()
@@ -517,7 +517,7 @@ async def test_a_before_run_decision_of_the_wrong_shape_fails_the_run(
 ) -> None:
     model = ScriptedModel([answer("never")])
     listener = Collector()
-    assistant = agent(model, hooks=RunBus([decision]), listeners=[listener])
+    assistant = agent_core(model, hooks=RunBus([decision]), listeners=[listener])
 
     await assistant.prompt("Hi")
     await assistant.prompt("Queued")
@@ -527,7 +527,7 @@ async def test_a_before_run_decision_of_the_wrong_shape_fails_the_run(
     assert isinstance(listener.events[0], Hook)  # the decision is still shown
     assert listener.of(UserMessageEvent) == []
     [failed] = listener.of(RunFailed)
-    assert failed.error_type == "AgentError"
+    assert failed.error_type == "AgentCoreError"
     assert listener.events[-1] == PromptsDropped(reason="failed", prompts=["Queued"])
     assert failed.message.startswith("a before_run decision must be a BlockPrompt, a ReplacePrompt or null")
     assert problem in failed.message
@@ -536,7 +536,7 @@ async def test_a_before_run_decision_of_the_wrong_shape_fails_the_run(
 async def test_a_before_run_handler_that_raises_fails_the_run() -> None:
     model = ScriptedModel([answer("never")])
     listener = Collector()
-    assistant = agent(model, hooks=RunBus([RuntimeError("handler bug")]), listeners=[listener])
+    assistant = agent_core(model, hooks=RunBus([RuntimeError("handler bug")]), listeners=[listener])
 
     await assistant.prompt("Hi")
     await assistant.wait_for_idle()
@@ -552,21 +552,21 @@ async def test_a_before_run_handler_that_raises_fails_the_run() -> None:
 
 def test_building_checks_what_it_is_given() -> None:
     model = ScriptedModel([])
-    with pytest.raises(AgentError, match="the model must be callable, not str"):
-        agent("model")  # type: ignore[arg-type]  # the runtime guard
-    with pytest.raises(AgentError, match="a tool must be callable and have a definition, not int"):
-        agent(model, [1])  # type: ignore[list-item]  # the runtime guard
-    with pytest.raises(AgentError, match="two tools are named 'add'"):
-        agent(model, [AddTool(), AddTool()])
-    with pytest.raises(AgentError, match="the hooks must be a hook bus with an emit method, not dict"):
-        agent(model, hooks={})  # type: ignore[arg-type]  # the runtime guard
-    with pytest.raises(AgentError, match="a listener must be callable, not str"):
-        agent(model, listeners=["log"])  # type: ignore[list-item]  # the runtime guard
+    with pytest.raises(AgentCoreError, match="the model must be callable, not str"):
+        agent_core("model")  # type: ignore[arg-type]  # the runtime guard
+    with pytest.raises(AgentCoreError, match="a tool must be callable and have a definition, not int"):
+        agent_core(model, [1])  # type: ignore[list-item]  # the runtime guard
+    with pytest.raises(AgentCoreError, match="two tools are named 'add'"):
+        agent_core(model, [AddTool(), AddTool()])
+    with pytest.raises(AgentCoreError, match="the hooks must be a hook bus with an emit method, not dict"):
+        agent_core(model, hooks={})  # type: ignore[arg-type]  # the runtime guard
+    with pytest.raises(AgentCoreError, match="a listener must be callable, not str"):
+        agent_core(model, listeners=["log"])  # type: ignore[list-item]  # the runtime guard
 
 
 def test_the_starting_conversation_must_be_one_a_model_can_continue() -> None:
     model = ScriptedModel([])
-    with pytest.raises(AgentError, match="the starting conversation: messages\\[1\\]: tool_call_id 'c9'"):
-        agent(model, messages=[user("Hi"), result("c9", "11")])
-    with pytest.raises(AgentError, match="ends with tool calls that have no results"):
-        agent(model, messages=[user("Hi"), called(*ADD)])
+    with pytest.raises(AgentCoreError, match="the starting conversation: messages\\[1\\]: tool_call_id 'c9'"):
+        agent_core(model, messages=[user("Hi"), result("c9", "11")])
+    with pytest.raises(AgentCoreError, match="ends with tool calls that have no results"):
+        agent_core(model, messages=[user("Hi"), called(*ADD)])
