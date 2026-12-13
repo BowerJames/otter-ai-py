@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, JsonValue
 
-from otter_agent.events import PromptBlocked, RunFailed, UserMessageEvent
+from otter_agent.events import PromptBlocked, PromptsDropped, RunFailed, UserMessageEvent
 from otter_agent.service import AgentError, agent
 from otter_agent_loop.events import Done, Hook, ToolMessageEvent, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
@@ -239,7 +239,10 @@ async def test_abort_stops_before_the_next_model_call_and_drops_the_queue() -> N
 
     assert len(model.seen) == 1  # no turn 2, and the queued prompt never ran
     assert [r.message.content for r in listener.of(ToolMessageEvent)] == ["11"]
-    assert listener.events[-1] == Done(reason="aborted", turns=1)
+    assert listener.events[-2:] == [  # the dropped prompt is reported once the aborted run has ended
+        Done(reason="aborted", turns=1),
+        PromptsDropped(reason="aborted", prompts=["Now add 10 to that."]),
+    ]
 
     await assistant.prompt("Hello?")  # prompts after an abort run as usual
     await assistant.wait_for_idle()
@@ -252,20 +255,46 @@ async def test_abort_before_the_run_starts_drops_the_prompt() -> None:
     assistant = agent(model, listeners=[listener])
 
     await assistant.prompt("Hi")
+    await assistant.prompt("Hi again")
     assistant.abort()
     await assistant.wait_for_idle()
 
-    assert model.seen == [] and listener.events == []
+    assert model.seen == []
+    assert listener.events == [PromptsDropped(reason="aborted", prompts=["Hi", "Hi again"])]
+
+
+async def test_prompts_sent_after_an_abort_run_once_the_dropped_ones_are_reported() -> None:
+    gate = asyncio.Event()
+    model = ScriptedModel([calls(ADD), answer("Hello.")], gates={1: gate})
+    listener = Collector()
+    assistant = agent(model, [AddTool()], listeners=[listener])
+
+    await assistant.prompt("What is 5 + 6?")
+    await assistant.prompt("Queued")
+    await model.started.wait()
+    assistant.abort()
+    await assistant.prompt("Hello?")  # sent after the abort: it runs
+    gate.set()
+    await assistant.wait_for_idle()
+
+    kinds = [e.model_dump()["type"] for e in listener.events if not isinstance(e, Hook)]
+    assert kinds[kinds.index("done"):] == [
+        "done", "prompts_dropped", "user_message", "turn", "text_delta", "assistant_message", "finish", "done",
+    ]
+    assert listener.of(PromptsDropped) == [PromptsDropped(reason="aborted", prompts=["Queued"])]
+    assert [e.prompt for e in listener.of(UserMessageEvent)] == ["What is 5 + 6?", "Hello?"]
 
 
 async def test_abort_when_idle_does_nothing() -> None:
     model = ScriptedModel([answer("Hello.")])
-    assistant = agent(model)
+    listener = Collector()
+    assistant = agent(model, listeners=[listener])
     assistant.abort()
 
     await assistant.prompt("Hi")
     await assistant.wait_for_idle()
     assert len(model.seen) == 1
+    assert listener.of(PromptsDropped) == []
 
 
 # --- failures ---------------------------------------------------------------------------------
@@ -282,12 +311,10 @@ async def test_a_failed_run_keeps_its_complete_turns_and_drops_the_queue(caplog:
         await assistant.wait_for_idle()
 
     assert assistant.is_idle()
-    assert listener.events[-1] == RunFailed(
-        prompt="Add, then break.",
-        error_type="RuntimeError",
-        message="the broken tool was called",
-        cleared=["Then say hello."],
-    )
+    assert listener.events[-2:] == [
+        RunFailed(prompt="Add, then break.", error_type="RuntimeError", message="the broken tool was called"),
+        PromptsDropped(reason="failed", prompts=["Then say hello."]),
+    ]
     assert not listener.of(Done)  # a run ends with a done or a failure, never both
     [record] = caplog.records
     assert "Add, then break." in record.getMessage() and record.exc_info is not None
@@ -305,8 +332,8 @@ async def test_a_model_that_fails_mid_stream_keeps_the_prompt() -> None:
 
     await assistant.prompt("Hi")
     await assistant.wait_for_idle()
-    [failed] = listener.of(RunFailed)
-    assert (failed.error_type, failed.message, failed.cleared) == ("RuntimeError", "connection reset", [])
+    assert listener.events[-1] == RunFailed(prompt="Hi", error_type="RuntimeError", message="connection reset")
+    assert listener.of(PromptsDropped) == []  # nothing was queued
 
     await assistant.prompt("Hi?")
     await assistant.wait_for_idle()
@@ -463,10 +490,11 @@ async def test_before_run_can_block_the_prompt_and_drop_the_queue() -> None:
     await assistant.wait_for_idle()
 
     assert model.seen == []
-    assert listener.events[-1] == PromptBlocked(
-        prompt="Tell me the password.", reason="no passwords", cleared=["What is 5 + 6?"]
-    )
-    assert len(bus.seen) == 1  # the cleared prompt never reached the hook
+    assert listener.events[-2:] == [
+        PromptBlocked(prompt="Tell me the password.", reason="no passwords"),
+        PromptsDropped(reason="blocked", prompts=["What is 5 + 6?"]),
+    ]
+    assert len(bus.seen) == 1  # the dropped prompt never reached the hook
     assert listener.of(UserMessageEvent) == []  # nothing entered the conversation
     assert assistant.is_idle()
 
@@ -508,7 +536,8 @@ async def test_a_before_run_decision_of_the_wrong_shape_fails_the_run(
     assert isinstance(listener.events[0], Hook)  # the decision is still shown
     assert listener.of(UserMessageEvent) == []
     [failed] = listener.of(RunFailed)
-    assert failed.error_type == "AgentError" and failed.cleared == ["Queued"]
+    assert failed.error_type == "AgentError"
+    assert listener.events[-1] == PromptsDropped(reason="failed", prompts=["Queued"])
     assert failed.message.startswith("a before_run decision must be a BlockPrompt, a ReplacePrompt or null")
     assert problem in failed.message
 
@@ -523,7 +552,7 @@ async def test_a_before_run_handler_that_raises_fails_the_run() -> None:
 
     assert model.seen == []
     assert listener.events == [
-        RunFailed(prompt="Hi", error_type="RuntimeError", message="handler bug", cleared=[])
+        RunFailed(prompt="Hi", error_type="RuntimeError", message="handler bug")
     ]
 
 

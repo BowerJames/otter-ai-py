@@ -207,8 +207,9 @@ packages/
 └── agent/     otter-agent    a persistent agent over agent-loop: `agent` keeps a conversation and runs
                each prompt in the background (`prompt`, `is_idle`, `wait_for_idle`, `abort`,
                `add_listener`); listeners receive a `user_message` as each prompt enters the
-               conversation, every loop event, and a RunFailed if a run raises or a PromptBlocked
-               if `before_run` blocks a prompt
+               conversation, every loop event, a RunFailed if a run raises, a PromptBlocked if
+               `before_run` blocks a prompt, and a PromptsDropped for queued prompts that will
+               never run (after an abort, a failure or a block)
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 

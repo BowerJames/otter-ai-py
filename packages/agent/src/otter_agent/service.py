@@ -20,6 +20,8 @@ background:
   may replace the prompt or block it (interfaces.py describes both). A blocked prompt never enters
   the conversation, drops the queued prompts, and listeners get a PromptBlocked. The same bus goes
   to the loop for its own hook points.
+- Whenever queued prompts are dropped, listeners get a PromptsDropped naming them and why, straight
+  after the event that ended the run (after Done for an abort, or on its own if no run had started).
 - Listeners, given to the factory or added with `add_listener` (which returns a function that
   removes it), receive every event of every run, unchanged, in order. A listener that raises is
   logged and skipped; the others, and the agent, carry on.
@@ -49,11 +51,11 @@ import logging
 from collections import deque
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, ValidationError
 
-from otter_agent.events import AgentEvent, PromptBlocked, RunFailed, UserMessageEvent
+from otter_agent.events import AgentEvent, PromptBlocked, PromptsDropped, RunFailed, UserMessageEvent
 from otter_agent.interfaces import BEFORE_RUN, BlockPrompt, HookBus, Listener, ReplacePrompt
 from otter_agent_loop.config import Limits
 from otter_agent_loop.events import Hook, ToolMessageEvent
@@ -118,6 +120,7 @@ class Agent:
         self._conversation: list[ConversationMessage] = list(messages)
         self._subscriptions = [_Subscription(listener) for listener in listeners]
         self._queue: deque[str] = deque()
+        self._aborted: list[str] = []  # prompts abort() dropped, not yet reported
         self._task: asyncio.Task[None] | None = None
         self._abort: asyncio.Event | None = None
         self._idle = asyncio.Event()
@@ -142,6 +145,7 @@ class Agent:
     def abort(self) -> None:
         """Stop the run in progress before its next model call, and drop the queued prompts.
         Prompts sent afterwards run as usual. Does nothing when idle."""
+        self._aborted.extend(self._queue)  # reported by the worker, once the run in progress has ended
         self._queue.clear()
         if self._abort is not None:
             self._abort.set()
@@ -159,7 +163,12 @@ class Agent:
 
     async def _work(self) -> None:
         try:
-            while self._queue:
+            while True:
+                if self._aborted:
+                    dropped, self._aborted = self._aborted, []
+                    await self._emit(PromptsDropped(reason="aborted", prompts=dropped))
+                if not self._queue:
+                    break
                 text = self._queue.popleft()
                 self._abort = asyncio.Event()
                 await self._run(text, self._abort)
@@ -175,9 +184,8 @@ class Agent:
         try:
             decision = await self._before_run(text)
             if isinstance(decision, BlockPrompt) and decision.block:
-                cleared = list(self._queue)
-                self._queue.clear()
-                await self._emit(PromptBlocked(prompt=text, reason=decision.reason or "", cleared=cleared))
+                await self._emit(PromptBlocked(prompt=text, reason=decision.reason or ""))
+                await self._drop_queue("blocked")
                 return
             sent = decision.prompt if isinstance(decision, ReplacePrompt) else text
             message = UserMessage(role="user", content=sent)
@@ -209,9 +217,15 @@ class Agent:
                     await self._emit(event)
         except Exception as exc:
             logger.exception("the run for prompt %r failed", text)
-            cleared = list(self._queue)
+            await self._emit(RunFailed(prompt=text, error_type=type(exc).__name__, message=str(exc)))
+            await self._drop_queue("failed")
+
+    async def _drop_queue(self, reason: Literal["failed", "blocked"]) -> None:
+        """Drop the queued prompts, and tell listeners if there were any."""
+        if self._queue:
+            dropped = list(self._queue)
             self._queue.clear()
-            await self._emit(RunFailed(prompt=text, error_type=type(exc).__name__, message=str(exc), cleared=cleared))
+            await self._emit(PromptsDropped(reason=reason, prompts=dropped))
 
     async def _before_run(self, text: str) -> BlockPrompt | ReplacePrompt | None:
         """Emit before_run, tell listeners, and read the decision: None to run `text` as it is."""

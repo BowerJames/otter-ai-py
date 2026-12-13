@@ -6,6 +6,11 @@ which starts its run; then every event of the run, as agent-loop's run yields it
 ends with exactly one of the loop's Done, a PromptBlocked (`before_run` blocked it) or a RunFailed
 (the run raised; it may come before the UserMessageEvent, if `before_run` itself failed).
 
+Queued prompts that will never run are reported in a PromptsDropped, straight after the event that
+ended the run: `abort()` (after the aborted run's Done, or on its own if no run had started), a
+failed run, or a blocked prompt. So every prompt sent either gets a UserMessageEvent, a
+PromptBlocked, a RunFailed, or appears in a PromptsDropped.
+
 The conversation, as the agent keeps it, is the `message` of each `user_message`,
 `assistant_message` (unless its content is empty) and `tool_message` event, in order; the agent
 leaves out a turn whose tool calls didn't all get a result, which happens only in a failed run.
@@ -18,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from otter_agent_loop.events import LoopEvent
 from otter_model_stream.config import UserMessage
 
-__all__ = ["AgentEvent", "PromptBlocked", "RunFailed", "UserMessageEvent"]
+__all__ = ["AgentEvent", "PromptBlocked", "PromptsDropped", "RunFailed", "UserMessageEvent"]
 
 
 class UserMessageEvent(BaseModel):
@@ -32,7 +37,7 @@ class UserMessageEvent(BaseModel):
 
 
 class RunFailed(BaseModel):
-    """A run raised: it stopped where it was, and the prompts queued behind it were dropped."""
+    """A run raised: it stopped where it was. A PromptsDropped follows if prompts were queued."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -40,20 +45,31 @@ class RunFailed(BaseModel):
     prompt: str = Field(description="The prompt whose run failed.")
     error_type: str = Field(description="The exception's class name.")
     message: str = Field(description="The exception's message.")
-    cleared: list[str] = Field(description="Queued prompts that were dropped, in the order they were sent.")
 
 
 class PromptBlocked(BaseModel):
-    """A `before_run` handler blocked a prompt: it never ran, and the prompts queued behind it were
-    dropped."""
+    """A `before_run` handler blocked a prompt: it never ran. A PromptsDropped follows if prompts were
+    queued."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     type: Literal["blocked"] = "blocked"
     prompt: str = Field(description="The prompt that was blocked.")
     reason: str = Field(description="The handler's reason.")
-    cleared: list[str] = Field(description="Queued prompts that were dropped, in the order they were sent.")
 
 
-AgentEvent = UserMessageEvent | LoopEvent | RunFailed | PromptBlocked
+class PromptsDropped(BaseModel):
+    """Queued prompts were dropped and will never run."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    type: Literal["prompts_dropped"] = "prompts_dropped"
+    reason: Literal["aborted", "failed", "blocked"] = Field(
+        description="aborted: `abort()` was called; failed: the run before them raised; blocked: `before_run` "
+        "blocked the prompt before them."
+    )
+    prompts: list[str] = Field(min_length=1, description="The prompts, as sent, in the order they were sent.")
+
+
+AgentEvent = UserMessageEvent | LoopEvent | RunFailed | PromptBlocked | PromptsDropped
 """Anything a listener receives."""
