@@ -1,191 +1,137 @@
-from pathlib import Path
+from typing import Any
 
 import pytest
+from pydantic import TypeAdapter, ValidationError, validate_call
 
-from otter_chat_completions.config import AssistantMessage, StreamConfig, ToolMessage
-from otter_core.config import ConfigError, load_config
+from otter_chat_completions.config import AssistantMessage, Message, RequestSettings, Tool, ToolMessage
+from otter_chat_completions.service import chat_completions_streamer
 
-REFERENCE_CONFIGS = Path(__file__).parent / "fixtures" / "configs"
+CONVERSATION = TypeAdapter(list[Message])
 
-VALID = """
-client:
-  base_url: https://llm.test/v1
-  api_key: ${TEST_LLM_KEY}
-request:
-  model: test-model
-  messages:
-    - role: user
-      content: hi
-"""
-
-
-@pytest.fixture(autouse=True)
-def api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TEST_LLM_KEY", "sk-test")
-    monkeypatch.setenv("ZAI_CODING_API_KEY", "sk-test")
+WEATHER_TOOL: dict[str, Any] = {
+    "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}
+}
+TOOL_CONVERSATION: list[dict[str, Any]] = [
+    {"role": "user", "content": "Weather in Paris?"},
+    {"role": "assistant", "tool_calls": [{"id": "call_1", "function": {"name": "get_weather", "arguments": {"city": "Paris"}}}]},
+    {"role": "tool", "tool_call_id": "call_1", "content": "14°C, light rain"},
+]
 
 
-def write(tmp_path: Path, text: str) -> Path:
-    path = tmp_path / "stream.yaml"
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-@pytest.mark.parametrize("path", sorted(REFERENCE_CONFIGS.iterdir()), ids=lambda p: p.name)
-def test_reference_stream_configs_are_valid(path: Path) -> None:
-    config = load_config(path, StreamConfig)
-    assert config.client.api_key.get_secret_value() == "sk-test"
-
-
-def test_minimal_config_defaults(tmp_path: Path) -> None:
-    config = load_config(write(tmp_path, VALID), StreamConfig)
-    assert config.client.timeout == 60
-    assert config.client.max_retries == 2
-    request = config.request
-    assert (request.temperature, request.top_p, request.max_tokens, request.max_completion_tokens) == (
+def test_settings_defaults_leave_everything_unset() -> None:
+    settings = RequestSettings(model="test-model")
+    assert (settings.temperature, settings.top_p, settings.max_tokens, settings.max_completion_tokens) == (
         None,
         None,
         None,
         None,
     )
-    assert (request.stop, request.seed, request.stream_options) == (None, None, None)
-    assert request.extra_body == {}
+    assert (settings.stop, settings.seed, settings.stream_options, settings.reasoning_effort) == (None, None, None, None)
+    assert settings.extra_body == {}
 
 
-def test_extra_body_accepts_nested_json(tmp_path: Path) -> None:
-    text = VALID + "  extra_body:\n    thinking:\n      type: enabled\n    tags: [a, 1, true, null]\n"
-    config = load_config(write(tmp_path, text), StreamConfig)
-    assert config.request.extra_body == {"thinking": {"type": "enabled"}, "tags": ["a", 1, True, None]}
+def test_extra_body_accepts_nested_json() -> None:
+    extra: dict[str, Any] = {"thinking": {"type": "enabled"}, "tags": ["a", 1, True, None]}
+    assert RequestSettings(model="m", extra_body=extra).extra_body == extra
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "message"),
+    ("field", "value"),
     [
-        ("role: user", "role: bot", "role"),
-        ("model: test-model", "model: test-model\n  temperature: 3", "temperature"),
-        ("model: test-model", "model: test-model\n  stop: [a, b, c, d, e]", "stop"),
-        ("model: test-model", "model: test-model\n  max_tokens: 0", "max_tokens"),
-        ("model: test-model", "model: test-model\n  n: 2", "Extra inputs are not permitted"),
-        ("base_url: https://llm.test/v1", "base_url: not a url", "base_url"),
-        ("api_key: ${TEST_LLM_KEY}", "api_key: sk-literal", "must reference an environment variable"),
-        ("base_url: https://llm.test/v1", "base_url: https://llm.test/v1\n  timeout: 0", "timeout"),
+        ("temperature", 3),
+        ("stop", ["a", "b", "c", "d", "e"]),
+        ("max_tokens", 0),
+        ("n", 2),
+        ("tool_choice", "sometimes"),
+        ("reasoning_effort", "extreme"),
+        ("reasoning_effort", 3),
     ],
 )
-def test_invalid_configs_are_rejected(tmp_path: Path, old: str, new: str, message: str) -> None:
-    assert old in VALID
-    with pytest.raises(ConfigError, match=message):
-        load_config(write(tmp_path, VALID.replace(old, new)), StreamConfig)
+def test_invalid_settings_are_rejected(field: str, value: Any) -> None:
+    with pytest.raises(ValidationError, match=field):
+        RequestSettings.model_validate({"model": "m", field: value})
 
 
-def test_empty_messages_and_empty_content_load(tmp_path: Path) -> None:
-    # only the SDK or the API refuses a conversation; the config takes it as given
-    empty = load_config(write(tmp_path, VALID.split("  messages:")[0] + "  messages: []\n"), StreamConfig)
-    assert empty.request.messages == []
-    blank = load_config(write(tmp_path, VALID.replace("content: hi", 'content: ""')), StreamConfig)
-    assert blank.request.messages[0].content == ""
+@pytest.mark.parametrize(
+    ("arguments", "field"),
+    [
+        ({"base_url": "not a url"}, "base_url"),
+        ({"timeout": 0}, "timeout"),
+        ({"max_retries": -1}, "max_retries"),
+        ({"model": ""}, "model"),
+    ],
+)
+def test_the_factory_checks_its_arguments(arguments: dict[str, Any], field: str) -> None:
+    """What otter-dev checks a component's config against: the factory's own signature."""
+    given = {"base_url": "https://llm.test/v1", "api_key": "sk-test", "model": "m", **arguments}
+    with pytest.raises(ValidationError, match=field):
+        validate_call(chat_completions_streamer)(**given)
 
 
-TOOL_CONVERSATION = """
-client:
-  base_url: https://llm.test/v1
-  api_key: ${TEST_LLM_KEY}
-request:
-  model: test-model
-  messages:
-    - role: user
-      content: Weather in Paris?
-    - role: assistant
-      tool_calls:
-        - id: call_1
-          function:
-            name: get_weather
-            arguments: {city: Paris}
-    - role: tool
-      tool_call_id: call_1
-      content: 14°C, light rain
-  tools:
-    - function:
-        name: get_weather
-        parameters: {type: object, properties: {city: {type: string}}}
-  tool_choice: auto
-"""
+def test_an_unknown_role_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="bot"):
+        CONVERSATION.validate_python([{"role": "bot", "content": "hi"}])
 
 
-def test_tool_conversation_loads(tmp_path: Path) -> None:
-    config = load_config(write(tmp_path, TOOL_CONVERSATION), StreamConfig)
-    request = config.request
-    assistant, tool = request.messages[1], request.messages[2]
+def test_empty_messages_and_empty_content_validate() -> None:
+    # only the SDK or the API refuses a conversation; the shapes take it as given
+    assert CONVERSATION.validate_python([]) == []
+    assert CONVERSATION.validate_python([{"role": "user", "content": ""}])[0].content == ""
+
+
+def test_a_tool_conversation_validates() -> None:
+    assistant, tool = CONVERSATION.validate_python(TOOL_CONVERSATION)[1:]
     assert isinstance(assistant, AssistantMessage)
     assert assistant.content is None
     assert assistant.tool_calls is not None
     assert assistant.tool_calls[0].type == "function"
     assert assistant.tool_calls[0].function.arguments == {"city": "Paris"}
     assert isinstance(tool, ToolMessage)
-    assert request.tools is not None
-    assert request.tools[0].type == "function"
-    assert request.tools[0].function.description is None
-    assert request.tool_choice == "auto"
+    definition = Tool.model_validate(WEATHER_TOOL)
+    assert definition.type == "function"
+    assert definition.function.description is None
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "message"),
+    ("message", "field"),
     [
-        ("    - role: assistant\n      tool_calls:", "    - role: assistant\n      tool_calls: []\n      x:", "x"),
-        ("  tool_choice: auto", "  tool_choice: sometimes", "tool_choice"),
-        ("      content: 14°C, light rain", "", "content"),
-        ("          function:", "          type: custom\n          function:", "type"),
+        ({"role": "assistant", "tool_calls": [], "x": 1}, "x"),
+        ({"role": "tool", "tool_call_id": "call_1"}, "content"),
+        ({"role": "assistant", "tool_calls": [{"id": "c", "type": "custom", "function": {"name": "f"}}]}, "type"),
     ],
 )
-def test_invalid_tool_configs_are_rejected(tmp_path: Path, old: str, new: str, message: str) -> None:
-    assert old in TOOL_CONVERSATION
-    with pytest.raises(ConfigError, match=message):
-        load_config(write(tmp_path, TOOL_CONVERSATION.replace(old, new)), StreamConfig)
+def test_invalid_messages_are_rejected(message: dict[str, Any], field: str) -> None:
+    with pytest.raises(ValidationError, match=field):
+        CONVERSATION.validate_python([message])
 
 
 @pytest.mark.parametrize(
     "addition",
     [
-        "    - role: assistant\n",  # neither content nor tool calls
-        "    - role: tool\n      tool_call_id: call_1\n      content: early\n",  # answers no earlier call
-        "    - role: assistant\n      tool_calls:\n"
-        + "        - id: call_1\n          function: {name: f}\n" * 2,  # the same call id twice
-        "    - role: assistant\n      reasoning_content: ''\n      content: ''\n",  # empty text
+        [{"role": "assistant"}],  # neither content nor tool calls
+        [{"role": "tool", "tool_call_id": "call_1", "content": "early"}],  # answers no earlier call
+        [{"role": "assistant", "tool_calls": [{"id": "call_1", "function": {"name": "f"}}] * 2}],  # same id twice
+        [{"role": "assistant", "reasoning_content": "", "content": ""}],  # empty text
     ],
 )
-def test_conversations_the_api_may_refuse_still_load(tmp_path: Path, addition: str) -> None:
-    load_config(write(tmp_path, VALID + addition), StreamConfig)
+def test_conversations_the_api_may_refuse_still_validate(addition: list[dict[str, Any]]) -> None:
+    CONVERSATION.validate_python([{"role": "user", "content": "hi"}, *addition])
 
 
-def test_tools_the_api_may_refuse_still_load(tmp_path: Path) -> None:
-    text = TOOL_CONVERSATION.replace(
-        "        name: get_weather\n        parameters", "        name: get weather\n        parameters"
-    ).replace("  tool_choice: auto", "    - function: {name: get weather}\n  tool_choice: auto")
-    config = load_config(write(tmp_path, text), StreamConfig)
-    assert config.request.tools is not None
-    assert [tool.function.name for tool in config.request.tools] == ["get weather", "get weather"]
+def test_tools_the_api_may_refuse_still_validate() -> None:
+    tools = [Tool.model_validate({"function": {"name": "get weather"}}) for _ in range(2)]
+    assert [tool.function.name for tool in tools] == ["get weather", "get weather"]
 
 
-def test_reasoning_fields_load(tmp_path: Path) -> None:
-    text = TOOL_CONVERSATION.replace(
-        "    - role: assistant\n", "    - role: assistant\n      reasoning_content: Need Paris weather.\n"
-    ).replace("            arguments: {city: Paris}", "            arguments: '{\"city\":\"Paris\"}'")
-    text += "  reasoning_effort: max\n"
-    config = load_config(write(tmp_path, text), StreamConfig)
-    assistant = config.request.messages[1]
-    assert isinstance(assistant, AssistantMessage)
+def test_reasoning_fields_validate() -> None:
+    assistant = AssistantMessage.model_validate(
+        {
+            "role": "assistant",
+            "reasoning_content": "Need Paris weather.",
+            "tool_calls": [{"id": "call_1", "function": {"name": "get_weather", "arguments": '{"city":"Paris"}'}}],
+        }
+    )
     assert assistant.reasoning_content == "Need Paris weather."
     assert assistant.tool_calls is not None
     assert assistant.tool_calls[0].function.arguments == '{"city":"Paris"}'
-    assert config.request.reasoning_effort == "max"
-
-
-@pytest.mark.parametrize(
-    ("addition", "message"),
-    [
-        ("  reasoning_effort: extreme\n", "reasoning_effort"),
-        ("  reasoning_effort: 3\n", "reasoning_effort"),
-    ],
-)
-def test_invalid_reasoning_effort_is_rejected(tmp_path: Path, addition: str, message: str) -> None:
-    with pytest.raises(ConfigError, match=message):
-        load_config(write(tmp_path, VALID + addition), StreamConfig)
+    assert RequestSettings(model="m", reasoning_effort="max").reasoning_effort == "max"

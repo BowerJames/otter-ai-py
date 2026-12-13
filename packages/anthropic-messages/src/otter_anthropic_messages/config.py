@@ -1,29 +1,27 @@
-"""The package's input contract: what a stream config may contain.
+"""The package's input shapes: the conversation, the tools and the request settings.
 
-Field names follow the Anthropic Messages API and its Python SDK. `client` holds the arguments
-to `AsyncAnthropic(...)` and `request` the arguments to `client.messages.stream(...)`. Only the
-parameters listed here are supported; anything provider-specific goes in `extra_body`, including
-sampling settings (temperature, top_p, top_k), which the SDK no longer takes but some providers do.
+Field names follow the Anthropic Messages API and its Python SDK: RequestSettings holds the
+arguments to `client.messages.stream(...)` other than the system prompt, the conversation and the
+tools. Only the parameters listed here are supported; anything provider-specific goes in
+`extra_body`, including sampling settings (temperature, top_p, top_k), which the SDK no longer
+takes but some providers do.
 
-The system prompt, messages and tools are checked for shape only: what the API refuses (an empty
-conversation, unanswered tool calls, too many cache breakpoints) it refuses itself, with its own
-message. Settings are checked when they load.
+Messages and tools are checked for shape only: what the API refuses (an empty conversation,
+unanswered tool calls, too many cache breakpoints) it refuses itself, with its own message.
+Settings are checked when they're built.
 """
 
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, HttpUrl, JsonValue, model_validator
+from pydantic import Field, JsonValue, model_validator
 
-from otter_core.config import BaseConfig, EnvSecret
+from otter_core.config import BaseConfig
 
 __all__ = [
     "AssistantMessage",
     "CacheControl",
-    "ClientConfig",
     "RedactedThinkingBlock",
-    "RequestConfig",
     "RequestSettings",
-    "StreamConfig",
     "TextBlock",
     "ThinkingAdaptive",
     "ThinkingBlock",
@@ -42,15 +40,6 @@ __all__ = [
 MIN_THINKING_BUDGET = 1024
 
 
-class ClientConfig(BaseConfig):
-    """How to reach the API: the arguments to `AsyncAnthropic(...)`."""
-
-    base_url: HttpUrl = Field(description="Base URL of the Messages API, without /v1/messages.")
-    api_key: EnvSecret = Field(description="API key, as an environment variable reference like ${ANTHROPIC_API_KEY}.")
-    timeout: float = Field(default=60, gt=0, description="Request timeout in seconds.")
-    max_retries: int = Field(default=2, ge=0, description="Retries on connection errors, 429 and 5xx.")
-
-
 class CacheControl(BaseConfig):
     """A prompt-cache breakpoint: the prompt up to and including this point is cached."""
 
@@ -59,16 +48,12 @@ class CacheControl(BaseConfig):
         default=None, description="How long the entry lives: 5m (the default when omitted) or 1h."
     )
 
-    @property
-    def lifetime(self) -> Literal["5m", "1h"]:
-        return self.ttl or "5m"
-
 
 # --- Content blocks ------------------------------------------------------------------------
 
 
 class TextBlock(BaseConfig):
-    """Text, from the user or the model, or a part of the system prompt."""
+    """Text, from the user or the model."""
 
     type: Literal["text"]
     text: str = Field(description="The text.")
@@ -244,19 +229,3 @@ class RequestSettings(BaseConfig):
             raise ValueError("thinking.budget_tokens must be less than max_tokens")
         return self
 
-
-class RequestConfig(RequestSettings):
-    """What to ask for: the settings plus the system prompt, the conversation and the tools."""
-
-    system: str | list[TextBlock] | None = Field(
-        default=None, description="Instructions: a string, or text blocks so one can be a cache breakpoint."
-    )
-    messages: list[Message] = Field(description="The conversation so far, oldest first; sent as given, even empty.")
-    tools: list[Tool] | None = Field(default=None, description="Tools the model may call; not sent when unset.")
-
-
-class StreamConfig(BaseConfig):
-    """One streamed turn: the client to use and the request to send."""
-
-    client: ClientConfig
-    request: RequestConfig

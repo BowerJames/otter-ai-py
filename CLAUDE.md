@@ -68,7 +68,7 @@ args:                            # by name, or a list in order
   environment variable (recorded as its value), `!secret NAME` likewise (recorded as its name).
 - A component's config and the code determine the instance up to the application's boundary
   (HTTP replies, file contents, secrets, models.dev data, the clock). No working-folder or ambient
-  inputs: every path in a config is absolute (`otter_core.config.AbsolutePath`).
+  inputs: a path in a config is absolute, never relative to where the command runs.
 - What a call returns decides how it is observed: awaitables are awaited, async and sync iterators
   run to the end (one item each), anything else is the result. Behaviour over time is observed by
   repeating actions on the same instance (`-a stream:greet` three times).
@@ -121,26 +121,23 @@ underscores).
 ## Secrets
 
 Secret values live only in `.env` at the project root (gitignored; NEVER read, print or edit
-it). Configs reference them by name and never contain them:
+it). A factory takes a secret as a `SecretStr` parameter; a component passes it by name with
+`!secret`, so the run file records the name and never the value:
 
 ```python
-from pydantic import Field
-
-from otter_core.config import BaseConfig, EnvSecret
-
-class ClientConfig(BaseConfig):
-    api_key: EnvSecret = Field(description="API key, as an environment variable reference.")
+def chat_completions_streamer(
+    api_key: Annotated[SecretStr, Field(description="API key; give it with !secret NAME.")], ...
+) -> ChatCompletionsStreamer: ...
 ```
 ```yaml
-api_key: ${OPENROUTER_API_KEY}     # the only accepted form; a literal key is a validation error
+api_key: !secret ZAI_CODING_API_KEY
 ```
 
-- Validation resolves the reference from the process's environment into a pydantic `SecretStr`,
-  which prints as `**********`. otter-dev doesn't load `.env`; the variables must already be set
-  when it runs.
-- Services take the config; call `.get_secret_value()` only at the point of use (building
-  the request header), never earlier, and never log or return the value.
-- Tests build configs directly with `SecretStr("test-key")` instead of a reference.
+- otter-dev doesn't load `.env`; the variables must already be set when it runs
+  (`uv run --env-file .env otter-dev run ...`).
+- A `SecretStr` prints as `**********`. Call `.get_secret_value()` only at the point of use
+  (building the SDK client), never earlier, and never log or return the value.
+- Tests pass `SecretStr("test-key")`.
 - `BaseConfig` hides input values in validation errors, so a misplaced secret is not echoed.
 - Agents can't open `.env` files with the Read tool (deny rules in `.claude/settings.json`).
   Never print or read one any other way either; ask the user to add or change secrets.
@@ -149,8 +146,8 @@ api_key: ${OPENROUTER_API_KEY}     # the only accepted form; a literal key is a 
 
 ```
 packages/
-├── core/      otter-core     shared foundations: BaseConfig, EnvSecret, AbsolutePath, load_config,
-│              OtterError; imports no other otter package
+├── core/      otter-core     shared foundations: BaseConfig, load_config, OtterError; imports no
+│              other otter package
 ├── chat-completions/  otter-chat-completions  streams chat completions via the openai SDK;
 │              `chat_completions_streamer` builds a model (messages in the protocol's own shape);
 │              the reference for external I/O
@@ -224,9 +221,9 @@ edited (correct models.dev in the YAML's `models:` section). Show where values c
 
 ## External APIs (see packages/chat-completions)
 
-- The service takes an optional pre-built client (`client=None`); tests inject one backed by
-  `httpx2.MockTransport` that replays recorded responses from `tests/fixtures/`. The default
-  test run never touches the network.
+- The factory builds the SDK client; the instance's class takes a built one, so tests construct
+  it with a client backed by `httpx2.MockTransport` that replays recorded responses from
+  `tests/fixtures/`. The default test run never touches the network.
 - Record fixtures from the real API once, and check they contain no secrets before committing.
 - Map the SDK's errors to an `OtterError` subclass carrying the provider's own message.
 - Streaming services are async generators annotated `AsyncGenerator[Event]`; callers wrap them
@@ -236,8 +233,8 @@ edited (correct models.dev in the YAML's `models:` section). Show where values c
 
 ## Conventions
 
-- **Configs are the interface.** Change a config model or a factory's signature only as part of an
-  agreed interface change.
+- **Signatures are the interface.** Change a factory's signature or a config model only as part of
+  an agreed interface change.
 - **Configs subclass `BaseConfig`**: unknown keys are errors and instances are frozen. Give every
   field and factory parameter a `Field(description=...)`.
 - **Load a package's data files with `otter_core.config.load_config(path, Model)`.**

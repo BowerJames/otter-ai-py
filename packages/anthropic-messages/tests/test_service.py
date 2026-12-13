@@ -7,9 +7,9 @@ from typing import Any
 import httpx2
 import pytest
 from anthropic import AsyncAnthropic
-from pydantic import HttpUrl, SecretStr
+from pydantic import HttpUrl, SecretStr, TypeAdapter
 
-from otter_anthropic_messages.config import AssistantMessage, ClientConfig, RequestConfig, StreamConfig
+from otter_anthropic_messages.config import AssistantMessage, Message as ConversationMessage
 from otter_anthropic_messages.events import (
     Finish,
     Message,
@@ -29,23 +29,19 @@ from otter_anthropic_messages.service import (
     AnthropicMessagesError,
     AnthropicMessagesStreamer,
     anthropic_messages_streamer,
-    make_client,
-    stream,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
 BASE_URL = "https://llm.test"
 
+CONVERSATION = TypeAdapter(list[ConversationMessage])
+HI = [UserMessage(role="user", content="hi")]
+
 Handler = Callable[[httpx2.Request], httpx2.Response]
 
 
-def make_config(**request: Any) -> StreamConfig:
-    return StreamConfig(
-        client=ClientConfig(base_url=HttpUrl(BASE_URL), api_key=SecretStr("config-key")),
-        request=RequestConfig.model_validate(
-            {"model": "test-model", "max_tokens": 1000, "messages": [{"role": "user", "content": "hi"}], **request}
-        ),
-    )
+def settings(**fields: Any) -> RequestSettings:
+    return RequestSettings.model_validate({"model": "test-model", "max_tokens": 1000, **fields})
 
 
 def mock_client(handler: Handler) -> AsyncAnthropic:
@@ -88,8 +84,17 @@ def message_end(stop: str = "end_turn", **usage: Any) -> list[dict[str, Any]]:
     ]
 
 
-async def collect(config: StreamConfig, client: AsyncAnthropic) -> list[StreamEvent]:
-    async with aclosing(stream(config, client=client)) as events:
+async def collect(
+    client: AsyncAnthropic, *, system: str | None = None, messages: Any = None, tools: Any = None, **fields: Any
+) -> list[StreamEvent]:
+    """One turn: `messages` and `tools` as JSON-shaped data (a user's "hi" and no tools by
+    default), `fields` as the streamer's settings."""
+    model = AnthropicMessagesStreamer(client, BASE_URL, settings(**fields))
+    conversation = CONVERSATION.validate_python(messages if messages is not None else [{"role": "user", "content": "hi"}])
+    call = model(
+        system_message=system, messages=conversation, tools=[Tool.model_validate(tool) for tool in tools or []]
+    )
+    async with aclosing(call) as events:
         return [event async for event in events]
 
 
@@ -97,7 +102,7 @@ async def collect(config: StreamConfig, client: AsyncAnthropic) -> list[StreamEv
 
 
 async def test_replays_recorded_tool_calls() -> None:
-    events = await collect(make_config(), replay("zai_tool_use.sse"))
+    events = await collect(replay("zai_tool_use.sse"))
 
     deltas = [event for event in events if isinstance(event, ToolUseDelta)]
     assert deltas[0] == ToolUseDelta(index=0, id="call_be9eb599f9044b1a9fbd9e68", name="get_weather")
@@ -117,7 +122,7 @@ async def test_replays_recorded_tool_calls() -> None:
 
 
 async def test_replays_recorded_thinking_and_text() -> None:
-    events = await collect(make_config(), replay("zai_thinking_text.sse"))
+    events = await collect(replay("zai_thinking_text.sse"))
 
     thinking = "".join(event.text for event in events if isinstance(event, ThinkingDelta))
     text = "".join(event.text for event in events if isinstance(event, TextDelta))
@@ -133,7 +138,7 @@ async def test_replays_recorded_thinking_and_text() -> None:
 
 
 async def test_replays_a_recorded_cache_read() -> None:
-    events = await collect(make_config(), replay("zai_cache_read.sse"))
+    events = await collect(replay("zai_cache_read.sse"))
     assert events[-1] == Finish(
         reason="end_turn", usage=Usage(input_tokens=53, output_tokens=3, cache_read_input_tokens=4416)
     )
@@ -141,15 +146,14 @@ async def test_replays_a_recorded_cache_read() -> None:
 
 async def test_message_event_continues_the_conversation_unchanged() -> None:
     """The `message` event is a valid assistant message, and goes back byte for byte."""
-    events = await collect(make_config(), replay("zai_thinking_text.sse"))
+    events = await collect(replay("zai_thinking_text.sse"))
     reply = next(event for event in events if isinstance(event, Message)).message
     assistant = AssistantMessage.model_validate(reply.model_dump())
 
     bodies: list[dict[str, Any]] = []
-    follow_up = make_config(messages=[
+    await collect(replay("zai_cache_read.sse", bodies), messages=[
         {"role": "user", "content": "hi"}, assistant.model_dump(exclude_none=True), {"role": "user", "content": "more"},
     ])
-    await collect(follow_up, replay("zai_cache_read.sse", bodies))
     assert bodies[0]["messages"][1] == {"role": "assistant", "content": reply.model_dump()["content"]}
 
 
@@ -158,7 +162,7 @@ async def test_message_event_continues_the_conversation_unchanged() -> None:
 
 async def test_unset_fields_are_left_out_of_the_request() -> None:
     bodies: list[dict[str, Any]] = []
-    await collect(make_config(), replay("zai_cache_read.sse", bodies))
+    await collect(replay("zai_cache_read.sse", bodies))
     assert bodies[0] == {
         "model": "test-model", "max_tokens": 1000, "messages": [{"role": "user", "content": "hi"}], "stream": True,
     }
@@ -166,8 +170,8 @@ async def test_unset_fields_are_left_out_of_the_request() -> None:
 
 async def test_full_request_body() -> None:
     bodies: list[dict[str, Any]] = []
-    config = make_config(
-        system=[{"type": "text", "text": "Be brief.", "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+    config: dict[str, Any] = dict(
+        system="Be brief.",
         tools=[{"name": "get_weather", "description": "Weather.", "input_schema": {"type": "object"},
                 "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
         tool_choice={"type": "auto", "disable_parallel_tool_use": True},
@@ -185,9 +189,9 @@ async def test_full_request_body() -> None:
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "rain", "is_error": False}]},
         ],
     )
-    await collect(config, replay("zai_cache_read.sse", bodies))
+    await collect(replay("zai_cache_read.sse", bodies), **config)
     body = bodies[0]
-    assert body["system"] == [{"type": "text", "text": "Be brief.", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
+    assert body["system"] == "Be brief."
     assert body["tools"] == [{"name": "get_weather", "input_schema": {"type": "object"}, "description": "Weather.",
                               "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
     assert body["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
@@ -205,22 +209,22 @@ async def test_full_request_body() -> None:
 async def test_http_errors_carry_the_provider_message() -> None:
     recorded = json.loads((FIXTURES / "zai_unknown_model.json").read_text())
     client = mock_client(lambda _: httpx2.Response(recorded["status"], json=recorded["body"]))
-    with pytest.raises(AnthropicMessagesError, match=r"https://llm.test/: HTTP 400: \[1211\]\[Unknown Model"):
-        await collect(make_config(), client)
+    with pytest.raises(AnthropicMessagesError, match=r"https://llm\.test: HTTP 400: \[1211\]\[Unknown Model"):
+        await collect(client)
 
 
 async def test_connection_errors_are_reported() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError("no route", request=request)
 
-    with pytest.raises(AnthropicMessagesError, match="cannot reach https://llm.test/"):
-        await collect(make_config(), mock_client(handler))
+    with pytest.raises(AnthropicMessagesError, match="cannot reach https://llm.test:"):
+        await collect(mock_client(handler))
 
 
 async def test_an_error_event_mid_stream_is_reported() -> None:
     body = sse(message_start(), {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}})
     with pytest.raises(AnthropicMessagesError, match="Overloaded"):
-        await collect(make_config(), mock_client(lambda _: sse_response(body)))
+        await collect(mock_client(lambda _: sse_response(body)))
 
 
 async def test_unsupported_reply_blocks_are_refused() -> None:
@@ -232,7 +236,7 @@ async def test_unsupported_reply_blocks_are_refused() -> None:
         *message_end(),
     )
     with pytest.raises(AnthropicMessagesError, match="server_tool_use block, which this package doesn't support"):
-        await collect(make_config(), mock_client(lambda _: sse_response(body)))
+        await collect(mock_client(lambda _: sse_response(body)))
 
 
 async def test_cache_write_breakdown_is_reported() -> None:
@@ -243,7 +247,7 @@ async def test_cache_write_breakdown_is_reported() -> None:
         {"type": "content_block_stop", "index": 0},
         *message_end(input_tokens=5, cache_creation_input_tokens=900, cache_read_input_tokens=0),
     )
-    events = await collect(make_config(), mock_client(lambda _: sse_response(body)))
+    events = await collect(mock_client(lambda _: sse_response(body)))
     finish = events[-1]
     assert isinstance(finish, Finish) and finish.usage is not None
     assert (finish.usage.input_tokens, finish.usage.cache_creation_input_tokens) == (5, 900)
@@ -262,17 +266,11 @@ async def test_stopping_early_closes_the_http_response() -> None:
     transport = httpx2.MockTransport(lambda _: sse_response(body()))
     http = httpx2.AsyncClient(transport=transport, event_hooks={"response": [remember]})
     client = AsyncAnthropic(base_url=BASE_URL, api_key="k", max_retries=0, http_client=http)
-    async with aclosing(stream(make_config(), client=client)) as events:
+    async with aclosing(AnthropicMessagesStreamer(client, BASE_URL, settings())(system_message=None, messages=HI)) as events:
         async for event in events:
             assert isinstance(event, ThinkingDelta)
             break
     assert responses and responses[0].is_closed
-
-
-async def test_make_client_uses_the_config() -> None:
-    client = make_client(make_config().client)
-    assert (str(client.base_url), client.api_key, client.max_retries) == ("https://llm.test/", "config-key", 2)
-    await client.close()
 
 
 # --- The streamer ------------------------------------------------------------------------------
@@ -296,13 +294,9 @@ def recording(bodies: list[dict[str, Any]]) -> Handler:
     return handler
 
 
-def streamer(handler: Handler, **settings: Any) -> AnthropicMessagesStreamer:
-    return AnthropicMessagesStreamer(
-        mock_client(handler), BASE_URL, RequestSettings.model_validate({"model": "test-model", "max_tokens": 1000, **settings})
-    )
+def streamer(handler: Handler, **fields: Any) -> AnthropicMessagesStreamer:
+    return AnthropicMessagesStreamer(mock_client(handler), BASE_URL, settings(**fields))
 
-
-HI = [UserMessage(role="user", content="hi")]
 WEATHER_TOOL = {"name": "get_weather", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}}}
 
 

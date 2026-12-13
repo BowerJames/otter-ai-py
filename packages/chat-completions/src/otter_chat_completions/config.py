@@ -1,41 +1,30 @@
-"""The package's input contract: what a stream config may contain.
+"""The package's input shapes: the conversation, the tools and the request settings.
 
-Field names follow the openai SDK. `client` holds the arguments to `AsyncOpenAI(...)` and
-`request` the arguments to `client.chat.completions.create(..., stream=True)`. Only the SDK
-parameters listed here are supported; anything provider-specific goes in `extra_body`.
-Ranges are the SDK's own; a provider may accept less and will reject what it doesn't.
+Field names follow the openai SDK: RequestSettings holds the arguments to
+`client.chat.completions.create(..., stream=True)` other than the conversation and the tools.
+Only the SDK parameters listed here are supported; anything provider-specific goes in
+`extra_body`. Ranges are the SDK's own; a provider may accept less and will reject what it doesn't.
 """
 
 from typing import Annotated, Literal
 
-from pydantic import Field, HttpUrl, JsonValue
+from pydantic import Field, JsonValue
 
-from otter_core.config import BaseConfig, EnvSecret
+from otter_core.config import BaseConfig
 
 __all__ = [
     "AssistantMessage",
-    "ClientConfig",
     "DeveloperMessage",
     "FunctionCall",
     "FunctionDefinition",
     "MessageToolCall",
-    "RequestConfig",
     "RequestSettings",
-    "StreamConfig",
     "StreamOptions",
     "SystemMessage",
     "Tool",
     "ToolMessage",
     "UserMessage",
 ]
-
-class ClientConfig(BaseConfig):
-    """How to reach the API: the arguments to `AsyncOpenAI(...)`."""
-
-    base_url: HttpUrl = Field(description="Base URL of the OpenAI-compatible API.")
-    api_key: EnvSecret = Field(description="API key, as an environment variable reference like ${ZAI_API_KEY}.")
-    timeout: float = Field(default=60, gt=0, description="Request timeout in seconds.")
-    max_retries: int = Field(default=2, ge=0, description="Retries on connection errors, 429 and 5xx.")
 
 
 # --- Messages ------------------------------------------------------------------------------
@@ -173,18 +162,3 @@ class RequestSettings(BaseConfig):
         default_factory=dict, description="Provider-specific fields, merged into the request body as-is."
     )
 
-
-class RequestConfig(RequestSettings):
-    """What to ask for: the settings plus the conversation and the tools. Unset fields are not sent."""
-
-    messages: list[Message] = Field(
-        description="The conversation so far, oldest first; sent as given, even empty."
-    )
-    tools: list[Tool] | None = Field(default=None, description="Tools the model may call; not sent when unset.")
-
-
-class StreamConfig(BaseConfig):
-    """One streamed turn: the client to use and the request to send."""
-
-    client: ClientConfig
-    request: RequestConfig

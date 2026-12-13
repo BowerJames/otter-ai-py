@@ -16,13 +16,12 @@ As a component:
       api_key: !secret ZAI_CODING_API_KEY
       model: glm-5.4
 
-`stream(config)` streams one turn from a whole StreamConfig (model-stream uses it). `aclosing`
-guarantees the HTTP stream is closed as soon as the caller stops iterating.
+`aclosing` guarantees the HTTP stream is closed as soon as the caller stops iterating.
 """
 
 import json
 from collections.abc import AsyncGenerator, Sequence
-from contextlib import AsyncExitStack, aclosing
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Annotated, Literal, cast
 
@@ -47,13 +46,10 @@ from pydantic import Field, HttpUrl, JsonValue, SecretStr
 
 from otter_chat_completions.config import (
     AssistantMessage,
-    ClientConfig,
     DeveloperMessage,
     Message as ConversationMessage,
     MessageToolCall,
-    RequestConfig,
     RequestSettings,
-    StreamConfig,
     StreamOptions,
     SystemMessage,
     Tool,
@@ -75,21 +71,11 @@ from otter_chat_completions.events import (
 )
 from otter_core.errors import OtterError
 
-__all__ = ["ChatCompletionsError", "ChatCompletionsStreamer", "chat_completions_streamer", "make_client", "stream"]
+__all__ = ["ChatCompletionsError", "ChatCompletionsStreamer", "chat_completions_streamer"]
 
 
 class ChatCompletionsError(OtterError):
     """The API rejected the request, failed mid-stream, or could not be reached."""
-
-
-def make_client(config: ClientConfig) -> AsyncOpenAI:
-    """An SDK client for `config`. The API key is unwrapped here and nowhere else."""
-    return AsyncOpenAI(
-        base_url=str(config.base_url),
-        api_key=config.api_key.get_secret_value(),
-        timeout=config.timeout,
-        max_retries=config.max_retries,
-    )
 
 
 class ChatCompletionsStreamer:
@@ -109,7 +95,10 @@ class ChatCompletionsStreamer:
         tools: Sequence[Tool] = (),
     ) -> AsyncGenerator[StreamEvent]:
         """Stream one turn: `system_message` is sent first unless it is None (an empty string is
-        sent as it is), then `messages` as given, even none. Yields what `stream` yields.
+        sent as it is), then `messages` as given, even none.
+
+        Yields text, reasoning and tool-call deltas as they arrive, then one ToolCall per complete
+        tool call, then one Message holding the whole turn, then one Finish.
 
         Nothing is checked here beyond the messages' shapes: what the API refuses arrives as a
         ChatCompletionsError carrying its own message.
@@ -117,8 +106,7 @@ class ChatCompletionsStreamer:
         conversation: list[ConversationMessage] = list(messages)
         if system_message is not None:
             conversation.insert(0, SystemMessage(role="system", content=system_message))
-        request = RequestConfig(**dict(self._settings), messages=conversation, tools=list(tools) or None)
-        async with aclosing(_stream(self._client, self._base_url, request)) as events:
+        async with aclosing(_stream(self._client, self._base_url, self._settings, conversation, tools)) as events:
             async for event in events:
                 yield event
 
@@ -185,24 +173,14 @@ def chat_completions_streamer(
     return ChatCompletionsStreamer(client, str(base_url), settings)
 
 
-async def stream(config: StreamConfig, *, client: AsyncOpenAI | None = None) -> AsyncGenerator[StreamEvent]:
-    """Stream the completion `config` describes.
-
-    Yields text, reasoning and tool-call deltas as they arrive, then one ToolCall per complete
-    tool call, then one Message holding the whole turn, then one Finish. Pass `client` to use a
-    pre-built SDK client (tests do, to replay recorded streams); otherwise one is built from
-    `config.client` and closed when the stream ends.
-    """
-    async with AsyncExitStack() as stack:
-        if client is None:
-            client = await stack.enter_async_context(make_client(config.client))
-        async with aclosing(_stream(client, str(config.client.base_url), config.request)) as events:
-            async for event in events:
-                yield event
-
-
-async def _stream(client: AsyncOpenAI, base_url: str, request: RequestConfig) -> AsyncGenerator[StreamEvent]:
-    """One turn over `client`; `base_url` names the API in error messages."""
+async def _stream(
+    client: AsyncOpenAI,
+    base_url: str,
+    request: RequestSettings,
+    messages: Sequence[ConversationMessage],
+    tools: Sequence[Tool],
+) -> AsyncGenerator[StreamEvent]:
+    """One turn over `client`; `base_url` names the API in error messages. No tools: none sent."""
     finish_reason: str | None = None
     usage: Usage | None = None
     calls: dict[int, _PendingCall] = {}
@@ -211,8 +189,8 @@ async def _stream(client: AsyncOpenAI, base_url: str, request: RequestConfig) ->
     try:
         response = await client.chat.completions.create(
             model=request.model,
-            messages=[_sdk_message(message) for message in request.messages],
-            tools=[_sdk_tool(tool) for tool in request.tools] if request.tools is not None else omit,
+            messages=[_sdk_message(message) for message in messages],
+            tools=[_sdk_tool(tool) for tool in tools] if tools else omit,
             tool_choice=_given(request.tool_choice),
             reasoning_effort=_given(request.reasoning_effort),
             parallel_tool_calls=_given(request.parallel_tool_calls),
@@ -314,7 +292,7 @@ def _provider_message(body: object) -> str | None:
 
 
 def _given[T](value: T | None) -> T | Omit:
-    """Unset config fields are left out of the request, rather than sent as null."""
+    """Unset settings are left out of the request, rather than sent as null."""
     return omit if value is None else value
 
 

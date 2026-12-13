@@ -18,12 +18,11 @@ As a component:
       model: glm-5.4
       max_tokens: 4096
 
-`stream(config)` streams one turn from a whole StreamConfig (model-stream uses it). `aclosing`
-guarantees the HTTP stream is closed as soon as the caller stops iterating.
+`aclosing` guarantees the HTTP stream is closed as soon as the caller stops iterating.
 """
 
 from collections.abc import AsyncGenerator, Sequence
-from contextlib import AsyncExitStack, aclosing
+from contextlib import aclosing
 from typing import Annotated
 
 import anthropic
@@ -49,12 +48,9 @@ from pydantic import Field, HttpUrl, JsonValue, SecretStr
 from otter_anthropic_messages.config import (
     AssistantMessage,
     CacheControl,
-    ClientConfig,
     Message as ConversationMessage,
     RedactedThinkingBlock,
-    RequestConfig,
     RequestSettings,
-    StreamConfig,
     Thinking,
     ThinkingAdaptive,
     ThinkingDisabled,
@@ -93,24 +89,12 @@ __all__ = [
     "AnthropicMessagesError",
     "AnthropicMessagesStreamer",
     "anthropic_messages_streamer",
-    "make_client",
-    "stream",
 ]
 
 
 class AnthropicMessagesError(OtterError):
     """The API rejected the request, failed mid-stream, could not be reached, or sent a reply
     this package can't represent."""
-
-
-def make_client(config: ClientConfig) -> AsyncAnthropic:
-    """An SDK client for `config`. The API key is unwrapped here and nowhere else."""
-    return AsyncAnthropic(
-        base_url=str(config.base_url),
-        api_key=config.api_key.get_secret_value(),
-        timeout=config.timeout,
-        max_retries=config.max_retries,
-    )
 
 
 class AnthropicMessagesStreamer:
@@ -130,16 +114,17 @@ class AnthropicMessagesStreamer:
         tools: Sequence[Tool] = (),
     ) -> AsyncGenerator[StreamEvent]:
         """Stream one turn: `system_message` is sent as the request's `system` unless it is None
-        (an empty string is sent as it is), with `messages` as given, even none. Yields what
-        `stream` yields.
+        (an empty string is sent as it is), with `messages` as given, even none.
+
+        Yields text, thinking and tool-call deltas as they arrive, then one ToolUse per tool call,
+        then one Message holding the whole turn, then one Finish.
 
         Nothing is checked here beyond the messages' shapes: what the API refuses arrives as an
         AnthropicMessagesError carrying its own message.
         """
-        request = RequestConfig(
-            **dict(self._settings), system=system_message, messages=list(messages), tools=list(tools) or None
-        )
-        async with aclosing(_stream(self._client, self._base_url, request)) as events:
+        async with aclosing(
+            _stream(self._client, self._base_url, self._settings, system_message, messages, tools)
+        ) as events:
             async for event in events:
                 yield event
 
@@ -198,31 +183,23 @@ def anthropic_messages_streamer(
     return AnthropicMessagesStreamer(client, str(base_url), settings)
 
 
-async def stream(config: StreamConfig, *, client: AsyncAnthropic | None = None) -> AsyncGenerator[StreamEvent]:
-    """Stream the turn `config` describes.
-
-    Yields text, thinking and tool-call deltas as they arrive, then one ToolUse per tool call,
-    then one Message holding the whole turn, then one Finish. Pass `client` to use a pre-built
-    SDK client (tests do, to replay recorded streams); otherwise one is built from
-    `config.client` and closed when the stream ends.
-    """
-    async with AsyncExitStack() as stack:
-        if client is None:
-            client = await stack.enter_async_context(make_client(config.client))
-        async with aclosing(_stream(client, str(config.client.base_url), config.request)) as events:
-            async for event in events:
-                yield event
-
-
-async def _stream(client: AsyncAnthropic, base_url: str, request: RequestConfig) -> AsyncGenerator[StreamEvent]:
-    """One turn over `client`; `base_url` names the API in error messages."""
+async def _stream(
+    client: AsyncAnthropic,
+    base_url: str,
+    request: RequestSettings,
+    system: str | None,
+    messages: Sequence[ConversationMessage],
+    tools: Sequence[Tool],
+) -> AsyncGenerator[StreamEvent]:
+    """One turn over `client`; `base_url` names the API in error messages. No system prompt or no
+    tools: none sent."""
     try:
         async with client.messages.stream(
             model=request.model,
             max_tokens=request.max_tokens,
-            messages=[_sdk_message(message) for message in request.messages],
-            system=_sdk_system(request.system),
-            tools=[_sdk_tool(tool) for tool in request.tools] if request.tools is not None else omit,
+            messages=[_sdk_message(message) for message in messages],
+            system=_given(system),
+            tools=[_sdk_tool(tool) for tool in tools] if tools else omit,
             tool_choice=_sdk_tool_choice(request.tool_choice),
             thinking=_sdk_thinking(request.thinking),
             cache_control=_sdk_cache(request.cache_control) if request.cache_control is not None else omit,
@@ -268,7 +245,7 @@ def _provider_message(body: object) -> str | None:
 
 
 def _given[T](value: T | None) -> T | Omit:
-    """Unset config fields are left out of the request, rather than sent as null."""
+    """Unset settings are left out of the request, rather than sent as null."""
     return omit if value is None else value
 
 
@@ -284,12 +261,6 @@ def _sdk_text(block: TextBlock) -> TextBlockParam:
     if block.cache_control is not None:
         param["cache_control"] = _sdk_cache(block.cache_control)
     return param
-
-
-def _sdk_system(system: str | list[TextBlock] | None) -> str | list[TextBlockParam] | Omit:
-    if system is None:
-        return omit
-    return system if isinstance(system, str) else [_sdk_text(block) for block in system]
 
 
 def _sdk_message(message: UserMessage | AssistantMessage) -> MessageParam:

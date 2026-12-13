@@ -69,3 +69,11 @@ def test_configs_are_immutable() -> None:
     config = SampleConfig(name="otter")
     with pytest.raises(ValueError, match="frozen"):
         config.name = "changed"  # type: ignore[misc]
+
+
+def test_validation_errors_do_not_echo_values(tmp_path: Path) -> None:
+    """A secret typed into the wrong field must not leak into the error message."""
+    with pytest.raises(ConfigError) as exc_info:
+        load_config(write(tmp_path, "sample.yaml", "name: n\nnmae: sk-typo-field\n"), SampleConfig)
+    assert "sk-typo-field" not in str(exc_info.value)
+    assert "nmae" in str(exc_info.value)
