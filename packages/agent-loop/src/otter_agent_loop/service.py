@@ -13,8 +13,8 @@ Tools fail by returning a ToolOutput with is_error=True; an unknown tool name or
 reported to the model the same way. A tool that raises has a bug: the exception stops the run.
 
 Given an abort event, the loop checks it before each model call, the first included. Once it is
-set, the run ends there: a transcript of the conversation so far (every tool call in it answered,
-so it can be continued) and `done` with reason `aborted`. The loop never clears the event; whoever
+set, the run ends there with `done`, reason `aborted`: every tool call made so far has its result,
+so the conversation can be continued. The loop never clears the event; whoever
 passes it in owns it. An event set during a stream or a tool call takes effect once that turn's
 tool calls are done.
 
@@ -22,24 +22,8 @@ Given a hook bus, the loop emits `before_tool_call` before each call (a decision
 and `tool_result` after a call that wasn't blocked (a decision may replace the result), and yields a Hook event for each
 (interfaces.py describes both). A decision of the wrong shape stops the run with AgentLoopError.
 
-As a component, the `agent` factory gives an Agent: a model, its tools, the limits and the
-instructions, ready to continue any conversation with `run` (an action). In a scenario:
-
-    components:
-      abort: !component {factory: asyncio:Event}      # optional: shared with whatever sets it
-      agent: !component
-        factory: otter_agent_loop:agent
-        config:
-          model: !ref model_catalog:model:glm-chat-low
-          tools: [!ref tools:add]                     # component files, each building a Tool
-          hooks: !ref hooks:demo                      # optional: one building a hook bus
-          system_message: Use the add tool for arithmetic.
-    actions:
-      - target: agent
-        call: run
-        args:
-          messages: [{role: user, content: "What is 5 + 6?"}]
-          abort: !id abort                            # optional
+The loop holds no state between runs. otter-agent's persistent agent keeps a conversation and
+calls `run` for each prompt.
 """
 
 import asyncio
@@ -47,12 +31,10 @@ import json
 import time
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
-from typing import Annotated
-
-from pydantic import BaseModel, Field, JsonValue, ValidationError
+from pydantic import BaseModel, JsonValue, ValidationError
 
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import Done, Hook, LoopEvent, ToolResult, Transcript, TurnStart
+from otter_agent_loop.events import Done, Hook, LoopEvent, ToolResult, TurnStart
 from otter_agent_loop.interfaces import (
     BEFORE_TOOL_CALL,
     TOOL_RESULT,
@@ -64,11 +46,10 @@ from otter_agent_loop.interfaces import (
     ToolOutput,
 )
 from otter_core.errors import OtterError
-from otter_model_stream.config import AssistantMessage, ToolCallBlock, ToolMessage, check_conversation
-from otter_model_stream.config import Message as ConversationItem
+from otter_model_stream.config import AssistantMessage, ToolCallBlock, ToolMessage
 from otter_model_stream.events import Finish, Message, ReplyMessage, Usage
 
-__all__ = ["Agent", "AgentLoopError", "agent", "run"]
+__all__ = ["AgentLoopError", "run"]
 
 
 class AgentLoopError(OtterError):
@@ -97,7 +78,6 @@ async def run(
 
     for turn in range(1, limits.max_turns + 1):
         if abort is not None and abort.is_set():
-            yield Transcript(messages=conversation)
             yield Done(reason="aborted", turns=turn - 1, usage=_total(usages))
             return
         yield TurnStart(turn=turn)
@@ -120,7 +100,6 @@ async def run(
             conversation.append(assistant)
             calls = assistant.tool_calls()
         if not calls:
-            yield Transcript(messages=conversation)
             yield Done(reason="answered", turns=turn, usage=_total(usages))
             return
 
@@ -132,82 +111,8 @@ async def run(
                 ToolMessage(role="tool", tool_call_id=result.id, content=result.output, is_error=result.is_error or None)
             )
 
-    yield Transcript(messages=conversation)
     yield Done(reason="max_turns", turns=limits.max_turns, usage=_total(usages))
 
-
-
-class Agent:
-    """A model with its tools, limits and instructions: it continues a conversation until the
-    model answers (`run`), as often as it is asked."""
-
-    def __init__(
-        self,
-        model: Model,
-        tools: Sequence[Tool],
-        *,
-        system_message: str | None = None,
-        limits: Limits | None = None,
-        hooks: HookBus | None = None,
-    ) -> None:
-        given: list[object] = [model, *tools]
-        if not callable(given[0]):
-            raise AgentLoopError(f"the model must be callable, not {type(given[0]).__name__}")
-        for each in given[1:]:
-            if not (callable(each) and hasattr(each, "definition")):
-                raise AgentLoopError(f"a tool must be callable and have a definition, not {type(each).__name__}")
-        _by_name(tools)
-        if hooks is not None and not callable(getattr(hooks, "emit", None)):
-            raise AgentLoopError(f"the hooks must be a hook bus with an emit method, not {type(hooks).__name__}")
-        self.model = model
-        self.tools = list(tools)
-        self.system_message = system_message
-        self.limits = limits or Limits()
-        self.hooks = hooks
-
-    async def run(
-        self,
-        messages: Annotated[
-            list[ConversationItem], Field(min_length=1, description="The conversation to continue, oldest first.")
-        ],
-        abort: Annotated[
-            asyncio.Event | None,
-            Field(description="Checked before each model call; once set, the run ends with reason aborted."),
-        ] = None,
-    ) -> AsyncGenerator[LoopEvent]:
-        """Continue `messages` until the model answers, the turn limit is reached or `abort` is set:
-        model-stream's events for each turn, a result per tool call, then the transcript and `done`."""
-        try:
-            check_conversation(messages, [])
-        except ValueError as exc:
-            raise AgentLoopError(str(exc)) from exc
-        async with aclosing(
-            run(
-                self.model,
-                self.tools,
-                system_message=self.system_message,
-                messages=messages,
-                limits=self.limits,
-                hooks=self.hooks,
-                abort=abort,
-            )
-        ) as events:
-            async for event in events:
-                yield event
-
-
-def agent(
-    model: Annotated[Model, Field(description="A model component: anything that streams a turn when called.")],
-    tools: Annotated[list[Tool], Field(description="Tool components; their names must be unique.")] = [],  # noqa: B006  # validated into a fresh list for each component
-    system_message: Annotated[str | None, Field(min_length=1, description="Instructions for the model.")] = None,
-    limits: Annotated[Limits, Field(description="What each run may use before it stops.")] = Limits(),
-    hooks: Annotated[
-        HookBus | None,
-        Field(description="A hook bus component for the loop's hook points: before_tool_call and tool_result."),
-    ] = None,
-) -> Agent:
-    """An agent: a model and its tools, run in a loop until the model answers."""
-    return Agent(model, tools, system_message=system_message, limits=limits, hooks=hooks)
 
 
 def _by_name(tools: Sequence[Tool]) -> dict[str, Tool]:

@@ -1,5 +1,7 @@
-"""Run a model in a loop: stream a turn, run its tool calls, send the results back, until it answers."""
+"""Run a model in a loop: stream a turn, run its tool calls, send the results back, until it answers.
 
-from otter_agent_loop.service import agent
+The package ships no factory: `otter_agent_loop.service.run` is the loop, and otter-agent's
+persistent agent is what components build.
+"""
 
-__all__ = ["agent"]
+__all__: list[str] = []

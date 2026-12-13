@@ -47,7 +47,7 @@ from collections.abc import Callable, Sequence
 from contextlib import aclosing
 from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from otter_agent.events import AgentEvent, RunFailed
 from otter_agent.interfaces import Listener

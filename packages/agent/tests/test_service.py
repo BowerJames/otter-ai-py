@@ -10,7 +10,7 @@ from pydantic import BaseModel, JsonValue
 
 from otter_agent.events import RunFailed
 from otter_agent.service import AgentError, agent
-from otter_agent_loop.events import Done, Hook, ToolResult, Transcript, TurnStart
+from otter_agent_loop.events import Done, Hook, ToolResult, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
 from otter_model_stream.config import AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
 from otter_model_stream.events import (
@@ -197,9 +197,8 @@ async def test_listeners_receive_every_loop_event_unchanged() -> None:
     await assistant.wait_for_idle()
 
     assert [type(e).__name__ for e in listener.events] == [
-        "TurnStart", "TextDelta", "Message", "Finish", "Transcript", "Done",
+        "TurnStart", "TextDelta", "Message", "Finish", "Done",
     ]
-    assert listener.of(Transcript)[0].messages == [user("Hi"), said("Hello.")]
 
 
 # --- abort ------------------------------------------------------------------------------------

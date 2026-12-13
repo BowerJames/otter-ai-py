@@ -12,12 +12,12 @@ from anthropic import AsyncAnthropic
 from pydantic import JsonValue
 
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import Done, Hook, LoopEvent, ToolResult, Transcript, TurnStart
+from otter_agent_loop.events import Done, Hook, LoopEvent, ToolResult, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, HookBus, Model, Tool, ToolDefinition, ToolOutput
-from otter_agent_loop.service import AgentLoopError, agent, run
+from otter_agent_loop.service import AgentLoopError, run
 from otter_anthropic_messages.config import RequestSettings as AnthropicSettings
 from otter_anthropic_messages.service import AnthropicMessagesStreamer
-from otter_model_stream.config import AssistantMessage, TextBlock, ToolMessage, UserMessage
+from otter_model_stream.config import AssistantMessage, ToolMessage, UserMessage
 from otter_model_stream.events import (
     Finish,
     Message,
@@ -136,9 +136,8 @@ async def test_a_turn_without_tool_calls_answers() -> None:
 
     assert isinstance(events[0], TurnStart) and events[0].turn == 1
     assert TextDelta(text="Tokyo.") in events  # the model's own events pass through unchanged
-    [transcript] = of(events, Transcript)
-    assert transcript.messages[0] == ASK[0]
-    assert transcript.messages[1] == AssistantMessage(role="assistant", content=[TextBlock(type="text", text="Tokyo.")])
+    assert of(events, Message) == [Message(message=ReplyMessage(content=[ReplyText(text="Tokyo.")]))]
+    assert model.seen == [list(ASK)]
     assert events[-1] == Done(reason="answered", turns=1)
     assert model.tools_seen == [["get_weather"]]
 
@@ -166,8 +165,7 @@ async def test_tool_calls_are_run_and_sent_back() -> None:
     assert [type(e).__name__ for e in events if isinstance(e, TurnStart | ToolResult | Done)] == [
         "TurnStart", "ToolResult", "ToolResult", "TurnStart", "Done",
     ]
-    final = AssistantMessage(role="assistant", content=[TextBlock(type="text", text="Tokyo is warmer.")])
-    assert of(events, Transcript)[0].messages == [*second_turn, final]
+    assert events[-1] == Done(reason="answered", turns=2)
 
 
 async def test_failures_go_back_to_the_model_as_errors() -> None:
@@ -210,13 +208,14 @@ async def test_calls_run_concurrently_up_to_the_limit_and_keep_their_order() -> 
     assert [r.id for r in of(events, ToolResult)] == ["c0", "c1", "c2", "c3", "c4"]
 
 
-async def test_max_turns_stops_the_run_with_a_transcript() -> None:
+async def test_max_turns_stops_the_run() -> None:
     model = ScriptedModel([calls(("c1", "get_weather", {"city": "Paris"})), calls(("c2", "get_weather", {"city": "Paris"}))])
     events = await collect(model, [weather_tool()], Limits(max_turns=2))
 
     assert events[-1] == Done(reason="max_turns", turns=2)
-    transcript = of(events, Transcript)[0]
-    assert [m.role for m in transcript.messages] == ["user", "assistant", "tool", "assistant", "tool"]
+    assert len(model.seen) == 2
+    assert [m.role for m in model.seen[1]] == ["user", "assistant", "tool"]
+    assert [r.id for r in of(events, ToolResult)] == ["c1", "c2"]  # turn 2's call still ran
 
 
 async def test_usage_is_summed_over_turns() -> None:
@@ -371,20 +370,6 @@ async def test_a_block_that_is_false_carries_on() -> None:
     assert of(events, ToolResult)[0].output == "Tokyo: 22 °C, clear"
 
 
-async def test_an_agent_passes_its_hooks_to_each_run() -> None:
-    model = ScriptedModel([calls(("c1", "get_weather", {"city": "Paris"})), answer("Sorry.")])
-    bus = FakeBus({"before_tool_call": block_paris})
-    built = agent(model, [weather_tool()], hooks=bus)
-    async with aclosing(built.run(list(ASK))) as events:
-        results = [e async for e in events if isinstance(e, ToolResult)]
-    assert results[0].output == "no weather for Paris today"
-
-
-def test_an_agent_checks_its_hooks() -> None:
-    with pytest.raises(AgentLoopError, match="the hooks must be a hook bus with an emit method, not dict"):
-        agent(ScriptedModel([]), hooks={"before_tool_call": []})  # type: ignore[arg-type]  # the runtime guard
-
-
 async def test_tool_names_must_be_unique() -> None:
     with pytest.raises(AgentLoopError, match="two tools are named 'get_weather'"):
         await collect(ScriptedModel([answer("x")]), [weather_tool(), weather_tool()])
@@ -443,7 +428,7 @@ async def test_an_abort_set_before_the_run_stops_it_before_the_model_is_called()
     model = ScriptedModel([answer("never")])
     events = await collect(model, [weather_tool()], abort=abort)
 
-    assert events == [Transcript(messages=list(ASK)), Done(reason="aborted", turns=0)]
+    assert events == [Done(reason="aborted", turns=0)]
     assert model.seen == []
     assert abort.is_set()  # the loop never clears it
 
@@ -458,16 +443,12 @@ async def test_an_abort_set_by_a_tool_stops_the_run_before_the_next_model_call()
     events = await collect(model, [weather_tool(), stop_tool(abort)], abort=abort)
 
     assert len(model.seen) == 1
-    assert [type(e).__name__ for e in events if isinstance(e, TurnStart | ToolResult | Transcript | Done)] == [
-        "TurnStart", "ToolResult", "ToolResult", "Transcript", "Done",
+    assert [type(e).__name__ for e in events if isinstance(e, TurnStart | ToolResult | Done)] == [
+        "TurnStart", "ToolResult", "ToolResult", "Done",
     ]
     assert events[-1] == Done(reason="aborted", turns=1, usage=usage)
-    transcript = of(events, Transcript)[0].messages
-    assert isinstance(transcript[1], AssistantMessage) and len(transcript[1].tool_calls()) == 2
-    assert transcript[2:] == [  # every call answered: the transcript can be continued
-        ToolMessage(role="tool", tool_call_id="c1", content="Paris: 14 °C, light rain"),
-        ToolMessage(role="tool", tool_call_id="c2", content="Stopping."),
-    ]
+    # every call made has its result: the conversation can be continued
+    assert [(r.id, r.output) for r in of(events, ToolResult)] == [("c1", "Paris: 14 °C, light rain"), ("c2", "Stopping.")]
 
 
 async def test_an_abort_set_during_a_stream_waits_for_that_turns_tool_calls() -> None:
@@ -502,15 +483,13 @@ async def test_an_abort_set_during_the_answering_turn_still_answers() -> None:
     assert events[-1] == Done(reason="answered", turns=1)
 
 
-async def test_an_agent_takes_an_abort_event_per_run() -> None:
+async def test_an_abort_event_stays_set_for_later_runs() -> None:
     abort = asyncio.Event()
     model = ScriptedModel([calls(("c1", "stop", {})), answer("never")])
-    built = agent(model, [stop_tool(abort)])
+    tools = [stop_tool(abort)]
 
-    async with aclosing(built.run(list(ASK), abort=abort)) as events:
-        first = [e async for e in events]
-    async with aclosing(built.run(list(ASK), abort=abort)) as events:
-        again = [e async for e in events]
+    first = await collect(model, tools, abort=abort)
+    again = await collect(model, tools, abort=abort)
     assert first[-1] == Done(reason="aborted", turns=1)
     assert again[-1] == Done(reason="aborted", turns=0)  # still set: the caller owns it
     assert len(model.seen) == 1

@@ -3,15 +3,15 @@
 A run yields, for each model turn: a TurnStart, then the model's own model-stream events
 unchanged (text, reasoning, tool calls, message, finish), then one ToolResult per tool call, in
 the order the model made them. With a hook bus, each ToolResult comes after its call's Hook
-events: `before_tool_call`, then `tool_result` (not for a blocked call). It ends with a Transcript (the whole conversation, ready to use
-as the next run's `messages`) and a Done, always last.
+events: `before_tool_call`, then `tool_result` (not for a blocked call). It ends with a Done, always
+last. The conversation a run builds is its input, then each turn's Message (as an assistant message)
+and a tool message per ToolResult.
 """
 
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from otter_model_stream.config import Message as ConversationMessage
 from otter_model_stream.events import (
     Finish,
     Message,
@@ -22,7 +22,7 @@ from otter_model_stream.events import (
     Usage,
 )
 
-__all__ = ["Done", "Hook", "ToolResult", "Transcript", "TurnStart"]
+__all__ = ["Done", "Hook", "ToolResult", "TurnStart"]
 
 
 class _Event(BaseModel):
@@ -57,13 +57,6 @@ class Hook(_Event):
     decision: dict[str, JsonValue] | None = Field(description="The handlers' decision; None for no change.")
 
 
-class Transcript(_Event):
-    """The whole conversation after the run, in model-stream's input shape."""
-
-    type: Literal["transcript"] = "transcript"
-    messages: list[ConversationMessage] = Field(description="Use as the next run's `messages` to continue.")
-
-
 class Done(_Event):
     """The end of the run. Always the last event."""
 
@@ -80,6 +73,6 @@ class Done(_Event):
 
 LoopEvent = Annotated[
     TurnStart | TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | Message | Finish
-    | Hook | ToolResult | Transcript | Done,
+    | Hook | ToolResult | Done,
     Field(discriminator="type"),
 ]

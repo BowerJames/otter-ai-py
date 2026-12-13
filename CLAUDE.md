@@ -147,7 +147,7 @@ def agent(
   interface.
 - Everything a factory needs comes through its parameters (model-catalog's `catalog` takes API keys
   as `api_keys: {provider: !secret NAME}`), never from the working folder or the environment.
-- Check that what you are given fits your interface when you build (agent-loop checks the model
+- Check that what you are given fits your interface when you build (agent checks the model
   is callable), with an `OtterError` that says what was wrong.
 - A factory may be async. Instances may have `aclose()`/`close()`; otter-dev calls it at the end.
 
@@ -200,8 +200,8 @@ packages/
 │              level (`catalog`, `model`): a protocol streamer built from shipped provider data, made
 │              neutral; the reference for package data (providers/ by hand, models/ generated)
 ├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; owns the Model,
-│              Tool and HookBus interfaces (interfaces.py); `agent` builds an Agent
-│              (`run(messages, abort=None)`: an asyncio.Event checked before each model call)
+│              Tool and HookBus interfaces (interfaces.py); no factory: `service.run` is the
+│              loop (`abort`: an asyncio.Event checked before each model call), used by agent
 ├── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
 │              name, run in order, first decision wins)
 └── agent/     otter-agent    a persistent agent over agent-loop: `agent` keeps a conversation and runs
