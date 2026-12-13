@@ -7,18 +7,44 @@ The loop only calls it, so a model needs no object around it. A tool provider bu
 however it likes, as closures over its own context, settings or clients, and only has to present
 them like this: a definition the model sees, and a call on the model's arguments that returns a
 ToolOutput.
+
+A HookBus, if given, is where the loop emits its hook points (otter-hooks' `hook_bus` is one).
+The loop names them and decides what their payloads hold and which decisions it accepts:
+
+- `before_tool_call`, before each tool call, with `id`, `name` and `arguments` (JSON text the
+  model sent is parsed; text that isn't valid JSON stays a string). A BlockToolCall decision with
+  `block: true` skips the tool: the model gets `reason` as an error output. None carries on.
+- `tool_result`, after each call that wasn't blocked (an unknown tool or a timeout included),
+  with `id`, `name` and the ToolOutput's fields. A ToolOutput decision replaces the result
+  whole; None keeps it.
 """
 
 from collections.abc import AsyncGenerator, Sequence
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from otter_model_stream.config import AssistantMessage, ToolMessage, UserMessage
 from otter_model_stream.config import Tool as ToolDefinition
 from otter_model_stream.events import StreamEvent
 
-__all__ = ["ConversationMessage", "Model", "Tool", "ToolDefinition", "ToolOutput"]
+__all__ = [
+    "BEFORE_TOOL_CALL",
+    "TOOL_RESULT",
+    "BlockToolCall",
+    "ConversationMessage",
+    "HookBus",
+    "Model",
+    "Tool",
+    "ToolDefinition",
+    "ToolOutput",
+]
+
+BEFORE_TOOL_CALL = "before_tool_call"
+"""The hook emitted before each tool call; it may block the call."""
+
+TOOL_RESULT = "tool_result"
+"""The hook emitted after each tool call that wasn't blocked; it may replace the result."""
 
 ConversationMessage = UserMessage | AssistantMessage | ToolMessage
 """A message of model-stream's neutral conversation."""
@@ -60,3 +86,25 @@ class Tool(Protocol):
     def definition(self) -> ToolDefinition: ...
 
     async def __call__(self, arguments: dict[str, JsonValue] | str) -> ToolOutput: ...
+
+
+class BlockToolCall(BaseModel):
+    """A `before_tool_call` decision: `block: true` skips the tool, and the model gets `reason` as
+    an error output instead."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    block: bool = Field(description="Skip the tool call.")
+    reason: str | None = Field(default=None, min_length=1, description="What the model is told; needed to block.")
+
+    @model_validator(mode="after")
+    def _reason_to_block(self) -> "BlockToolCall":
+        if self.block and self.reason is None:
+            raise ValueError("a decision that blocks needs a reason")
+        return self
+
+
+class HookBus(Protocol):
+    """Where the loop emits its hook points: handlers' decision, or None for no change."""
+
+    async def emit(self, hook: str, payload: dict[str, JsonValue]) -> dict[str, JsonValue] | None: ...

@@ -158,10 +158,12 @@ packages/
 ├── model-catalog/  otter-model-catalog  models from models.dev data by provider, model, protocol and
 │              thinking level (`catalog`, `model` factories; `update` fetches the snapshot);
 │              the reference for package data (built-in providers/)
-├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; owns the Model and
-│              Tool interfaces (interfaces.py); `agent` builds an Agent (`run(messages)`)
+├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; owns the Model,
+│              Tool and HookBus interfaces (interfaces.py); `agent` builds an Agent (`run(messages)`)
 ├── tools/     otter-tools    agent-loop tools defined in config: `cel_tool` (a definition plus a
 │              CEL expression over `args` as the body)
+├── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
+│              name, first decision wins) and `cel_handler` (a CEL expression over `payload`)
 └── scripted-model/  otter-scripted-model  models for repeatable examples, with no key or network:
                `fixed_streamer` (events, played exactly) and `scripted_streamer` (call n plays stream n)
 tests/         workspace contracts (tests/test_contracts.py)
@@ -170,6 +172,12 @@ tests/         workspace contracts (tests/test_contracts.py)
 A tool is what agent-loop's `Tool` protocol describes: a `definition` for the model and
 `await tool(arguments)` returning a `ToolOutput`. Failures the model can act on are an output with
 `is_error=True`, never an exception. Tools refuse anything a model should never reach.
+
+A component that offers hook points takes an optional hook bus and emits on it:
+`await hooks.emit(name, payload)` returns a decision (a JSON object) or None for no change. The
+emitter names its hook points and defines their payloads and decisions; it declares a `HookBus`
+Protocol in its own `interfaces.py` and yields an event per emit so runs show them (agent-loop:
+`before_tool_call` may block a call, `tool_result` may replace the result).
 
 Agent-facing code streams through model-stream's neutral shape (`model(system_message=...,
 messages=..., tools=...)`), not a protocol package: only it keeps the conversation the same

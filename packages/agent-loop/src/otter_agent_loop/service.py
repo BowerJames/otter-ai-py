@@ -12,6 +12,10 @@ conversation, and the next turn starts. A turn without tool calls ends the run.
 Tools fail by returning a ToolOutput with is_error=True; an unknown tool name or a timeout is
 reported to the model the same way. A tool that raises has a bug: the exception stops the run.
 
+Given a hook bus, the loop emits `before_tool_call` before each call (a decision may block it)
+and `tool_result` after a call that wasn't blocked (a decision may replace the result), and yields a Hook event for each
+(interfaces.py describes both). A decision of the wrong shape stops the run with AgentLoopError.
+
 As a component, the `agent` factory gives an Agent: a model, its tools, the limits and the
 instructions, ready to continue any conversation with `run` (an action):
 
@@ -19,6 +23,7 @@ instructions, ready to continue any conversation with `run` (an action):
     config:
       model: !ref models:neutral_streamer:glm-chat
       tools: [!ref tools:cel_tool:add-tool]
+      hooks: !ref hooks:hook_bus:add-demo        # optional
       system_message: Use the add tool for arithmetic.
 
     method: run
@@ -26,16 +31,26 @@ instructions, ready to continue any conversation with `run` (an action):
 """
 
 import asyncio
+import json
 import time
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import Done, LoopEvent, ToolResult, Transcript, TurnStart
-from otter_agent_loop.interfaces import ConversationMessage, Model, Tool, ToolOutput
+from otter_agent_loop.events import Done, Hook, LoopEvent, ToolResult, Transcript, TurnStart
+from otter_agent_loop.interfaces import (
+    BEFORE_TOOL_CALL,
+    TOOL_RESULT,
+    BlockToolCall,
+    ConversationMessage,
+    HookBus,
+    Model,
+    Tool,
+    ToolOutput,
+)
 from otter_core.errors import OtterError
 from otter_model_stream.config import AssistantMessage, ToolCallBlock, ToolMessage, check_conversation
 from otter_model_stream.config import Message as ConversationItem
@@ -45,7 +60,8 @@ __all__ = ["Agent", "AgentLoopError", "agent", "run"]
 
 
 class AgentLoopError(OtterError):
-    """The loop can't run as asked: tools with the same name, or a model turn without a message."""
+    """The loop can't run as asked: tools with the same name, a model turn without a message, or a
+    hook decision of the wrong shape."""
 
 
 async def run(
@@ -55,9 +71,11 @@ async def run(
     system_message: str | None,
     messages: Sequence[ConversationMessage],
     limits: Limits | None = None,
+    hooks: HookBus | None = None,
 ) -> AsyncGenerator[LoopEvent]:
     """Run `model` with `tools` from `messages` until a turn makes no tool calls, or
-    `limits.max_turns` is reached. Wrap the result in contextlib.aclosing."""
+    `limits.max_turns` is reached, emitting tool hook points on `hooks` if given. Wrap the result
+    in contextlib.aclosing."""
     limits = limits or Limits()
     by_name = _by_name(tools)
     definitions = [tool.definition for tool in tools]
@@ -89,7 +107,9 @@ async def run(
             yield Done(reason="answered", turns=turn, usage=_total(usages))
             return
 
-        for result in await _call_all(calls, by_name, limits):
+        for emitted, result in await _call_all(calls, by_name, limits, hooks):
+            for hook in emitted:
+                yield hook
             yield result
             conversation.append(
                 ToolMessage(role="tool", tool_call_id=result.id, content=result.output, is_error=result.is_error or None)
@@ -105,7 +125,13 @@ class Agent:
     model answers (`run`), as often as it is asked."""
 
     def __init__(
-        self, model: Model, tools: Sequence[Tool], *, system_message: str | None = None, limits: Limits | None = None
+        self,
+        model: Model,
+        tools: Sequence[Tool],
+        *,
+        system_message: str | None = None,
+        limits: Limits | None = None,
+        hooks: HookBus | None = None,
     ) -> None:
         given: list[object] = [model, *tools]
         if not callable(given[0]):
@@ -114,10 +140,13 @@ class Agent:
             if not (callable(each) and hasattr(each, "definition")):
                 raise AgentLoopError(f"a tool must be callable and have a definition, not {type(each).__name__}")
         _by_name(tools)
+        if hooks is not None and not callable(getattr(hooks, "emit", None)):
+            raise AgentLoopError(f"the hooks must be a hook bus with an emit method, not {type(hooks).__name__}")
         self.model = model
         self.tools = list(tools)
         self.system_message = system_message
         self.limits = limits or Limits()
+        self.hooks = hooks
 
     async def run(
         self,
@@ -132,7 +161,14 @@ class Agent:
         except ValueError as exc:
             raise AgentLoopError(str(exc)) from exc
         async with aclosing(
-            run(self.model, self.tools, system_message=self.system_message, messages=messages, limits=self.limits)
+            run(
+                self.model,
+                self.tools,
+                system_message=self.system_message,
+                messages=messages,
+                limits=self.limits,
+                hooks=self.hooks,
+            )
         ) as events:
             async for event in events:
                 yield event
@@ -143,9 +179,13 @@ def agent(
     tools: Annotated[list[Tool], Field(description="Tool components; their names must be unique.")] = [],  # noqa: B006  # validated into a fresh list for each component
     system_message: Annotated[str | None, Field(min_length=1, description="Instructions for the model.")] = None,
     limits: Annotated[Limits, Field(description="What each run may use before it stops.")] = Limits(),
+    hooks: Annotated[
+        HookBus | None,
+        Field(description="A hook bus component for the loop's hook points: before_tool_call and tool_result."),
+    ] = None,
 ) -> Agent:
     """An agent: a model and its tools, run in a loop until the model answers."""
-    return Agent(model, tools, system_message=system_message, limits=limits)
+    return Agent(model, tools, system_message=system_message, limits=limits, hooks=hooks)
 
 
 def _by_name(tools: Sequence[Tool]) -> dict[str, Tool]:
@@ -158,36 +198,42 @@ def _by_name(tools: Sequence[Tool]) -> dict[str, Tool]:
     return by_name
 
 
-async def _call_all(calls: Sequence[ToolCallBlock], tools: dict[str, Tool], limits: Limits) -> list[ToolResult]:
-    """Every call's result, in the order the model made the calls."""
+async def _call_all(
+    calls: Sequence[ToolCallBlock], tools: dict[str, Tool], limits: Limits, hooks: HookBus | None
+) -> list[tuple[list[Hook], ToolResult]]:
+    """Every call's hook events and result, in the order the model made the calls."""
     slots = asyncio.Semaphore(limits.max_parallel_tools)
 
-    async def call(block: ToolCallBlock) -> ToolResult:
+    async def call(block: ToolCallBlock) -> tuple[list[Hook], ToolResult]:
         async with slots:
-            return await _call(block, tools, limits)
+            return await _call(block, tools, limits, hooks)
 
     try:
         async with asyncio.TaskGroup() as group:
             tasks = [group.create_task(call(block)) for block in calls]
     except ExceptionGroup as failed:
-        raise failed.exceptions[0] from None  # a tool's bug: surface it as itself
+        raise failed.exceptions[0] from None  # a tool's or handler's bug: surface it as itself
     return [task.result() for task in tasks]
 
 
-async def _call(block: ToolCallBlock, tools: dict[str, Tool], limits: Limits) -> ToolResult:
+async def _call(
+    block: ToolCallBlock, tools: dict[str, Tool], limits: Limits, hooks: HookBus | None
+) -> tuple[list[Hook], ToolResult]:
     started = time.monotonic()
-    tool = tools.get(block.name)
-    if tool is None:
-        available = ", ".join(sorted(tools)) or "none"
-        output = ToolOutput(output=f"unknown tool {block.name!r}; available tools: {available}", is_error=True)
-    else:
-        try:
-            output = await asyncio.wait_for(tool(block.arguments), timeout=limits.tool_timeout)
-        except TimeoutError:
-            output = ToolOutput(output=f"the tool timed out after {limits.tool_timeout:g} seconds", is_error=True)
-        if not isinstance(output, ToolOutput):
-            raise TypeError(f"tool {block.name!r} returned {type(output).__name__}, not a ToolOutput")
-    return ToolResult(
+    emitted: list[Hook] = []
+    output: ToolOutput | None = None
+    if hooks is not None:
+        payload: dict[str, JsonValue] = {"id": block.id, "name": block.name, "arguments": _parsed(block.arguments)}
+        decision = await _emit(hooks, BEFORE_TOOL_CALL, payload, emitted)
+        if decision is not None:
+            verdict = _decision(BlockToolCall, BEFORE_TOOL_CALL, decision)
+            if verdict.block:
+                output = ToolOutput(output=verdict.reason or "", is_error=True)
+    if output is None:
+        output = await _run_tool(block, tools, limits)
+        if hooks is not None:  # only calls that reached a tool have a result to inspect
+            output = await _tool_result(hooks, block, output, emitted)
+    result = ToolResult(
         id=block.id,
         name=block.name,
         output=output.output,
@@ -195,6 +241,54 @@ async def _call(block: ToolCallBlock, tools: dict[str, Tool], limits: Limits) ->
         details=output.details,
         duration=time.monotonic() - started,
     )
+    return emitted, result
+
+
+async def _tool_result(hooks: HookBus, block: ToolCallBlock, output: ToolOutput, emitted: list[Hook]) -> ToolOutput:
+    payload: dict[str, JsonValue] = {"id": block.id, "name": block.name, **output.model_dump(mode="json")}
+    decision = await _emit(hooks, TOOL_RESULT, payload, emitted)
+    return output if decision is None else _decision(ToolOutput, TOOL_RESULT, decision)
+
+
+async def _run_tool(block: ToolCallBlock, tools: dict[str, Tool], limits: Limits) -> ToolOutput:
+    tool = tools.get(block.name)
+    if tool is None:
+        available = ", ".join(sorted(tools)) or "none"
+        return ToolOutput(output=f"unknown tool {block.name!r}; available tools: {available}", is_error=True)
+    try:
+        output = await asyncio.wait_for(tool(block.arguments), timeout=limits.tool_timeout)
+    except TimeoutError:
+        return ToolOutput(output=f"the tool timed out after {limits.tool_timeout:g} seconds", is_error=True)
+    if not isinstance(output, ToolOutput):
+        raise TypeError(f"tool {block.name!r} returned {type(output).__name__}, not a ToolOutput")
+    return output
+
+
+async def _emit(
+    hooks: HookBus, hook: str, payload: dict[str, JsonValue], emitted: list[Hook]
+) -> dict[str, JsonValue] | None:
+    decision = await hooks.emit(hook, payload)
+    emitted.append(Hook(hook=hook, payload=payload, decision=decision))
+    return decision
+
+
+def _decision[T: BaseModel](shape: type[T], hook: str, decision: dict[str, JsonValue]) -> T:
+    try:
+        return shape.model_validate(decision)
+    except ValidationError as exc:
+        problems = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'decision'}: {e['msg']}" for e in exc.errors())
+        raise AgentLoopError(f"a {hook} decision must be a {shape.__name__} or null: {problems}") from None
+
+
+def _parsed(arguments: dict[str, JsonValue] | str) -> JsonValue:
+    """Arguments for a hook payload: JSON text parsed, text that isn't JSON kept as it is."""
+    if isinstance(arguments, dict):
+        return arguments
+    try:
+        parsed: JsonValue = json.loads(arguments)
+    except json.JSONDecodeError:
+        return arguments
+    return parsed
 
 
 def _total(usages: Sequence[Usage]) -> Usage | None:

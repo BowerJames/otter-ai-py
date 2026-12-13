@@ -12,9 +12,9 @@ from anthropic import AsyncAnthropic
 from pydantic import JsonValue
 
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import Done, LoopEvent, ToolResult, Transcript, TurnStart
-from otter_agent_loop.interfaces import ConversationMessage, Model, Tool, ToolDefinition, ToolOutput
-from otter_agent_loop.service import AgentLoopError, run
+from otter_agent_loop.events import Done, Hook, LoopEvent, ToolResult, Transcript, TurnStart
+from otter_agent_loop.interfaces import ConversationMessage, HookBus, Model, Tool, ToolDefinition, ToolOutput
+from otter_agent_loop.service import AgentLoopError, agent, run
 from otter_model_stream.config import AssistantMessage, ModelConfig, TextBlock, ToolMessage, UserMessage
 from otter_model_stream.events import (
     Finish,
@@ -108,8 +108,12 @@ def weather_tool(delays: dict[str, float] | None = None) -> FunctionTool:
     return FunctionTool(definition, get_weather)
 
 
-async def collect(model: Model, tools: Sequence[Tool], limits: Limits | None = None) -> list[LoopEvent]:
-    async with aclosing(run(model, tools, system_message="Be brief.", messages=ASK, limits=limits)) as events:
+async def collect(
+    model: Model, tools: Sequence[Tool], limits: Limits | None = None, hooks: HookBus | None = None
+) -> list[LoopEvent]:
+    async with aclosing(
+        run(model, tools, system_message="Be brief.", messages=ASK, limits=limits, hooks=hooks)
+    ) as events:
         return [event async for event in events]
 
 
@@ -235,6 +239,144 @@ async def test_a_tool_must_return_a_tool_output() -> None:
     model = ScriptedModel([calls(("c1", "wrong", {})), answer("never")])
     with pytest.raises(TypeError, match="tool 'wrong' returned str, not a ToolOutput"):
         await collect(model, [FunctionTool(ToolDefinition(name="wrong"), wrong)])
+
+
+# --- hooks -----------------------------------------------------------------------------------
+
+Decide = Any  # a function from a payload to a decision or None
+
+
+@dataclass
+class FakeBus:
+    """A hook bus from one function per hook, keeping every payload it was given."""
+
+    handlers: dict[str, Decide]
+    seen: list[tuple[str, dict[str, JsonValue]]] = field(default_factory=list)
+
+    async def emit(self, hook: str, payload: dict[str, JsonValue]) -> dict[str, JsonValue] | None:
+        self.seen.append((hook, payload))
+        handler = self.handlers.get(hook)
+        decision: dict[str, JsonValue] | None = handler(payload) if handler else None
+        return decision
+
+
+def block_paris(payload: dict[str, JsonValue]) -> dict[str, JsonValue] | None:
+    arguments = payload["arguments"]
+    if isinstance(arguments, dict) and arguments.get("city") == "Paris":
+        return {"block": True, "reason": "no weather for Paris today"}
+    return None
+
+
+async def test_without_hooks_no_hook_events() -> None:
+    model = ScriptedModel([calls(("c1", "get_weather", {"city": "Paris"})), answer("Rainy.")])
+    assert of(await collect(model, [weather_tool()]), Hook) == []
+
+
+async def test_before_tool_call_can_block_a_call() -> None:
+    model = ScriptedModel([
+        calls(("c1", "get_weather", {"city": "Paris"}), ("c2", "get_weather", '{"city": "Tokyo"}')),
+        answer("Tokyo: 22 °C."),
+    ])
+    tool = weather_tool()
+    bus = FakeBus({"before_tool_call": block_paris})
+    events = await collect(model, [tool], hooks=bus)
+
+    assert [(hook, payload["id"]) for hook, payload in bus.seen] == [
+        ("before_tool_call", "c1"), ("before_tool_call", "c2"), ("tool_result", "c2"),
+    ]
+
+    assert tool.received == ['{"city": "Tokyo"}']  # the blocked call never reached the tool
+    assert [(r.id, r.output, r.is_error) for r in of(events, ToolResult)] == [
+        ("c1", "no weather for Paris today", True),
+        ("c2", "Tokyo: 22 °C, clear", False),
+    ]
+    assert model.seen[1][2] == ToolMessage(
+        role="tool", tool_call_id="c1", content="no weather for Paris today", is_error=True
+    )
+    # each call: before_tool_call, then tool_result unless it was blocked, then its ToolResult
+    order = [(e.hook if isinstance(e, Hook) else e.type, e.id if isinstance(e, ToolResult) else None)
+             for e in events if isinstance(e, Hook | ToolResult)]
+    assert order == [
+        ("before_tool_call", None), ("tool_result", "c1"),
+        ("before_tool_call", None), ("tool_result", None), ("tool_result", "c2"),
+    ]
+    hooks = of(events, Hook)
+    assert hooks[0] == Hook(
+        hook="before_tool_call",
+        payload={"id": "c1", "name": "get_weather", "arguments": {"city": "Paris"}},
+        decision={"block": True, "reason": "no weather for Paris today"},
+    )
+    assert hooks[1].payload["arguments"] == {"city": "Tokyo"}  # JSON text is parsed for the payload
+    assert hooks[1].decision is None
+    assert hooks[2].payload == {
+        "id": "c2", "name": "get_weather", "output": "Tokyo: 22 °C, clear", "is_error": False,
+        "details": {"source": "test"},
+    }
+
+
+async def test_arguments_that_are_not_json_stay_text_in_the_payload() -> None:
+    model = ScriptedModel([calls(("c1", "get_weather", "{city: Paris")), answer("Hm.")])
+    bus = FakeBus({})
+    with pytest.raises(json.JSONDecodeError):  # the test tool itself can't parse them
+        await collect(model, [weather_tool()], hooks=bus)
+    assert bus.seen[0] == ("before_tool_call", {"id": "c1", "name": "get_weather", "arguments": "{city: Paris"})
+
+
+async def test_tool_result_can_replace_the_result_whole() -> None:
+    def label(payload: dict[str, JsonValue]) -> dict[str, JsonValue] | None:
+        return None if payload["is_error"] else {"output": f"Reported: {payload['output']}"}
+
+    model = ScriptedModel([
+        calls(("c1", "get_weather", {"city": "Tokyo"}), ("c2", "get_weather", {"city": "Atlantis"})),
+        answer("Done."),
+    ])
+    events = await collect(model, [weather_tool()], hooks=FakeBus({"tool_result": label}))
+
+    assert [(r.output, r.is_error, r.details) for r in of(events, ToolResult)] == [
+        ("Reported: Tokyo: 22 °C, clear", False, None),  # replaced whole: the tool's details are gone
+        ("no weather for Atlantis", True, None),
+    ]
+    assert model.seen[1][2] == ToolMessage(role="tool", tool_call_id="c1", content="Reported: Tokyo: 22 °C, clear")
+
+
+@pytest.mark.parametrize(
+    ("hook", "decision", "problem"),
+    [
+        ("before_tool_call", {"block": True}, "a before_tool_call decision must be a BlockToolCall or null: "
+         "decision: Value error, a decision that blocks needs a reason"),
+        ("before_tool_call", {"deny": True}, "block: Field required; deny: Extra inputs are not permitted"),
+        ("tool_result", {"text": "x"}, "a tool_result decision must be a ToolOutput or null: output: Field required"),
+    ],
+)
+async def test_a_decision_of_the_wrong_shape_stops_the_run(
+    hook: str, decision: dict[str, JsonValue], problem: str
+) -> None:
+    model = ScriptedModel([calls(("c1", "get_weather", {"city": "Tokyo"})), answer("Done.")])
+    bus = FakeBus({hook: lambda payload: decision})
+    with pytest.raises(AgentLoopError) as raised:
+        await collect(model, [weather_tool()], hooks=bus)
+    assert problem in str(raised.value)
+
+
+async def test_a_block_that_is_false_carries_on() -> None:
+    model = ScriptedModel([calls(("c1", "get_weather", {"city": "Tokyo"})), answer("Warm.")])
+    bus = FakeBus({"before_tool_call": lambda payload: {"block": False}})
+    events = await collect(model, [weather_tool()], hooks=bus)
+    assert of(events, ToolResult)[0].output == "Tokyo: 22 °C, clear"
+
+
+async def test_an_agent_passes_its_hooks_to_each_run() -> None:
+    model = ScriptedModel([calls(("c1", "get_weather", {"city": "Paris"})), answer("Sorry.")])
+    bus = FakeBus({"before_tool_call": block_paris})
+    built = agent(model, [weather_tool()], hooks=bus)
+    async with aclosing(built.run(list(ASK))) as events:
+        results = [e async for e in events if isinstance(e, ToolResult)]
+    assert results[0].output == "no weather for Paris today"
+
+
+def test_an_agent_checks_its_hooks() -> None:
+    with pytest.raises(AgentLoopError, match="the hooks must be a hook bus with an emit method, not dict"):
+        agent(ScriptedModel([]), hooks={"before_tool_call": []})  # type: ignore[arg-type]  # the runtime guard
 
 
 async def test_tool_names_must_be_unique() -> None:

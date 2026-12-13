@@ -61,6 +61,7 @@ root_packages = [
     "otter_model_catalog",
     "otter_agent_loop",
     "otter_tools",
+    "otter_hooks",
     "otter_scripted_model",
 ]
 
@@ -75,6 +76,7 @@ forbidden_modules = [
     "otter_model_catalog",
     "otter_agent_loop",
     "otter_tools",
+    "otter_hooks",
     "otter_scripted_model",
 ]
 
@@ -88,6 +90,7 @@ containers = [
     "otter_model_catalog",
     "otter_agent_loop",
     "otter_tools",
+    "otter_hooks",
     "otter_scripted_model",
 ]
 layers = ["service", "config | (events) | (interfaces)"]

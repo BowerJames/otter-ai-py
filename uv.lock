@@ -12,6 +12,7 @@ members = [
     "otter-anthropic-messages",
     "otter-chat-completions",
     "otter-core",
+    "otter-hooks",
     "otter-model-catalog",
     "otter-model-stream",
     "otter-scripted-model",
@@ -708,6 +709,23 @@ dev = [
     { name = "mypy", specifier = ">=1.18" },
     { name = "pytest", specifier = ">=8.4" },
     { name = "types-pyyaml", specifier = ">=6.0" },
+]
+
+[[package]]
+name = "otter-hooks"
+version = "0.1.0"
+source = { editable = "packages/hooks" }
+dependencies = [
+    { name = "cel-expr-python" },
+    { name = "otter-core" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cel-expr-python", specifier = ">=0.1.4" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "pydantic", specifier = ">=2.11" },
 ]
 
 [[package]]

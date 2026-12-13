@@ -2,7 +2,8 @@
 
 A run yields, for each model turn: a TurnStart, then the model's own model-stream events
 unchanged (text, reasoning, tool calls, message, finish), then one ToolResult per tool call, in
-the order the model made them. It ends with a Transcript (the whole conversation, ready to use
+the order the model made them. With a hook bus, each ToolResult comes after its call's Hook
+events: `before_tool_call`, then `tool_result` (not for a blocked call). It ends with a Transcript (the whole conversation, ready to use
 as the next run's `messages`) and a Done, always last.
 """
 
@@ -21,7 +22,7 @@ from otter_model_stream.events import (
     Usage,
 )
 
-__all__ = ["Done", "ToolResult", "Transcript", "TurnStart"]
+__all__ = ["Done", "Hook", "ToolResult", "Transcript", "TurnStart"]
 
 
 class _Event(BaseModel):
@@ -47,6 +48,15 @@ class ToolResult(_Event):
     duration: float = Field(ge=0, description="Seconds the call took.")
 
 
+class Hook(_Event):
+    """A hook point the loop emitted on its hook bus, and what the handlers decided."""
+
+    type: Literal["hook"] = "hook"
+    hook: str = Field(description="The hook point: before_tool_call or tool_result.")
+    payload: dict[str, JsonValue] = Field(description="What the handlers were given.")
+    decision: dict[str, JsonValue] | None = Field(description="The handlers' decision; None for no change.")
+
+
 class Transcript(_Event):
     """The whole conversation after the run, in model-stream's input shape."""
 
@@ -66,6 +76,7 @@ class Done(_Event):
 
 
 LoopEvent = Annotated[
-    TurnStart | TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | Message | Finish | ToolResult | Transcript | Done,
+    TurnStart | TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | Message | Finish
+    | Hook | ToolResult | Transcript | Done,
     Field(discriminator="type"),
 ]
