@@ -32,11 +32,16 @@ uv run otter-dev runs clean --older-than 7d -y   # remove runs (--keep N, --stat
 local/
 ├── components/<a>/<b>/<c>.yaml   component files, referenced as a:b:c (any folders you like)
 ├── actions/<a>/<b>.yaml          action files, referenced as a:b
+├── scratch/<module>.py           code runs need but the framework doesn't ship, imported as scratch.<module>
 ├── data/<package>/       fetched or generated files (model-catalog's models.dev snapshot); never edited
 └── runs/<uuid>.jsonl     otter-dev's run files
 ```
 
 - Never write local working files anywhere else in the repo.
+- Code that only exists to make runs (fake models, demo tools and handlers) goes in `scratch/`,
+  not in a package: `local/scratch/scripted_models.py` holds `fixed_streamer` and
+  `scripted_streamer`, models that replay fixed events with no key or network. Scratch code is
+  importable only under otter-dev; no package or test may import it.
 - Components and actions are written by hand, data by package code; only `otter-dev runs clean`
   removes runs.
 
@@ -44,11 +49,11 @@ local/
 
 ```yaml
 # local/components/scripted_models/scripted_streamer/tour.yaml
-component: otter_scripted_model:scripted_streamer         # a factory: <module>:<name>
+component: scratch.scripted_models:scripted_streamer      # a factory: <module>:<name>
 config:                                                   # its arguments, checked against its signature
   streams:
     - !ref scripted_models:fixed_streamer:hello           # another component file
-    - !component {component: otter_scripted_model:fixed_streamer, config: {events: [...]}}
+    - !component {component: scratch.scripted_models:fixed_streamer, config: {events: [...]}}
   after_last: error
 ```
 ```yaml
@@ -162,10 +167,8 @@ packages/
 │              Tool and HookBus interfaces (interfaces.py); `agent` builds an Agent (`run(messages)`)
 ├── tools/     otter-tools    agent-loop tools defined in config: `cel_tool` (a definition plus a
 │              CEL expression over `args` as the body)
-├── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
-│              name, first decision wins) and `cel_handler` (a CEL expression over `payload`)
-└── scripted-model/  otter-scripted-model  models for repeatable examples, with no key or network:
-               `fixed_streamer` (events, played exactly) and `scripted_streamer` (call n plays stream n)
+└── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
+               name, first decision wins) and `cel_handler` (a CEL expression over `payload`)
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
@@ -258,7 +261,7 @@ over it, but never replace it silently: show where values came from.
 ## Adding a package
 
 1. Create `packages/<name>/` with the anatomy above (a package of similar shape, such as
-   scripted-model, is a good one to copy).
+   hooks, is a good one to copy).
 2. Set `name = "otter-<name>"`, `description` and dependencies in its pyproject.toml; export its
    factories from `__init__.py`.
 3. Root pyproject.toml, `[tool.importlinter]`: add `otter_<name>` to `root_packages`, the layers

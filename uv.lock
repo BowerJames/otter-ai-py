@@ -15,7 +15,6 @@ members = [
     "otter-hooks",
     "otter-model-catalog",
     "otter-model-stream",
-    "otter-scripted-model",
     "otter-tools",
 ]
 
@@ -760,21 +759,6 @@ requires-dist = [
     { name = "otter-anthropic-messages", editable = "packages/anthropic-messages" },
     { name = "otter-chat-completions", editable = "packages/chat-completions" },
     { name = "otter-core", editable = "packages/core" },
-]
-
-[[package]]
-name = "otter-scripted-model"
-version = "0.1.0"
-source = { editable = "packages/scripted-model" }
-dependencies = [
-    { name = "otter-core" },
-    { name = "otter-model-stream" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
 ]
 
 [[package]]

@@ -62,7 +62,6 @@ root_packages = [
     "otter_agent_loop",
     "otter_tools",
     "otter_hooks",
-    "otter_scripted_model",
 ]
 
 [[tool.importlinter.contracts]]
@@ -77,7 +76,6 @@ forbidden_modules = [
     "otter_agent_loop",
     "otter_tools",
     "otter_hooks",
-    "otter_scripted_model",
 ]
 
 [[tool.importlinter.contracts]]
@@ -91,6 +89,5 @@ containers = [
     "otter_agent_loop",
     "otter_tools",
     "otter_hooks",
-    "otter_scripted_model",
 ]
 layers = ["service", "config | (events) | (interfaces)"]
