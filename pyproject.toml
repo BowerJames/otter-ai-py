@@ -16,7 +16,7 @@ dev = [
 # otter-dev is developed alongside this repo: an editable install of the sibling checkout, so
 # changes there take effect here at once. Switch to a pinned git tag once it settles.
 [tool.uv.sources]
-otter-dev = { path = "../otter_dev", editable = true }
+otter-dev = { path = "../otter-dev-py", editable = true }
 
 # otter-dev's root: untracked working files in local/ (gitignored). Runs are recorded there;
 # OTTER_DEV_ROOT / OTTER_DEV_RECORD override per invocation.

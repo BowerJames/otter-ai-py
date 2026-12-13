@@ -2,10 +2,11 @@
 
 A uv workspace of Python packages: models, tools and agents, each built by plain functions
 (factories) from typed arguments. We observe what they build with **otter-dev**, a separate tool
-(github.com/BowerJames/otter-dev, checked out at `../otter_dev` and installed here editable): a
-**component** file names a factory by import path and gives its arguments, an **action** file
-names a method to call on the built instance, and `otter-dev run COMPONENT -a ACTION ...` builds
-the component once, applies the actions in order and records everything in one run file.
+(github.com/BowerJames/otter-dev-py, checked out at `../otter-dev-py` and installed here
+editable): a **component** file names a factory by import path and gives its arguments, an
+**action** file names a method to call on the built instance, a **scenario** file lists actions to
+apply in sequence, and `otter-dev run COMPONENT -s SCENARIO -a ACTION ...` builds the component
+once, applies the actions in order and records everything in one run file.
 Components and actions are how we agree on interfaces and check that things behave as intended.
 otter-dev's README is the reference for its commands and file formats.
 
@@ -18,6 +19,9 @@ uv sync                                  # install/update everything (all packag
 uv run lint-imports                      # import boundary contracts
 uv run pytest                            # all tests (asyncio auto mode)
 uv run otter-dev run COMPONENT -a ACTION -a ACTION   # build COMPONENT once, apply the actions in order
+uv run otter-dev run COMPONENT -s SCENARIO           # the same, with the actions listed in a scenario file
+uv run otter-dev run ... --log-level info            # record info logs too, not only warnings and errors
+uv run otter-dev rerun ID                            # run a recorded run again, with the code as it is now
 uv run otter-dev root                    # print the local root directory and its source
 uv run otter-dev runs list               # run files, newest first (--component, --status, --last N)
 uv run scripts/generate_catalog.py       # regenerate model-catalog's models/<id>.json from models.dev
@@ -33,6 +37,7 @@ uv run otter-dev runs clean --older-than 7d -y   # remove runs (--keep N, --stat
 local/
 ├── components/<a>/<b>/<c>.yaml   component files, referenced as a:b:c (any folders you like)
 ├── actions/<a>/<b>.yaml          action files, referenced as a:b
+├── scenarios/<a>/<b>.yaml        scenario files, referenced as a:b
 ├── scratch/<module>.py           code runs need but the framework doesn't ship, imported as scratch.<module>
 └── runs/<uuid>.jsonl     otter-dev's run files
 ```
@@ -43,7 +48,11 @@ local/
   replay fixed events with no key or network), `tools.py` (`add_tool`) and `hooks.py`
   (`block_big_numbers`, `label_result`). Scratch code is importable only under otter-dev; no
   package or test may import it.
-- Components and actions are written by hand; only `otter-dev runs clean` removes runs.
+- Components, actions and scenarios are written by hand.
+- **Never run `otter-dev clean` without asking first** (`--dry-run` is fine). It removes everything
+  in `local/`: components, actions, scenarios, runs and all of `scratch/`, including the models and
+  tools above. None of it is in git, so it can't be recovered. To remove only runs, use
+  `otter-dev runs clean`.
 
 ## Components and actions
 
@@ -63,6 +72,13 @@ args:                            # by name, or a list in order
   system_message: Answer briefly.
   messages: [{role: user, content: Hello}]
 ```
+```yaml
+# local/scenarios/scripted/ask-twice.yaml
+actions:
+  - scripted:ask                 # an action file, named without a tag
+  - method: __call__             # or an action written here
+    args: {messages: [{role: user, content: And again}]}
+```
 
 - `!ref` names a component file, `!component` writes one inline, `!env NAME` passes an
   environment variable (recorded as its value), `!secret NAME` likewise (recorded as its name).
@@ -80,11 +96,16 @@ In this repo every otter-dev run is recorded (`[tool.otter-dev] record = true`;
 it starts and `[run ok|error|interrupted: <path>]` as it ends; take a run's path from those lines.
 
 `local/runs/<uuid>.jsonl`, one JSON object per line: `run`, `component` and one `action` per
-action (the starting conditions, configs written out in full), then per action `start`, its
-`item`s and a `result` or `error` (with type, message and traceback), and finally `end`. Explore
-with jq (a system tool, installed here; not managed by uv), e.g. the message events:
+action (the starting conditions, configs written out in full; a scenario is recorded as its
+actions), then per action `start`, its `item`s and a `result` or `error` (with type, message and
+traceback), and finally `end`. What the code logs through Python's `logging` is there too, as `log`
+lines in order with the rest. Values, errors and logs are recorded as they are, so keep secrets out
+of them. Explore with jq (a system tool, installed here; not managed by uv), e.g. the message events:
 `jq -c 'select(.kind == "item" and .value.type == "message").value.message' <run file>`
 
+- `otter-dev rerun ID` takes a run's id (its file name without `.jsonl`) or the start of it. It
+  needs only the run file, but uses scratch code and packages as they are now; `!secret`s are read
+  from the environment again, `!env`s are the values recorded.
 - Exit codes: 0 ok, 1 the code under observation raised, 2 invalid input, 3 otter-dev crashed.
 - Remove runs only with `otter-dev runs clean`, never `rm`. It needs a selection (`--older-than`,
   `--keep N`, `--status` or `--all`) and keeps runs that may still be live. Preview with
