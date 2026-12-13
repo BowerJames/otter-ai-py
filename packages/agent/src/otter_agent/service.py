@@ -1,0 +1,253 @@
+"""A persistent agent. Async and CLI-free.
+
+The agent keeps a conversation and runs agent-loop's loop on it, one prompt at a time, in the
+background:
+
+    assistant = agent(model, tools, system_message=..., listeners=[listener])
+    await assistant.prompt("What is 5 + 6?")      # returns at once; the run goes on
+    await assistant.prompt("Now add 10 to that.")  # queued: it runs once the first has finished
+    await assistant.wait_for_idle()                # both have run
+
+- `prompt(text)` adds the text to a queue and returns. Each prompt becomes one run of the loop,
+  continuing the conversation, after the runs before it.
+- `is_idle()` is true when nothing is running or queued; `wait_for_idle()` returns once it is.
+- `abort()` stops the run in progress before its next model call (agent-loop's abort event) and
+  drops the queued prompts. The run keeps the turns it finished.
+- A run that raises stops where it is: the agent keeps the user's prompt and every complete turn
+  (an assistant message and a result for each of its tool calls), drops an unfinished one, drops
+  the queued prompts, logs the exception, and tells listeners with a RunFailed.
+- Listeners, given to the factory or added with `add_listener` (which returns a function that
+  removes it), receive every event of every run, unchanged, in order. A listener that raises is
+  logged and skipped; the others, and the agent, carry on.
+
+The agent builds its conversation from the loop's `message` and `tool_result` events, the same
+events listeners see. An idle agent holds no task, so there is nothing to close: to stop, call
+`abort()` then `wait_for_idle()`. The model, tools and hook bus belong to whoever built them.
+
+In a scenario:
+
+    components:
+      log: !component {factory: scratch.listeners:log_listener, config: {name: log}}
+      assistant: !component
+        factory: otter_agent:agent
+        config:
+          model: !ref model_catalog:model:glm-chat-low
+          tools: [!ref tools:add]
+          system_message: Use the add tool for arithmetic.
+          listeners: [!id log]
+    actions:
+      - {target: assistant, call: prompt, args: {text: "What is 5 + 6?"}}
+      - {target: assistant, call: wait_for_idle}
+"""
+
+import asyncio
+import logging
+from collections import deque
+from collections.abc import Callable, Sequence
+from contextlib import aclosing
+from typing import Annotated
+
+from pydantic import BaseModel, Field
+
+from otter_agent.events import AgentEvent, RunFailed
+from otter_agent.interfaces import Listener
+from otter_agent_loop.config import Limits
+from otter_agent_loop.events import ToolResult
+from otter_agent_loop.interfaces import ConversationMessage, HookBus, Model, Tool
+from otter_agent_loop.service import run
+from otter_core.errors import OtterError
+from otter_model_stream.config import AssistantMessage, ToolMessage, UserMessage, check_conversation
+from otter_model_stream.config import Message as ConversationItem
+from otter_model_stream.events import Message
+
+__all__ = ["Agent", "AgentError", "agent"]
+
+logger = logging.getLogger(__name__)
+
+
+class AgentError(OtterError):
+    """The agent was given something it can't work with."""
+
+
+class _Subscription:
+    """One add_listener: removing it removes exactly this one, even if the listener was added twice."""
+
+    def __init__(self, listener: Listener) -> None:
+        self.listener = listener
+
+
+class Agent:
+    """A conversation, the loop's parts to continue it, a queue of prompts and the listeners to tell."""
+
+    def __init__(
+        self,
+        model: Model,
+        tools: Sequence[Tool],
+        *,
+        system_message: str | None = None,
+        limits: Limits | None = None,
+        hooks: HookBus | None = None,
+        messages: Sequence[ConversationMessage] = (),
+        listeners: Sequence[Listener] = (),
+    ) -> None:
+        if not callable(model):
+            raise AgentError(f"the model must be callable, not {type(model).__name__}")
+        names: set[str] = set()
+        for tool in tools:
+            given: object = tool  # the runtime guard: a component may be anything
+            if not (callable(given) and hasattr(given, "definition")):
+                raise AgentError(f"a tool must be callable and have a definition, not {type(given).__name__}")
+            if tool.definition.name in names:
+                raise AgentError(f"two tools are named {tool.definition.name!r}; tool names must be unique")
+            names.add(tool.definition.name)
+        if hooks is not None and not callable(getattr(hooks, "emit", None)):
+            raise AgentError(f"the hooks must be a hook bus with an emit method, not {type(hooks).__name__}")
+        for listener in listeners:
+            if not callable(listener):
+                raise AgentError(f"a listener must be callable, not {type(listener).__name__}")
+        _check_start(list(messages))
+        self.model = model
+        self.tools = list(tools)
+        self.system_message = system_message
+        self.limits = limits or Limits()
+        self.hooks = hooks
+        self._conversation: list[ConversationMessage] = list(messages)
+        self._subscriptions = [_Subscription(listener) for listener in listeners]
+        self._queue: deque[str] = deque()
+        self._task: asyncio.Task[None] | None = None
+        self._abort: asyncio.Event | None = None
+        self._idle = asyncio.Event()
+        self._idle.set()
+
+    async def prompt(self, text: Annotated[str, Field(description="What the user says.")]) -> None:
+        """Queue `text` and return at once: it runs, continuing the conversation, after the
+        prompts before it."""
+        self._queue.append(text)
+        self._idle.clear()
+        if self._task is None:
+            self._task = asyncio.create_task(self._work())
+
+    def is_idle(self) -> bool:
+        """True when nothing is running and nothing is queued."""
+        return self._task is None
+
+    async def wait_for_idle(self) -> None:
+        """Return once nothing is running and nothing is queued."""
+        await self._idle.wait()
+
+    def abort(self) -> None:
+        """Stop the run in progress before its next model call, and drop the queued prompts.
+        Prompts sent afterwards run as usual. Does nothing when idle."""
+        self._queue.clear()
+        if self._abort is not None:
+            self._abort.set()
+
+    def add_listener(self, listener: Listener) -> Callable[[], None]:
+        """Send `listener` every event from now on. Returns a function that stops it (safe to call twice)."""
+        subscription = _Subscription(listener)
+        self._subscriptions.append(subscription)
+
+        def unsubscribe() -> None:
+            if subscription in self._subscriptions:
+                self._subscriptions.remove(subscription)
+
+        return unsubscribe
+
+    async def _work(self) -> None:
+        try:
+            while self._queue:
+                text = self._queue.popleft()
+                self._abort = asyncio.Event()
+                await self._run(text, self._abort)
+                self._abort = None
+        finally:
+            self._task = None
+            self._abort = None
+            self._idle.set()
+
+    async def _run(self, text: str, abort: asyncio.Event) -> None:
+        self._conversation.append(UserMessage(role="user", content=text))
+        turn: AssistantMessage | None = None  # a reply with tool calls, waiting for their results
+        results: list[ToolMessage] = []
+        try:
+            async with aclosing(
+                run(
+                    self.model,
+                    self.tools,
+                    system_message=self.system_message,
+                    messages=list(self._conversation),
+                    limits=self.limits,
+                    hooks=self.hooks,
+                    abort=abort,
+                )
+            ) as events:
+                async for event in events:
+                    if isinstance(event, Message) and event.message.content:
+                        reply = AssistantMessage.model_validate(event.message.model_dump(mode="json", exclude_none=True))
+                        if reply.tool_calls():
+                            turn, results = reply, []
+                        else:
+                            self._conversation.append(reply)
+                    elif isinstance(event, ToolResult) and turn is not None:
+                        results.append(
+                            ToolMessage(
+                                role="tool",
+                                tool_call_id=event.id,
+                                content=event.output,
+                                is_error=event.is_error or None,
+                            )
+                        )
+                        if len(results) == len(turn.tool_calls()):  # the turn is complete: keep it
+                            self._conversation.extend([turn, *results])
+                            turn, results = None, []
+                    await self._emit(event)
+        except Exception as exc:
+            logger.exception("the run for prompt %r failed", text)
+            cleared = list(self._queue)
+            self._queue.clear()
+            await self._emit(RunFailed(prompt=text, error_type=type(exc).__name__, message=str(exc), cleared=cleared))
+
+    async def _emit(self, event: AgentEvent) -> None:
+        for subscription in list(self._subscriptions):
+            try:
+                await subscription.listener(event)
+            except Exception:
+                logger.exception("listener %r failed on a %s event", subscription.listener, event.type)
+
+
+def _check_start(messages: list[ConversationMessage]) -> None:
+    try:
+        check_conversation(messages, [])
+    except ValueError as exc:
+        raise AgentError(f"the starting conversation: {exc}") from exc
+    last = messages[-1] if messages else None
+    if isinstance(last, AssistantMessage) and last.tool_calls():
+        raise AgentError("the starting conversation ends with tool calls that have no results")
+
+
+def agent(
+    model: Annotated[Model, Field(description="A model component: anything that streams a turn when called.")],
+    tools: Annotated[list[Tool], Field(description="Tool components; their names must be unique.")] = [],  # noqa: B006  # validated into a fresh list for each component
+    system_message: Annotated[str | None, Field(min_length=1, description="Instructions for the model.")] = None,
+    limits: Annotated[Limits, Field(description="What each run may use before it stops.")] = Limits(),
+    hooks: Annotated[
+        HookBus | None,
+        Field(description="A hook bus component for the loop's hook points: before_tool_call and tool_result."),
+    ] = None,
+    messages: Annotated[
+        list[ConversationItem], Field(description="The conversation to start from, oldest first; empty by default.")
+    ] = [],  # noqa: B006  # validated into a fresh list for each component
+    listeners: Annotated[
+        list[Listener], Field(description="Listener components: each receives every event, as it happens.")
+    ] = [],  # noqa: B006  # validated into a fresh list for each component
+) -> Agent:
+    """A persistent agent: it keeps its conversation and runs each prompt in the background."""
+    return Agent(
+        model,
+        tools,
+        system_message=system_message,
+        limits=limits,
+        hooks=hooks,
+        messages=messages,
+        listeners=listeners,
+    )

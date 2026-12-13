@@ -202,8 +202,11 @@ packages/
 ├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; owns the Model,
 │              Tool and HookBus interfaces (interfaces.py); `agent` builds an Agent
 │              (`run(messages, abort=None)`: an asyncio.Event checked before each model call)
-└── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
-               name, run in order, first decision wins)
+├── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
+│              name, run in order, first decision wins)
+└── agent/     otter-agent    a persistent agent over agent-loop: `agent` keeps a conversation and runs
+               each prompt in the background (`prompt`, `is_idle`, `wait_for_idle`, `abort`,
+               `add_listener`); listeners receive every loop event, and a RunFailed if a run raises
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
