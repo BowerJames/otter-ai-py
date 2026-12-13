@@ -1,10 +1,9 @@
 [project]
 name = "otter-hooks"
 version = "0.1.0"
-description = "A hook bus that components emit hook points on, with handlers defined in config (CEL)"
+description = "A hook bus that components emit hook points on, running handlers in order until one decides"
 requires-python = ">=3.13"
 dependencies = [
-    "cel-expr-python>=0.1.4",
     "otter-core",
     "pydantic>=2.11",
 ]

@@ -1,4 +1,4 @@
-"""A hook bus, and handlers defined in config. Async and CLI-free.
+"""A hook bus. Async and CLI-free.
 
 A component given a hook bus emits its hook points on it: `await hooks.emit(name, payload)`.
 The bus runs that hook's handlers one at a time, in the order given; the first handler to return
@@ -9,44 +9,26 @@ business: agent-loop documents its own hook points.
     component: otter_hooks:hook_bus
     config:
       handlers:
-        before_tool_call: [!ref hooks:cel_handler:block-big-numbers]
-        tool_result: [!ref hooks:cel_handler:label-result]
+        before_tool_call: [!ref hooks:block_big_numbers:over-100]
+        tool_result: [!ref hooks:label_result:sum]
 
-A CEL handler's body is a CEL (Common Expression Language) expression over `payload`; its value
-is the decision, a map or null. CEL wants both branches of `? :` to have one type, so write the
-null branch as `dyn(null)`:
-
-    component: otter_hooks:cel_handler
-    config:
-      cel: >-
-        payload.arguments.a > 100
-        ? {"block": true, "reason": "numbers over 100 are not allowed"}
-        : dyn(null)
-
-A handler that fails (an expression that errors, or a value that isn't a map or null) raises: the
-emitter can't know what was meant, so the run stops.
+A handler is any async callable taking the payload and returning a decision (a JSON object) or
+None. A handler that raises stops the emit: the emitter can't know what was meant.
 """
 
-import json
 from collections.abc import Mapping, Sequence
 from typing import Annotated
 
-from cel_expr_python import cel as cel_runtime
 from pydantic import Field
 
 from otter_core.errors import OtterError
 from otter_hooks.config import HookName
 from otter_hooks.interfaces import Decision, Handler, Payload
 
-__all__ = ["CelHandler", "HookBus", "HookError", "cel_handler", "hook_bus"]
-
-PAYLOAD = "payload"
-_PAYLOAD_TYPE = cel_runtime.Type.Map(cel_runtime.Type("string"), cel_runtime.Type("dyn"))
-_ENV = cel_runtime.NewEnv(variables={PAYLOAD: _PAYLOAD_TYPE})
-
+__all__ = ["HookBus", "HookError", "hook_bus"]
 
 class HookError(OtterError):
-    """A hook bus or handler can't be built as given, or a handler failed."""
+    """A hook bus can't be built as given."""
 
 
 class HookBus:
@@ -85,42 +67,3 @@ def hook_bus(
     """A hook bus: the handlers to run when a hook point is emitted, by hook name."""
     return HookBus(handlers)
 
-
-class CelHandler:
-    """A handler whose body is a compiled CEL expression over `payload`. Built by cel_handler."""
-
-    def __init__(self, expression: str) -> None:
-        try:
-            self._program = _ENV.compile(expression)
-        except RuntimeError as exc:
-            raise HookError(f"the CEL handler's expression doesn't compile: {exc}") from exc
-
-    async def __call__(self, payload: Payload) -> Decision | None:
-        """Evaluate the expression with `payload` bound: a map is the decision, null is None."""
-        result = self._program.eval(data={PAYLOAD: payload})
-        kind = result.type().name()
-        if kind == "ERROR":
-            raise HookError(f"the CEL handler failed: {str(result.plain_value())}")
-        value = result.plain_value()
-        if value is None:
-            return None
-        if not isinstance(value, dict):
-            raise HookError(f"a CEL handler must give a map or null, not {kind.lower()}: {value!r}")
-        decision: Decision = json.loads(json.dumps(value, default=str))
-        return decision
-
-
-def cel_handler(
-    cel: Annotated[
-        str,
-        Field(
-            description=(
-                "A CEL expression over `payload`, the hook's payload; its value is the decision, a map, or"
-                " null for no change (write it dyn(null) beside a map in `? :`)."
-            )
-        ),
-    ],
-) -> CelHandler:
-    """A hook handler defined in config: a CEL expression as its body. The expression is compiled
-    here, so one that doesn't compile fails the build."""
-    return CelHandler(cel)

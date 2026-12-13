@@ -39,9 +39,10 @@ local/
 
 - Never write local working files anywhere else in the repo.
 - Code that only exists to make runs (fake models, demo tools and handlers) goes in `scratch/`,
-  not in a package: `local/scratch/scripted_models.py` holds `fixed_streamer` and
-  `scripted_streamer`, models that replay fixed events with no key or network. Scratch code is
-  importable only under otter-dev; no package or test may import it.
+  not in a package: `scripted_models.py` (`fixed_streamer`, `scripted_streamer`: models that
+  replay fixed events with no key or network), `tools.py` (`add_tool`) and `hooks.py`
+  (`block_big_numbers`, `label_result`). Scratch code is importable only under otter-dev; no
+  package or test may import it.
 - Components and actions are written by hand, data by package code; only `otter-dev runs clean`
   removes runs.
 
@@ -165,10 +166,8 @@ packages/
 │              the reference for package data (built-in providers/)
 ├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; owns the Model,
 │              Tool and HookBus interfaces (interfaces.py); `agent` builds an Agent (`run(messages)`)
-├── tools/     otter-tools    agent-loop tools defined in config: `cel_tool` (a definition plus a
-│              CEL expression over `args` as the body)
 └── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
-               name, first decision wins) and `cel_handler` (a CEL expression over `payload`)
+               name, run in order, first decision wins)
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 

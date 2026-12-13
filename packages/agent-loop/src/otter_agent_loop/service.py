@@ -22,7 +22,7 @@ instructions, ready to continue any conversation with `run` (an action):
     component: otter_agent_loop:agent
     config:
       model: !ref models:neutral_streamer:glm-chat
-      tools: [!ref tools:cel_tool:add-tool]
+      tools: [!ref tools:add_tool:add]
       hooks: !ref hooks:hook_bus:add-demo        # optional
       system_message: Use the add tool for arithmetic.
 

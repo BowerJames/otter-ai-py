@@ -31,11 +31,6 @@ warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 plugins = ["pydantic.mypy"]
 
-[[tool.mypy.overrides]]
-# Ships type stubs (.pyi) next to its compiled modules but no py.typed marker.
-module = ["cel_expr_python", "cel_expr_python.*"]
-follow_untyped_imports = true
-
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
@@ -60,7 +55,6 @@ root_packages = [
     "otter_model_stream",
     "otter_model_catalog",
     "otter_agent_loop",
-    "otter_tools",
     "otter_hooks",
 ]
 
@@ -74,7 +68,6 @@ forbidden_modules = [
     "otter_model_stream",
     "otter_model_catalog",
     "otter_agent_loop",
-    "otter_tools",
     "otter_hooks",
 ]
 
@@ -87,7 +80,6 @@ containers = [
     "otter_model_stream",
     "otter_model_catalog",
     "otter_agent_loop",
-    "otter_tools",
     "otter_hooks",
 ]
 layers = ["service", "config | (events) | (interfaces)"]
