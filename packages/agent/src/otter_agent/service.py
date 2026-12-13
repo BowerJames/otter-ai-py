@@ -16,6 +16,10 @@ background:
 - A run that raises stops where it is: the agent keeps the user's prompt and every complete turn
   (an assistant message and a result for each of its tool calls), drops an unfinished one, drops
   the queued prompts, logs the exception, and tells listeners with a RunFailed.
+- Given a hook bus, the agent emits `before_run` as each queued prompt is about to run; a handler
+  may replace the prompt or block it (interfaces.py describes both). A blocked prompt never enters
+  the conversation, drops the queued prompts, and listeners get a PromptBlocked. The same bus goes
+  to the loop for its own hook points.
 - Listeners, given to the factory or added with `add_listener` (which returns a function that
   removes it), receive every event of every run, unchanged, in order. A listener that raises is
   logged and skipped; the others, and the agent, carry on.
@@ -47,13 +51,13 @@ from collections.abc import Callable, Sequence
 from contextlib import aclosing
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, JsonValue, ValidationError
 
-from otter_agent.events import AgentEvent, RunFailed
-from otter_agent.interfaces import Listener
+from otter_agent.events import AgentEvent, PromptBlocked, RunFailed
+from otter_agent.interfaces import BEFORE_RUN, BlockPrompt, HookBus, Listener, ReplacePrompt
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import ToolResult
-from otter_agent_loop.interfaces import ConversationMessage, HookBus, Model, Tool
+from otter_agent_loop.events import Hook, ToolResult
+from otter_agent_loop.interfaces import ConversationMessage, Model, Tool
 from otter_agent_loop.service import run
 from otter_core.errors import OtterError
 from otter_model_stream.config import AssistantMessage, ToolMessage, UserMessage, check_conversation
@@ -166,10 +170,17 @@ class Agent:
             self._idle.set()
 
     async def _run(self, text: str, abort: asyncio.Event) -> None:
-        self._conversation.append(UserMessage(role="user", content=text))
         turn: AssistantMessage | None = None  # a reply with tool calls, waiting for their results
         results: list[ToolMessage] = []
         try:
+            decision = await self._before_run(text)
+            if isinstance(decision, BlockPrompt) and decision.block:
+                cleared = list(self._queue)
+                self._queue.clear()
+                await self._emit(PromptBlocked(prompt=text, reason=decision.reason or "", cleared=cleared))
+                return
+            sent = decision.prompt if isinstance(decision, ReplacePrompt) else text
+            self._conversation.append(UserMessage(role="user", content=sent))
             async with aclosing(
                 run(
                     self.model,
@@ -207,6 +218,24 @@ class Agent:
             self._queue.clear()
             await self._emit(RunFailed(prompt=text, error_type=type(exc).__name__, message=str(exc), cleared=cleared))
 
+    async def _before_run(self, text: str) -> BlockPrompt | ReplacePrompt | None:
+        """Emit before_run, tell listeners, and read the decision: None to run `text` as it is."""
+        if self.hooks is None:
+            return None
+        payload: dict[str, JsonValue] = {"prompt": text, "queued": len(self._queue)}
+        decision = await self.hooks.emit(BEFORE_RUN, payload)
+        await self._emit(Hook(hook=BEFORE_RUN, payload=payload, decision=decision))
+        if decision is None:
+            return None
+        shape: type[BlockPrompt] | type[ReplacePrompt] = BlockPrompt if "block" in decision else ReplacePrompt
+        try:
+            return shape.model_validate(decision)
+        except ValidationError as exc:
+            problems = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'decision'}: {e['msg']}" for e in exc.errors())
+            raise AgentError(
+                f"a {BEFORE_RUN} decision must be a BlockPrompt, a ReplacePrompt or null: {problems}"
+            ) from None
+
     async def _emit(self, event: AgentEvent) -> None:
         for subscription in list(self._subscriptions):
             try:
@@ -232,7 +261,9 @@ def agent(
     limits: Annotated[Limits, Field(description="What each run may use before it stops.")] = Limits(),
     hooks: Annotated[
         HookBus | None,
-        Field(description="A hook bus component for the loop's hook points: before_tool_call and tool_result."),
+        Field(
+            description="A hook bus component: the agent's before_run, and the loop's before_tool_call and tool_result."
+        ),
     ] = None,
     messages: Annotated[
         list[ConversationItem], Field(description="The conversation to start from, oldest first; empty by default.")

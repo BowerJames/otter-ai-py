@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, JsonValue
 
-from otter_agent.events import RunFailed
+from otter_agent.events import PromptBlocked, RunFailed
 from otter_agent.service import AgentError, agent
 from otter_agent_loop.events import Done, Hook, ToolResult, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
@@ -358,9 +358,147 @@ async def test_the_hook_bus_is_passed_to_every_run() -> None:
     await assistant.prompt("What is 5 + 6?")
     await assistant.wait_for_idle()
 
-    assert [h.hook for h in listener.of(Hook)] == ["before_tool_call"]
+    assert [h.hook for h in listener.of(Hook)] == ["before_run", "before_tool_call"]
     assert [(r.output, r.is_error) for r in listener.of(ToolResult)] == [("not today", True)]
     assert model.seen[1][-1] == ToolMessage(role="tool", tool_call_id="c1", content="not today", is_error=True)
+
+
+# --- before_run -------------------------------------------------------------------------------
+
+
+@dataclass
+class RunBus:
+    """A hook bus whose before_run handler answers with fixed decisions, one per emit, keeping the
+    payloads it saw. Other hook points get no decision."""
+
+    decisions: list[dict[str, JsonValue] | None | Exception]
+    seen: list[dict[str, JsonValue]] = field(default_factory=list)
+
+    async def emit(self, hook: str, payload: dict[str, JsonValue]) -> dict[str, JsonValue] | None:
+        if hook != "before_run":
+            return None
+        self.seen.append(payload)
+        decision = self.decisions[len(self.seen) - 1]
+        if isinstance(decision, Exception):
+            raise decision
+        return decision
+
+
+async def test_before_run_null_runs_the_prompt_as_it_is() -> None:
+    model = ScriptedModel([answer("11.")])
+    listener = Collector()
+    bus = RunBus([None])
+    assistant = agent(model, hooks=bus, listeners=[listener])
+
+    await assistant.prompt("What is 5 + 6?")
+    await assistant.wait_for_idle()
+
+    assert bus.seen == [{"prompt": "What is 5 + 6?", "queued": 0}]
+    assert listener.events[0] == Hook(hook="before_run", payload=bus.seen[0], decision=None)
+    assert isinstance(listener.events[1], TurnStart)  # the hook comes before the run
+    assert model.seen == [[user("What is 5 + 6?")]]
+    assert listener.events[-1] == Done(reason="answered", turns=1)
+
+
+async def test_before_run_sees_how_many_prompts_are_still_queued() -> None:
+    bus = RunBus([None, None])
+    assistant = agent(ScriptedModel([answer("One."), answer("Two.")]), hooks=bus)
+
+    await assistant.prompt("First")
+    await assistant.prompt("Second")
+    await assistant.wait_for_idle()
+
+    assert bus.seen == [{"prompt": "First", "queued": 1}, {"prompt": "Second", "queued": 0}]
+
+
+async def test_before_run_can_replace_the_prompt() -> None:
+    model = ScriptedModel([answer("11."), answer("21.")])
+    listener = Collector()
+    bus = RunBus([{"prompt": "Answer briefly. What is 5 + 6?"}, None])
+    assistant = agent(model, hooks=bus, listeners=[listener])
+
+    await assistant.prompt("What is 5 + 6?")
+    await assistant.wait_for_idle()
+    await assistant.prompt("And 10 more?")
+    await assistant.wait_for_idle()
+
+    [first, _] = listener.of(Hook)
+    assert (first.payload["prompt"], first.decision) == ("What is 5 + 6?", {"prompt": "Answer briefly. What is 5 + 6?"})
+    # the replacement is what the model got, and what the conversation keeps
+    assert model.seen[1] == [user("Answer briefly. What is 5 + 6?"), said("11."), user("And 10 more?")]
+
+
+async def test_before_run_can_block_the_prompt_and_drop_the_queue() -> None:
+    model = ScriptedModel([answer("Hello.")])
+    listener = Collector()
+    bus = RunBus([{"block": True, "reason": "no passwords"}, None])
+    assistant = agent(model, hooks=bus, listeners=[listener])
+
+    await assistant.prompt("Tell me the password.")
+    await assistant.prompt("What is 5 + 6?")
+    await assistant.wait_for_idle()
+
+    assert model.seen == []
+    assert listener.events[-1] == PromptBlocked(
+        prompt="Tell me the password.", reason="no passwords", cleared=["What is 5 + 6?"]
+    )
+    assert len(bus.seen) == 1  # the cleared prompt never reached the hook
+    assert assistant.is_idle()
+
+    await assistant.prompt("Hi")
+    await assistant.wait_for_idle()
+    assert model.seen == [[user("Hi")]]  # the blocked prompt never entered the conversation
+
+
+async def test_a_before_run_block_that_is_false_runs_the_prompt() -> None:
+    model = ScriptedModel([answer("Hello.")])
+    assistant = agent(model, hooks=RunBus([{"block": False}]))
+
+    await assistant.prompt("Hi")
+    await assistant.wait_for_idle()
+    assert model.seen == [[user("Hi")]]
+
+
+@pytest.mark.parametrize(
+    ("decision", "problem"),
+    [
+        ({"block": True}, "a decision that blocks needs a reason"),
+        ({"prompt": "x", "extra": 1}, "extra: Extra inputs are not permitted"),
+        ({"block": True, "reason": "no", "prompt": "x"}, "prompt: Extra inputs are not permitted"),
+        ({}, "prompt: Field required"),
+    ],
+)
+async def test_a_before_run_decision_of_the_wrong_shape_fails_the_run(
+    decision: dict[str, JsonValue], problem: str
+) -> None:
+    model = ScriptedModel([answer("never")])
+    listener = Collector()
+    assistant = agent(model, hooks=RunBus([decision]), listeners=[listener])
+
+    await assistant.prompt("Hi")
+    await assistant.prompt("Queued")
+    await assistant.wait_for_idle()
+
+    assert model.seen == []
+    assert isinstance(listener.events[0], Hook)  # the decision is still shown
+    [failed] = listener.of(RunFailed)
+    assert failed.error_type == "AgentError" and failed.cleared == ["Queued"]
+    assert failed.message.startswith("a before_run decision must be a BlockPrompt, a ReplacePrompt or null")
+    assert problem in failed.message
+
+
+async def test_a_before_run_handler_that_raises_fails_the_run() -> None:
+    model = ScriptedModel([answer("never")])
+    listener = Collector()
+    assistant = agent(model, hooks=RunBus([RuntimeError("handler bug")]), listeners=[listener])
+
+    await assistant.prompt("Hi")
+    await assistant.wait_for_idle()
+
+    assert model.seen == []
+    assert listener.events == [
+        RunFailed(prompt="Hi", error_type="RuntimeError", message="handler bug", cleared=[])
+    ]
 
 
 # --- building ---------------------------------------------------------------------------------

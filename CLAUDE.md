@@ -207,6 +207,7 @@ packages/
 └── agent/     otter-agent    a persistent agent over agent-loop: `agent` keeps a conversation and runs
                each prompt in the background (`prompt`, `is_idle`, `wait_for_idle`, `abort`,
                `add_listener`); listeners receive every loop event, and a RunFailed if a run raises
+               or a PromptBlocked if `before_run` blocks a prompt
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
@@ -217,8 +218,10 @@ A tool is what agent-loop's `Tool` protocol describes: a `definition` for the mo
 A component that offers hook points takes an optional hook bus and emits on it:
 `await hooks.emit(name, payload)` returns a decision (a JSON object) or None for no change. The
 emitter names its hook points and defines their payloads and decisions; it declares a `HookBus`
-Protocol in its own `interfaces.py` and yields an event per emit so runs show them (agent-loop:
-`before_tool_call` may block a call, `tool_result` may replace the result).
+Protocol in its own `interfaces.py` and yields an event per emit so runs show them (agent:
+`before_run` may replace or block a prompt; agent-loop: `before_tool_call` may block a call,
+`tool_result` may replace the result). One bus can serve several emitters: the agent passes its bus
+on to the loop.
 
 Agent-facing code streams through model-stream's neutral shape (`model(system_message=...,
 messages=..., tools=...)`), not a protocol package: only it keeps the conversation the same
