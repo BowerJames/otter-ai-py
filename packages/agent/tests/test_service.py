@@ -12,13 +12,9 @@ from otter_agent.events import PromptBlocked, PromptsDropped, RunFailed, UserMes
 from otter_agent.service import AgentError, agent
 from otter_agent_loop.events import Done, Hook, ToolMessageEvent, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
-from otter_model_stream.config import AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
+from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
 from otter_model_stream.events import (
     AssistantMessageEvent,
-    ReplyBlock,
-    ReplyMessage,
-    ReplyText,
-    ReplyToolCall,
     StreamEvent,
     TextDelta,
 )
@@ -29,14 +25,14 @@ from otter_model_stream.events import (
 def answer(text: str) -> list[StreamEvent]:
     return [
         TextDelta(text=text),
-        AssistantMessageEvent(message=ReplyMessage(content=[ReplyText(text=text)]), reason="stop", provider_reason="end_turn"),
+        AssistantMessageEvent(message=AssistantMessage(role="assistant", content=[TextBlock(type="text", text=text)]), reason="stop", provider_reason="end_turn"),
     ]
 
 
 def calls(*calls: tuple[str, str, dict[str, JsonValue]]) -> list[StreamEvent]:
-    blocks: list[ReplyBlock] = [ReplyToolCall(id=i, name=n, arguments=a) for i, n, a in calls]
+    blocks: list[AssistantBlock] = [ToolCallBlock(type="tool_call", id=i, name=n, arguments=a) for i, n, a in calls]
     return [
-        AssistantMessageEvent(message=ReplyMessage(content=blocks), reason="tool_calls", provider_reason="tool_use"),
+        AssistantMessageEvent(message=AssistantMessage(role="assistant", content=blocks), reason="tool_calls", provider_reason="tool_use"),
     ]
 
 
@@ -210,8 +206,8 @@ async def test_the_conversation_is_the_message_of_every_message_event() -> None:
     for event in listener.events:
         if isinstance(event, UserMessageEvent | ToolMessageEvent):
             rebuilt.append(event.message)
-        elif isinstance(event, AssistantMessageEvent) and event.message.content:
-            rebuilt.append(AssistantMessage.model_validate(event.message.model_dump(mode="json", exclude_none=True)))
+        elif isinstance(event, AssistantMessageEvent) and event.message is not None:
+            rebuilt.append(event.message)
     # what the model got for the last turn, plus that turn's answer
     assert rebuilt == [*model.seen[-1], said("21.")]
 

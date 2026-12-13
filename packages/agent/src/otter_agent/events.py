@@ -12,7 +12,7 @@ failed run, or a blocked prompt. So every prompt sent either gets a UserMessageE
 PromptBlocked, a RunFailed, or appears in a PromptsDropped.
 
 The conversation, as the agent keeps it, is the `message` of each `user_message`,
-`assistant_message` (unless its content is empty) and `tool_message` event, in order; the agent
+`assistant_message` (unless it is None) and `tool_message` event, in order; the agent
 leaves out a turn whose tool calls didn't all get a result, which happens only in a failed run.
 """
 
@@ -21,7 +21,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from otter_agent_loop.events import LoopEvent
-from otter_model_stream.config import UserMessage
+from otter_model_stream.conversation import UserMessage
 
 __all__ = ["AgentEvent", "PromptBlocked", "PromptsDropped", "RunFailed", "UserMessageEvent"]
 

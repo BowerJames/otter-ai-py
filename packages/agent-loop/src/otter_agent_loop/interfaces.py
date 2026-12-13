@@ -24,7 +24,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-from otter_model_stream.config import AssistantMessage, ToolMessage, UserMessage
+from otter_model_stream.conversation import AssistantMessage, ToolMessage, UserMessage
 from otter_model_stream.config import Tool as ToolDefinition
 from otter_model_stream.events import StreamEvent
 

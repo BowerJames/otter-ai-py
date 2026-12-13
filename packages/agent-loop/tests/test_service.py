@@ -17,13 +17,9 @@ from otter_agent_loop.interfaces import ConversationMessage, HookBus, Model, Too
 from otter_agent_loop.service import AgentLoopError, run
 from otter_anthropic_messages.config import RequestSettings as AnthropicSettings
 from otter_anthropic_messages.service import AnthropicMessagesStreamer
-from otter_model_stream.config import AssistantMessage, ToolMessage, UserMessage
+from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
 from otter_model_stream.events import (
     AssistantMessageEvent,
-    ReplyBlock,
-    ReplyMessage,
-    ReplyText,
-    ReplyToolCall,
     StreamEvent,
     TextDelta,
     Usage,
@@ -41,16 +37,16 @@ def answer(text: str, usage: Usage | None = None) -> list[StreamEvent]:
     return [
         TextDelta(text=text),
         AssistantMessageEvent(
-            message=ReplyMessage(content=[ReplyText(text=text)]), reason="stop", provider_reason="end_turn", usage=usage
+            message=AssistantMessage(role="assistant", content=[TextBlock(type="text", text=text)]), reason="stop", provider_reason="end_turn", usage=usage
         ),
     ]
 
 
 def calls(*calls: tuple[str, str, dict[str, JsonValue] | str], usage: Usage | None = None) -> list[StreamEvent]:
-    blocks: list[ReplyBlock] = [ReplyToolCall(id=i, name=n, arguments=a) for i, n, a in calls]
+    blocks: list[AssistantBlock] = [ToolCallBlock(type="tool_call", id=i, name=n, arguments=a) for i, n, a in calls]
     return [
         AssistantMessageEvent(
-            message=ReplyMessage(content=blocks), reason="tool_calls", provider_reason="tool_use", usage=usage
+            message=AssistantMessage(role="assistant", content=blocks), reason="tool_calls", provider_reason="tool_use", usage=usage
         ),
     ]
 
@@ -187,6 +183,23 @@ async def test_failures_go_back_to_the_model_as_errors() -> None:
     assert of(events, ToolMessageEvent)[-1].message.tool_call_id == "c3"  # the timeout finishes last
     assert all(isinstance(m, ToolMessage) and m.is_error for m in model.seen[1][2:])
     assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 2)
+
+
+async def test_a_call_to_a_name_no_tool_could_have_is_answered_with_an_error() -> None:
+    model = ScriptedModel([calls(("c1", "files.read", {"path": "x"})), answer("Sorry.")])
+    events = await collect(model, [weather_tool()])
+
+    [result] = of(events, ToolMessageEvent)
+    assert (result.message.content, result.message.is_error) == ("unknown tool 'files.read'; available tools: get_weather", True)
+    assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 2)  # the model got to correct itself
+
+
+async def test_a_turn_with_no_content_answers_and_adds_nothing() -> None:
+    model = ScriptedModel([[AssistantMessageEvent(message=None, reason="stop", provider_reason="end_turn")]])
+    events = await collect(model, [])
+
+    assert events[-1] == Done(reason="answered")
+    assert model.seen == [list(ASK)]
 
 
 async def test_calls_run_concurrently_up_to_the_limit_and_report_as_they_finish() -> None:

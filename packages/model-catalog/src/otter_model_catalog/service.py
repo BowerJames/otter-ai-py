@@ -57,7 +57,7 @@ from otter_model_catalog.config import (
     no_reserved_arguments,
 )
 from otter_model_catalog.events import ModelSummary, Resolution, ThinkingChoice
-from otter_model_stream.config import PROTOCOLS, Protocol
+from otter_model_stream.conversation import PROTOCOLS, Protocol
 from otter_model_stream.service import NeutralStreamer, ProtocolStreamer, neutral_streamer
 
 __all__ = [

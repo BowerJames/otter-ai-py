@@ -3,7 +3,8 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from otter_model_stream.config import AssistantMessage, Message, Tool, check_conversation
+from otter_model_stream.config import Tool, check_conversation
+from otter_model_stream.conversation import AssistantMessage, Message
 
 CALL = {"type": "tool_call", "id": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}
 MESSAGES = TypeAdapter(list[Message])

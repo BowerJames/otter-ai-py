@@ -14,7 +14,7 @@ from typing import Literal
 from pydantic import Field, HttpUrl, JsonValue, field_validator
 
 from otter_core.config import BaseConfig
-from otter_model_stream.config import Protocol
+from otter_model_stream.conversation import Protocol
 
 __all__ = [
     "RESERVED_ARGUMENTS",

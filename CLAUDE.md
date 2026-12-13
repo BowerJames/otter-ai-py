@@ -226,13 +226,13 @@ Protocol in its own `interfaces.py` and yields an event per emit so runs show th
 on to the loop.
 
 An event that adds a message to the conversation is named by the message's role and carries it
-as it was added, in `message`: `user_message` (agent), `assistant_message` (model-stream; its
-`message` validates as an assistant message; it ends the turn, with the finish reason and the
-turn's usage), `tool_message` (agent-loop). The conversation is the `message` of each, in order.
-Deltas are `text_delta`, `reasoning_delta` and `tool_call_delta`: a preview, abandoned if the
-turn fails; a tool call is announced only in its turn's `assistant_message`. A run's `done` says
-only why it ended: its turns are the `turn` events, its usage the sum of the `assistant_message`
-usages.
+as it was added, in `message`: `user_message` (agent), `assistant_message` (model-stream; it ends
+the turn, with the finish reason and the turn's usage, and its `message` is null for a turn with
+no content), `tool_message` (agent-loop). Each `message` is the conversation's own type, so the
+conversation is the `message` of each, in order, nulls left out. Deltas are `text_delta`,
+`reasoning_delta` and `tool_call_delta`: a preview, abandoned if the turn fails; a tool call is
+announced only in its turn's `assistant_message`. A run's `done` says only why it ended: its turns
+are the `turn` events, its usage the sum of the `assistant_message` usages.
 
 Agent-facing code streams through model-stream's neutral shape (`model(system_message=...,
 messages=..., tools=...)`), not a protocol package: only it keeps the conversation the same
@@ -249,14 +249,17 @@ packages/<name>/
 │   ├── config.py         config models and types (subclass otter_core.config.BaseConfig), in __all__
 │   ├── events.py         optional: output models (what methods yield or return), in __all__
 │   ├── interfaces.py     optional: Protocols for what the package consumes
+│   ├── conversation.py   optional: data types config, events and interfaces share, in __all__
 │   ├── service.py        async logic, the instances' classes and the factories
 │   └── py.typed
 └── tests/                no __init__.py (pytest uses importlib mode, so names can repeat across packages)
 ```
 
-Layers, enforced by import-linter: `service -> config | events | interfaces` (events and
-interfaces optional). A layer may import the ones below it, never above; `config`, `events` and
-`interfaces` sit side by side and must not import each other.
+Layers, enforced by import-linter: `service -> config | events | interfaces -> conversation`
+(all but config optional). A layer may import the ones below it, never above; `config`, `events` and
+`interfaces` sit side by side and must not import each other. Data types more than one of them
+needs go in `conversation.py` below them, which imports none of them (model-stream: the neutral
+conversation, which its config takes and its events carry).
 
 An interface belongs to the package that consumes it, in `interfaces.py`: Protocols for what it
 is given (agent-loop's `Model`, a callable, and `Tool`, a callable with a `definition`) plus the

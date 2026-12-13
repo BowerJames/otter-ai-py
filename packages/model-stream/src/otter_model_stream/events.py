@@ -9,21 +9,20 @@ The deltas are a preview of the turn as it is generated. Only the AssistantMessa
 a stream that fails before it leaves its deltas behind, and no text, reasoning or tool call of
 that turn counts. So a tool call is announced, complete, only in the AssistantMessageEvent.
 
-AssistantMessageEvent.message has the shape of an assistant message in a stream config, so
-continuing a conversation is: append it to `messages`, then add a tool message per tool call.
+AssistantMessageEvent.message is the conversation's own AssistantMessage (conversation.py), or
+None for a turn that produced no content: continuing a conversation is appending it to
+`messages`, then a tool message per tool call.
 """
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field
+
+from otter_model_stream.conversation import AssistantMessage
 
 __all__ = [
     "AssistantMessageEvent",
     "ReasoningDelta",
-    "ReplyMessage",
-    "ReplyReasoning",
-    "ReplyText",
-    "ReplyToolCall",
     "TextDelta",
     "ToolCallDelta",
     "Usage",
@@ -61,38 +60,6 @@ class ToolCallDelta(_Event):
     arguments: str = Field(default="", description="The next piece of the arguments' JSON text.")
 
 
-class ReplyText(_Event):
-    type: Literal["text"] = "text"
-    text: str
-
-
-class ReplyReasoning(_Event):
-    type: Literal["reasoning"] = "reasoning"
-    text: str = ""
-    protocol: str
-    signature: str | None = None
-    encrypted: str | None = None
-
-
-class ReplyToolCall(_Event):
-    type: Literal["tool_call"] = "tool_call"
-    id: str
-    name: str
-    arguments: dict[str, JsonValue] | str
-
-
-ReplyBlock = Annotated[ReplyText | ReplyReasoning | ReplyToolCall, Field(discriminator="type")]
-
-
-class ReplyMessage(_Event):
-    """The model's turn, in the shape of an assistant message in a stream config."""
-
-    role: Literal["assistant"] = "assistant"
-    content: list[ReplyBlock]
-
-
-
-
 class Usage(_Event):
     """Token counts. `input_tokens` is the whole prompt, cached parts included, in every protocol."""
 
@@ -109,7 +76,9 @@ class AssistantMessageEvent(_Event):
     conversation."""
 
     type: Literal["assistant_message"] = "assistant_message"
-    message: ReplyMessage
+    message: AssistantMessage | None = Field(
+        description="The assistant message added to the conversation; None if the turn produced no content."
+    )
     reason: FinishReason = Field(description="Why generation stopped, the same for every protocol.")
     provider_reason: str | None = Field(description="The protocol's own value, e.g. end_turn or tool_use.")
     usage: Usage | None = Field(default=None, description="This turn's token usage, if the API reported it.")

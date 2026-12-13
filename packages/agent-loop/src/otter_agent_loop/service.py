@@ -51,8 +51,8 @@ from otter_agent_loop.interfaces import (
     ToolOutput,
 )
 from otter_core.errors import OtterError
-from otter_model_stream.config import AssistantMessage, ToolCallBlock, ToolMessage
-from otter_model_stream.events import AssistantMessageEvent, ReplyMessage
+from otter_model_stream.conversation import ToolCallBlock, ToolMessage
+from otter_model_stream.events import AssistantMessageEvent
 
 __all__ = ["AgentLoopError", "run"]
 
@@ -85,22 +85,21 @@ async def run(
             yield Done(reason="aborted")
             return
         yield TurnStart(turn=turn)
-        reply: ReplyMessage | None = None
+        ended: AssistantMessageEvent | None = None
         async with aclosing(
             model(system_message=system_message, messages=conversation, tools=definitions)
         ) as events:
             async for event in events:
                 yield event
                 if isinstance(event, AssistantMessageEvent):
-                    reply = event.message
-        if reply is None:
+                    ended = event
+        if ended is None:
             raise AgentLoopError(f"turn {turn}: the model's stream ended without an assistant_message event")
 
         calls: list[ToolCallBlock] = []
-        if reply.content:
-            assistant = AssistantMessage.model_validate(reply.model_dump(mode="json", exclude_none=True))
-            conversation.append(assistant)
-            calls = assistant.tool_calls()
+        if ended.message is not None:
+            conversation.append(ended.message)
+            calls = ended.message.tool_calls()
         if not calls:
             yield Done(reason="answered")
             return

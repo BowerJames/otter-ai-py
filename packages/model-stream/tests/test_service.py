@@ -10,16 +10,23 @@ from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
 from pydantic import TypeAdapter
 
+import otter_anthropic_messages.events as am_events
 from otter_anthropic_messages.config import RequestSettings as AnthropicSettings
 from otter_anthropic_messages.service import AnthropicMessagesStreamer
 from otter_chat_completions.config import RequestSettings as ChatSettings
 from otter_chat_completions.service import ChatCompletionsStreamer
-from otter_model_stream.config import AssistantMessage, Message as ConversationEntry, Tool, ToolMessage, UserMessage
+from otter_model_stream.config import Tool
+from otter_model_stream.conversation import (
+    AssistantMessage,
+    ReasoningBlock,
+    ToolCallBlock,
+    ToolMessage,
+    UserMessage,
+)
+from otter_model_stream.conversation import Message as ConversationEntry
 from otter_model_stream.events import (
     AssistantMessageEvent,
     ReasoningDelta,
-    ReplyReasoning,
-    ReplyToolCall,
     StreamEvent,
     TextDelta,
     ToolCallDelta,
@@ -98,10 +105,11 @@ async def test_chat_completions_stream_becomes_neutral_events() -> None:
     assert of(events, ReasoningDelta)
     assert of(events, TextDelta)
     [message] = of(events, AssistantMessageEvent)
-    blocks = message.message.content
-    assert isinstance(blocks[0], ReplyReasoning) and blocks[0].protocol == "chat-completions"
+    assert message.message is not None
+    blocks = message.message.blocks()
+    assert isinstance(blocks[0], ReasoningBlock) and blocks[0].protocol == "chat-completions"
     assert blocks[0].text == "".join(event.text for event in of(events, ReasoningDelta))
-    calls = [block for block in blocks if isinstance(block, ReplyToolCall)]
+    calls = message.message.tool_calls()
     assert len(calls) == 3 and all(isinstance(call.arguments, str) for call in calls)
     # a call is announced only in the message: no event of its own while the turn streams
     assert {event.type for event in events} == {"reasoning_delta", "text_delta", "tool_call_delta", "assistant_message"}
@@ -116,16 +124,52 @@ async def test_anthropic_stream_becomes_neutral_events() -> None:
     assert of(events, ToolCallDelta)
     message = events[-1]
     assert isinstance(message, AssistantMessageEvent)
-    calls = [block for block in message.message.content if isinstance(block, ReplyToolCall)]
+    assert message.message is not None
+    calls = message.message.tool_calls()
     assert calls and all(isinstance(call.arguments, dict) for call in calls)
     assert "tool_call" not in {event.type for event in events}
     assert (message.reason, message.provider_reason) == ("tool_calls", "tool_use")
 
 
+def replaying(*turns: list[am_events.StreamEvent]) -> NeutralStreamer:
+    """A neutral streamer over a stand-in for anthropic-messages' streamer that plays fixed events."""
+    played = iter(turns)
+
+    async def stream(**_: Any) -> AsyncIterator[am_events.StreamEvent]:
+        for event in next(played):
+            yield event
+
+    return NeutralStreamer(stream)  # type: ignore[arg-type]  # a stand-in: any non-chat streamer is anthropic's
+
+
+async def test_the_message_leaves_out_empty_text_and_keeps_any_tool_name() -> None:
+    """Anthropic can send an empty text block, and a model can name a tool anything: the message is
+    still the conversation's own, so a loop can add it and answer the call."""
+    reply = am_events.ReplyMessage(content=[
+        am_events.ReplyText(text=""),
+        am_events.ReplyToolUse(id="c1", name="files.read", input={}),
+    ])
+    model = replaying([am_events.Message(message=reply), am_events.Finish(reason="tool_use")])
+    [event] = await collect_turn(model, messages=HI)
+
+    assert isinstance(event, AssistantMessageEvent) and event.message is not None
+    assert event.message.content == [ToolCallBlock(type="tool_call", id="c1", name="files.read", arguments={})]
+
+
+async def test_a_turn_with_no_content_has_no_message() -> None:
+    model = replaying([
+        am_events.Message(message=am_events.ReplyMessage(content=[am_events.ReplyText(text="")])),
+        am_events.Finish(reason="end_turn"),
+    ])
+    [event] = await collect_turn(model, messages=HI)
+    assert event == AssistantMessageEvent(message=None, reason="stop", provider_reason="end_turn")
+
+
 async def test_anthropic_reasoning_keeps_its_signature() -> None:
     events = await collect_turn(anthropic_model("zai_thinking_text.sse", []), messages=HI)
     [message] = of(events, AssistantMessageEvent)
-    [reasoning] = [block for block in message.message.content if isinstance(block, ReplyReasoning)]
+    assert message.message is not None
+    [reasoning] = [block for block in message.message.blocks() if isinstance(block, ReasoningBlock)]
     assert reasoning.protocol == "anthropic-messages" and reasoning.signature
     assert reasoning.text == "".join(event.text for event in of(events, ReasoningDelta))
 
@@ -164,6 +208,7 @@ async def test_message_event_continues_the_conversation(make: Any, fixture: str)
     """The assistant_message event is a valid assistant message, and goes back to its protocol unchanged."""
     events = await collect_turn(make(fixture, []), messages=HI, tools=TOOLS)
     [message] = of(events, AssistantMessageEvent)
+    assert message.message is not None
     reply = message.message.model_dump(mode="json", exclude_none=True)
     assert isinstance(AssistantMessage.model_validate(reply), AssistantMessage)
 
@@ -329,7 +374,7 @@ async def test_anthropic_streamer_speaks_the_neutral_conversation() -> None:
         {"name": "get_weather", "description": WEATHER["description"], "input_schema": WEATHER["parameters"]}
     ]
     (reply,) = [event for event in events if isinstance(event, AssistantMessageEvent)]
-    assert any(isinstance(block, ReplyToolCall) for block in reply.message.content)
+    assert reply.message is not None and reply.message.tool_calls()
     assert events[-1] is reply
 
 
@@ -366,4 +411,4 @@ def test_only_a_protocol_streamer_is_accepted_by_its_component() -> None:
 async def test_a_reply_continues_the_neutral_conversation(fixture: str) -> None:
     model = anthropic_model(fixture, [])
     (reply,) = [event for event in await collect_turn(model, system_message=None, messages=CONVERSATION[:1]) if isinstance(event, AssistantMessageEvent)]
-    AssistantMessage.model_validate(reply.message.model_dump(mode="json", exclude_none=True))
+    assert isinstance(reply.message, AssistantMessage)  # the conversation's own type: no conversion

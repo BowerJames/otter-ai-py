@@ -74,7 +74,7 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "Each package is layered: service -> config | events | interfaces (events and interfaces optional)"
+name = "Each package is layered: service -> config | events | interfaces -> conversation (all but config optional)"
 type = "layers"
 containers = [
     "otter_chat_completions",
@@ -85,4 +85,4 @@ containers = [
     "otter_hooks",
     "otter_agent",
 ]
-layers = ["service", "config | (events) | (interfaces)"]
+layers = ["service", "config | (events) | (interfaces)", "(conversation)"]

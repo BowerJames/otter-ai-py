@@ -31,11 +31,12 @@ from otter_chat_completions.config import Message as ChatMessage
 from otter_chat_completions.config import Tool as ChatTool
 from otter_chat_completions.service import ChatCompletionsStreamer
 from otter_core.errors import OtterError
-from otter_model_stream.config import (
+from otter_model_stream.config import Tool
+from otter_model_stream.conversation import (
+    AssistantBlock,
     AssistantMessage,
     ReasoningBlock,
     TextBlock,
-    Tool,
     ToolCallBlock,
     ToolMessage,
     UserMessage,
@@ -44,11 +45,6 @@ from otter_model_stream.events import (
     AssistantMessageEvent,
     FinishReason,
     ReasoningDelta,
-    ReplyBlock,
-    ReplyMessage,
-    ReplyReasoning,
-    ReplyText,
-    ReplyToolCall,
     StreamEvent,
     TextDelta,
     ToolCallDelta,
@@ -142,20 +138,31 @@ class _Ending:
     usage: Usage | None
 
 
-_Mapped = StreamEvent | ReplyMessage | _Ending | None
+@dataclass(frozen=True)
+class _Reply:
+    """A protocol's whole message, as the conversation's assistant message (None if it is empty)."""
+
+    message: AssistantMessage | None
+
+
+def _reply(blocks: list[AssistantBlock]) -> _Reply:
+    return _Reply(AssistantMessage(role="assistant", content=blocks) if blocks else None)
+
+
+_Mapped = StreamEvent | _Reply | _Ending | None
 
 
 async def _turn(mapped: AsyncIterator[_Mapped]) -> AsyncGenerator[StreamEvent]:
     """Pass the mapped events on, holding the protocol's whole message until its finish, which
     both protocols send last; together they are the turn's AssistantMessageEvent."""
-    reply: ReplyMessage | None = None
+    reply: _Reply | None = None
     async for item in mapped:
-        if isinstance(item, ReplyMessage):
+        if isinstance(item, _Reply):
             reply = item
         elif isinstance(item, _Ending):
             if reply is not None:
                 yield AssistantMessageEvent(
-                    message=reply, reason=item.reason, provider_reason=item.provider_reason, usage=item.usage
+                    message=reply.message, reason=item.reason, provider_reason=item.provider_reason, usage=item.usage
                 )
         elif item is not None:
             yield item
@@ -233,16 +240,16 @@ def _from_chat(event: cc_events.StreamEvent) -> _Mapped:
         case cc_events.ToolCall():
             return None  # announced, complete, in the turn's AssistantMessageEvent
         case cc_events.Message(message=reply):
-            blocks: list[ReplyBlock] = []
+            blocks: list[AssistantBlock] = []
             if reply.reasoning_content:
-                blocks.append(ReplyReasoning(text=reply.reasoning_content, protocol="chat-completions"))
+                blocks.append(ReasoningBlock(type="reasoning", text=reply.reasoning_content, protocol="chat-completions"))
             if reply.content:
-                blocks.append(ReplyText(text=reply.content))
+                blocks.append(TextBlock(type="text", text=reply.content))
             blocks.extend(
-                ReplyToolCall(id=call.id, name=call.function.name, arguments=call.function.arguments)
+                ToolCallBlock(type="tool_call", id=call.id, name=call.function.name, arguments=call.function.arguments)
                 for call in reply.tool_calls or []
             )
-            return ReplyMessage(content=blocks)
+            return _reply(blocks)
         case cc_events.Finish(reason=reason, usage=usage):
             return _Ending(
                 reason=CHAT_FINISH.get(reason or "", "other"),
@@ -345,20 +352,26 @@ def _from_anthropic(event: am_events.StreamEvent) -> _Mapped:
         case am_events.ToolUse():
             return None  # announced, complete, in the turn's AssistantMessageEvent
         case am_events.Message(message=reply):
-            blocks: list[ReplyBlock] = []
+            blocks: list[AssistantBlock] = []
             for block in reply.content:
                 match block:
                     case am_events.ReplyText(text=text):
-                        blocks.append(ReplyText(text=text))
+                        if text:  # the API can send an empty text block; it says nothing
+                            blocks.append(TextBlock(type="text", text=text))
                     case am_events.ReplyThinking():
                         blocks.append(
-                            ReplyReasoning(text=block.thinking, protocol="anthropic-messages", signature=block.signature)
+                            ReasoningBlock(
+                                type="reasoning",
+                                text=block.thinking,
+                                protocol="anthropic-messages",
+                                signature=block.signature,
+                            )
                         )
                     case am_events.ReplyRedactedThinking(data=data):
-                        blocks.append(ReplyReasoning(protocol="anthropic-messages", encrypted=data))
+                        blocks.append(ReasoningBlock(type="reasoning", protocol="anthropic-messages", encrypted=data))
                     case am_events.ReplyToolUse():
-                        blocks.append(ReplyToolCall(id=block.id, name=block.name, arguments=block.input))
-            return ReplyMessage(content=blocks)
+                        blocks.append(ToolCallBlock(type="tool_call", id=block.id, name=block.name, arguments=block.input))
+            return _reply(blocks)
         case am_events.Finish(reason=reason, usage=usage):
             return _Ending(
                 reason=ANTHROPIC_FINISH.get(reason or "", "other"),

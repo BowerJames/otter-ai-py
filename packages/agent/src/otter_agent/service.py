@@ -62,8 +62,9 @@ from otter_agent_loop.events import Hook, ToolMessageEvent
 from otter_agent_loop.interfaces import ConversationMessage, Model, Tool
 from otter_agent_loop.service import run
 from otter_core.errors import OtterError
-from otter_model_stream.config import AssistantMessage, ToolMessage, UserMessage, check_conversation
-from otter_model_stream.config import Message as ConversationItem
+from otter_model_stream.config import check_conversation
+from otter_model_stream.conversation import AssistantMessage, ToolMessage, UserMessage
+from otter_model_stream.conversation import Message as ConversationItem
 from otter_model_stream.events import AssistantMessageEvent
 
 __all__ = ["Agent", "AgentError", "agent"]
@@ -203,8 +204,8 @@ class Agent:
                 )
             ) as events:
                 async for event in events:
-                    if isinstance(event, AssistantMessageEvent) and event.message.content:
-                        reply = AssistantMessage.model_validate(event.message.model_dump(mode="json", exclude_none=True))
+                    if isinstance(event, AssistantMessageEvent) and event.message is not None:
+                        reply = event.message
                         if reply.tool_calls():
                             turn, results = reply, []
                         else:

@@ -11,14 +11,15 @@ finish, which is also the order they enter the conversation. It ends with a Done
 Its turns are the TurnStart events; its usage is the sum of its assistant_message events' usage.
 
 The conversation a run builds is its input, then the `message` of each turn's
-`assistant_message` (unless its content is empty) and of each `tool_message`, in order.
+`assistant_message` (unless it is None: the turn produced nothing) and of each `tool_message`, in
+order.
 """
 
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from otter_model_stream.config import ToolMessage
+from otter_model_stream.conversation import ToolMessage
 from otter_model_stream.events import (
     AssistantMessageEvent,
     ReasoningDelta,
