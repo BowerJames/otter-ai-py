@@ -2,10 +2,12 @@
 
 A run yields, for each model turn: a TurnStart, then the model's own model-stream events unchanged
 (text_delta, reasoning_delta and tool_call_delta, then assistant_message, which announces the
-turn's tool calls and carries its usage), then one ToolMessageEvent per tool call, in the order
-the model made them. No tool runs before the turn's assistant_message. With a hook bus, each
-ToolMessageEvent comes after its call's Hook events: `before_tool_call`, then `tool_result` (not
-for a blocked call). It ends with a Done, always last, saying why the run ended.
+turn's tool calls and carries its usage), then each tool call's events as they happen. No tool
+runs before the turn's assistant_message. A turn's calls run concurrently, so their events
+interleave, but each call's own come in order: its `before_tool_call` Hook (with a hook bus), a
+ToolStart unless the hook blocked the call, its `tool_result` Hook (with a hook bus, not for a
+blocked call), and its ToolMessageEvent. Tool messages therefore arrive in the order the calls
+finish, which is also the order they enter the conversation. It ends with a Done, always last, saying why the run ended.
 Its turns are the TurnStart events; its usage is the sum of its assistant_message events' usage.
 
 The conversation a run builds is its input, then the `message` of each turn's
@@ -24,7 +26,7 @@ from otter_model_stream.events import (
     ToolCallDelta,
 )
 
-__all__ = ["Done", "Hook", "ToolMessageEvent", "TurnStart"]
+__all__ = ["Done", "Hook", "ToolMessageEvent", "ToolStart", "TurnStart"]
 
 
 class _Event(BaseModel):
@@ -38,6 +40,14 @@ class TurnStart(_Event):
     turn: int = Field(ge=1, description="1 for the first turn of the run.")
 
 
+class ToolStart(_Event):
+    """A tool call starts running: it wasn't blocked, and it has one of the turn's parallel slots."""
+
+    type: Literal["tool_start"] = "tool_start"
+    tool_call_id: str = Field(description="The tool call's id.")
+    name: str = Field(description="The tool called.")
+
+
 class ToolMessageEvent(_Event):
     """One tool call's result: the tool message added to the conversation, exactly as the model
     gets it, plus what the model never sees."""
@@ -49,7 +59,7 @@ class ToolMessageEvent(_Event):
     )
     name: str = Field(description="The tool called.")
     details: dict[str, JsonValue] | None = Field(default=None, description="The tool's details; not sent to the model.")
-    duration: float = Field(ge=0, description="Seconds the call took.")
+    duration: float = Field(ge=0, description="Seconds the tool ran, from its ToolStart; 0 for a blocked call.")
 
 
 class Hook(_Event):
@@ -75,6 +85,6 @@ class Done(_Event):
 
 LoopEvent = Annotated[
     TurnStart | TextDelta | ReasoningDelta | ToolCallDelta | AssistantMessageEvent
-    | Hook | ToolMessageEvent | Done,
+    | Hook | ToolStart | ToolMessageEvent | Done,
     Field(discriminator="type"),
 ]

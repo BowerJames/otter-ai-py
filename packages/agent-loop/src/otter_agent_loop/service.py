@@ -5,12 +5,15 @@
             ...
 
 Each turn streams the model with the conversation so far and every tool's definition. If the
-turn makes tool calls, they run concurrently (up to `limits.max_parallel_tools`), each with
-`limits.tool_timeout`; the assistant message and one tool message per call are added to the
-conversation, and the next turn starts. A turn without tool calls ends the run.
+turn makes tool calls, they run once its assistant message is complete, concurrently (up to
+`limits.max_parallel_tools` tools at once), each with `limits.tool_timeout`. Each call's events
+are yielded as they happen, so tool messages come in the order the calls finish, and that is the
+order they are added to the conversation, after the assistant message. Then the next turn
+starts. A turn without tool calls ends the run.
 
 Tools fail by returning a ToolOutput with is_error=True; an unknown tool name or a timeout is
-reported to the model the same way. A tool that raises has a bug: the exception stops the run.
+reported to the model the same way. A tool that raises has a bug: the exception stops the run, and the turn's other calls are
+cancelled.
 
 Given an abort event, the loop checks it before each model call, the first included. Once it is
 set, the run ends there with `done`, reason `aborted`: every tool call made so far has its result,
@@ -29,12 +32,14 @@ calls `run` for each prompt.
 import asyncio
 import json
 import time
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
+from dataclasses import dataclass
+
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import Done, Hook, LoopEvent, ToolMessageEvent, TurnStart
+from otter_agent_loop.events import Done, Hook, LoopEvent, ToolMessageEvent, ToolStart, TurnStart
 from otter_agent_loop.interfaces import (
     BEFORE_TOOL_CALL,
     TOOL_RESULT,
@@ -100,11 +105,11 @@ async def run(
             yield Done(reason="answered")
             return
 
-        for emitted, result in await _call_all(calls, by_name, limits, hooks):
-            for hook in emitted:
-                yield hook
-            yield result
-            conversation.append(result.message)
+        async with aclosing(_call_all(calls, by_name, limits, hooks)) as tool_events:
+            async for tool_event in tool_events:
+                yield tool_event
+                if isinstance(tool_event, ToolMessageEvent):
+                    conversation.append(tool_event.message)
 
     yield Done(reason="max_turns")
 
@@ -120,55 +125,97 @@ def _by_name(tools: Sequence[Tool]) -> dict[str, Tool]:
     return by_name
 
 
+ToolEvent = Hook | ToolStart | ToolMessageEvent
+"""What running a turn's tool calls yields."""
+
+
+@dataclass(frozen=True)
+class _Failed:
+    error: Exception
+
+
+@dataclass(frozen=True)
+class _Finished:
+    pass
+
+
 async def _call_all(
     calls: Sequence[ToolCallBlock], tools: dict[str, Tool], limits: Limits, hooks: HookBus | None
-) -> list[tuple[list[Hook], ToolMessageEvent]]:
-    """Every call's hook events and result, in the order the model made the calls."""
+) -> AsyncGenerator[ToolEvent]:
+    """Run the calls concurrently and yield each one's events as they happen. A call that raises
+    stops the others and is raised; so does closing this generator early."""
     slots = asyncio.Semaphore(limits.max_parallel_tools)
+    queue: asyncio.Queue[ToolEvent | _Failed | _Finished] = asyncio.Queue()
 
-    async def call(block: ToolCallBlock) -> tuple[list[Hook], ToolMessageEvent]:
-        async with slots:
-            return await _call(block, tools, limits, hooks)
+    async def call(block: ToolCallBlock) -> None:
+        try:
+            await _call(block, tools, limits, hooks, slots, queue.put_nowait)
+        except Exception as exc:  # a tool's or handler's bug: surface it as itself
+            queue.put_nowait(_Failed(exc))
+        finally:
+            queue.put_nowait(_Finished())
 
+    tasks = [asyncio.create_task(call(block)) for block in calls]
     try:
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(call(block)) for block in calls]
-    except ExceptionGroup as failed:
-        raise failed.exceptions[0] from None  # a tool's or handler's bug: surface it as itself
-    return [task.result() for task in tasks]
+        running = len(tasks)
+        while running:
+            item = await queue.get()
+            if isinstance(item, _Finished):
+                running -= 1
+            elif isinstance(item, _Failed):
+                raise item.error
+            else:
+                yield item
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _call(
-    block: ToolCallBlock, tools: dict[str, Tool], limits: Limits, hooks: HookBus | None
-) -> tuple[list[Hook], ToolMessageEvent]:
-    started = time.monotonic()
-    emitted: list[Hook] = []
+    block: ToolCallBlock,
+    tools: dict[str, Tool],
+    limits: Limits,
+    hooks: HookBus | None,
+    slots: asyncio.Semaphore,
+    emit: Callable[[ToolEvent], None],
+) -> None:
+    """One call: its before_tool_call hook, then (unless blocked) the tool in a parallel slot and its
+    tool_result hook, then its tool message. Each event is emitted as it happens."""
     output: ToolOutput | None = None
+    duration = 0.0
     if hooks is not None:
         payload: dict[str, JsonValue] = {"id": block.id, "name": block.name, "arguments": _parsed(block.arguments)}
-        decision = await _emit(hooks, BEFORE_TOOL_CALL, payload, emitted)
+        decision = await _emit(hooks, BEFORE_TOOL_CALL, payload, emit)
         if decision is not None:
             verdict = _decision(BlockToolCall, BEFORE_TOOL_CALL, decision)
             if verdict.block:
                 output = ToolOutput(output=verdict.reason or "", is_error=True)
     if output is None:
-        output = await _run_tool(block, tools, limits)
+        async with slots:
+            emit(ToolStart(tool_call_id=block.id, name=block.name))
+            started = time.monotonic()
+            output = await _run_tool(block, tools, limits)
+            duration = time.monotonic() - started
         if hooks is not None:  # only calls that reached a tool have a result to inspect
-            output = await _tool_result(hooks, block, output, emitted)
-    result = ToolMessageEvent(
-        message=ToolMessage(
-            role="tool", tool_call_id=block.id, content=output.output, is_error=output.is_error or None
-        ),
-        name=block.name,
-        details=output.details,
-        duration=time.monotonic() - started,
+            output = await _tool_result(hooks, block, output, emit)
+    emit(
+        ToolMessageEvent(
+            message=ToolMessage(
+                role="tool", tool_call_id=block.id, content=output.output, is_error=output.is_error or None
+            ),
+            name=block.name,
+            details=output.details,
+            duration=duration,
+        )
     )
-    return emitted, result
 
 
-async def _tool_result(hooks: HookBus, block: ToolCallBlock, output: ToolOutput, emitted: list[Hook]) -> ToolOutput:
+async def _tool_result(
+    hooks: HookBus, block: ToolCallBlock, output: ToolOutput, emit: Callable[[ToolEvent], None]
+) -> ToolOutput:
     payload: dict[str, JsonValue] = {"id": block.id, "name": block.name, **output.model_dump(mode="json")}
-    decision = await _emit(hooks, TOOL_RESULT, payload, emitted)
+    decision = await _emit(hooks, TOOL_RESULT, payload, emit)
     return output if decision is None else _decision(ToolOutput, TOOL_RESULT, decision)
 
 
@@ -187,10 +234,10 @@ async def _run_tool(block: ToolCallBlock, tools: dict[str, Tool], limits: Limits
 
 
 async def _emit(
-    hooks: HookBus, hook: str, payload: dict[str, JsonValue], emitted: list[Hook]
+    hooks: HookBus, hook: str, payload: dict[str, JsonValue], emit: Callable[[ToolEvent], None]
 ) -> dict[str, JsonValue] | None:
     decision = await hooks.emit(hook, payload)
-    emitted.append(Hook(hook=hook, payload=payload, decision=decision))
+    emit(Hook(hook=hook, payload=payload, decision=decision))
     return decision
 
 

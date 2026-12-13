@@ -12,7 +12,7 @@ from anthropic import AsyncAnthropic
 from pydantic import JsonValue
 
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import Done, Hook, LoopEvent, ToolMessageEvent, TurnStart
+from otter_agent_loop.events import Done, Hook, LoopEvent, ToolMessageEvent, ToolStart, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, HookBus, Model, Tool, ToolDefinition, ToolOutput
 from otter_agent_loop.service import AgentLoopError, run
 from otter_anthropic_messages.config import RequestSettings as AnthropicSettings
@@ -179,23 +179,24 @@ async def test_failures_go_back_to_the_model_as_errors() -> None:
     tools = [weather_tool(), FunctionTool(ToolDefinition(name="slow"), slow)]
     events = await collect(model, tools, Limits(tool_timeout=0.05))
 
-    assert [(r.message.content, r.message.is_error) for r in of(events, ToolMessageEvent)] == [
-        ("no weather for Atlantis", True),
-        ("unknown tool 'lookup'; available tools: get_weather, slow", True),
-        ("the tool timed out after 0.05 seconds", True),
-    ]
+    assert {r.message.tool_call_id: (r.message.content, r.message.is_error) for r in of(events, ToolMessageEvent)} == {
+        "c1": ("no weather for Atlantis", True),
+        "c2": ("unknown tool 'lookup'; available tools: get_weather, slow", True),
+        "c3": ("the tool timed out after 0.05 seconds", True),
+    }
+    assert of(events, ToolMessageEvent)[-1].message.tool_call_id == "c3"  # the timeout finishes last
     assert all(isinstance(m, ToolMessage) and m.is_error for m in model.seen[1][2:])
     assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 2)
 
 
-async def test_calls_run_concurrently_up_to_the_limit_and_keep_their_order() -> None:
+async def test_calls_run_concurrently_up_to_the_limit_and_report_as_they_finish() -> None:
     running = peak = 0
 
     async def track(arguments: dict[str, JsonValue] | str) -> ToolOutput:
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
-        await asyncio.sleep(0.02 if arguments == {"n": 0} else 0.01)
+        await asyncio.sleep(0.1 if arguments == {"n": 0} else 0.01)
         running -= 1
         return ToolOutput(output=json.dumps(arguments))
 
@@ -204,7 +205,15 @@ async def test_calls_run_concurrently_up_to_the_limit_and_keep_their_order() -> 
     events = await collect(model, [FunctionTool(ToolDefinition(name="track"), track)], Limits(max_parallel_tools=2))
 
     assert peak == 2
-    assert [r.message.tool_call_id for r in of(events, ToolMessageEvent)] == ["c0", "c1", "c2", "c3", "c4"]
+    # c0 is slow: c1 to c4 share the other slot, one after another, and each is reported as it ends
+    finished = ["c1", "c2", "c3", "c4", "c0"]
+    assert [r.message.tool_call_id for r in of(events, ToolMessageEvent)] == finished
+    assert [s.tool_call_id for s in of(events, ToolStart)] == ["c0", "c1", "c2", "c3", "c4"]
+    assert [m.tool_call_id for m in model.seen[1][2:] if isinstance(m, ToolMessage)] == finished  # the conversation's order
+    for n in range(5):  # each call starts before it ends
+        kinds = [type(e).__name__ for e in events if isinstance(e, ToolStart | ToolMessageEvent)
+                 and (e.tool_call_id if isinstance(e, ToolStart) else e.message.tool_call_id) == f"c{n}"]
+        assert kinds == ["ToolStart", "ToolMessageEvent"]
 
 
 async def test_max_turns_stops_the_run() -> None:
@@ -234,6 +243,67 @@ async def test_a_tool_that_raises_stops_the_run() -> None:
     model = ScriptedModel([calls(("c1", "broken", {})), answer("never")])
     with pytest.raises(ZeroDivisionError, match="bug"):
         await collect(model, [FunctionTool(ToolDefinition(name="broken"), broken)])
+
+
+async def test_a_tool_that_raises_cancels_the_turns_other_calls() -> None:
+    cancelled = asyncio.Event()
+
+    async def broken(arguments: dict[str, JsonValue] | str) -> ToolOutput:
+        await asyncio.sleep(0.01)
+        raise ZeroDivisionError("bug")
+
+    async def slow(arguments: dict[str, JsonValue] | str) -> ToolOutput:
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return ToolOutput(output="late")
+
+    tools = [FunctionTool(ToolDefinition(name="broken"), broken), FunctionTool(ToolDefinition(name="slow"), slow)]
+    model = ScriptedModel([calls(("c1", "slow", {}), ("c2", "broken", {})), answer("never")])
+    with pytest.raises(ZeroDivisionError, match="bug"):
+        await collect(model, tools)
+    assert cancelled.is_set()
+
+
+async def test_each_calls_events_arrive_while_it_is_still_running() -> None:
+    gate = asyncio.Event()
+
+    async def waits(arguments: dict[str, JsonValue] | str) -> ToolOutput:
+        await gate.wait()
+        return ToolOutput(output="done")
+
+    def allow(payload: dict[str, JsonValue]) -> dict[str, JsonValue] | None:
+        return None
+
+    model = ScriptedModel([calls(("c1", "waits", {})), answer("ok")])
+    seen: list[str] = []
+    async with aclosing(
+        run(model, [FunctionTool(ToolDefinition(name="waits"), waits)], system_message=None, messages=ASK,
+            hooks=FakeBus({"before_tool_call": allow, "tool_result": allow}))
+    ) as events:
+        async for event in events:
+            seen.append(event.type if not isinstance(event, Hook) else event.hook)
+            if isinstance(event, ToolStart):
+                # the tool is still waiting: its decision and its start have been reported already
+                assert seen[-2:] == ["before_tool_call", "tool_start"] and not gate.is_set()
+                gate.set()
+    assert seen[seen.index("assistant_message") + 1:seen.index("tool_message") + 1] == [
+        "before_tool_call", "tool_start", "tool_result", "tool_message",
+    ]
+
+
+async def test_a_blocked_call_never_starts() -> None:
+    def block(payload: dict[str, JsonValue]) -> dict[str, JsonValue] | None:
+        return {"block": True, "reason": "not today"}
+
+    model = ScriptedModel([calls(("c1", "get_weather", {"city": "Paris"})), answer("Sorry.")])
+    events = await collect(model, [weather_tool()], hooks=FakeBus({"before_tool_call": block}))
+
+    assert of(events, ToolStart) == []
+    [result] = of(events, ToolMessageEvent)
+    assert (result.message.content, result.duration) == ("not today", 0)
 
 
 async def test_a_tool_must_return_a_tool_output() -> None:
@@ -450,7 +520,9 @@ async def test_an_abort_set_by_a_tool_stops_the_run_before_the_next_model_call()
     assert (events[-1], len(of(events, TurnStart))) == (Done(reason="aborted"), 1)
     assert of(events, AssistantMessageEvent)[0].usage == usage  # the finished turn's usage is reported
     # every call made has its result: the conversation can be continued
-    assert [(r.message.tool_call_id, r.message.content) for r in of(events, ToolMessageEvent)] == [("c1", "Paris: 14 °C, light rain"), ("c2", "Stopping.")]
+    assert sorted((r.message.tool_call_id, r.message.content) for r in of(events, ToolMessageEvent)) == [
+        ("c1", "Paris: 14 °C, light rain"), ("c2", "Stopping."),
+    ]
 
 
 async def test_an_abort_set_during_a_stream_waits_for_that_turns_tool_calls() -> None:
