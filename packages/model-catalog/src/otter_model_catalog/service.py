@@ -1,85 +1,84 @@
-"""The catalog: models.dev data plus provider settings, turned into model-stream streams.
+"""The catalog: models chosen by provider, model, protocol and thinking level. Async and CLI-free.
 
-    catalog = load_catalog(data_dir, local_catalog)
-    model = catalog.model("zai-coding-plan", "glm-5.4", thinking="low")
-    async with aclosing(model.stream(system_message="...", messages=[...], tools=[...])) as events:
-        async for event in events:                                  # model-stream's neutral events
+    catalog = Catalog(shipped_providers(), api_keys={"zai-coding-plan": SecretStr(...)})
+    model = catalog.model("zai-coding-plan", "glm-5.4", thinking="low")   # a neutral model
+    async with aclosing(model(system_message="...", messages=[...], tools=[...])) as events:
+        async for event in events:                                         # model-stream's events
             ...
+    await model.aclose()
 
-Two functions build these from arguments, for config-driven tools such as otter-dev:
+As components:
 
-    catalog(snapshot_dir=..., providers=..., models=...)   # a Catalog: the built-ins, models.dev's
-                                                           # snapshot in snapshot_dir, these changes
-    model(catalog=..., provider="zai-coding-plan", model="glm-5.4", thinking="low")
-                                                           # a model, called to stream a turn
+    component: otter_model_catalog:catalog
+    config:
+      api_keys: {zai-coding-plan: !secret ZAI_CODING_API_KEY}
 
-Acting on a catalog shows how it would build a model without building one:
-`method: resolve, args: {provider: ..., model: ..., thinking: ...}` gives the Resolution.
+    component: otter_model_catalog:model
+    config:
+      catalog: !ref model_catalog:catalog:zai
+      provider: zai-coding-plan
+      model: glm-5.4
+      thinking: low                     # optional; protocol and overrides are too
 
-A provider may speak several protocols, each with its own settings section. Without an explicit
-protocol, the catalog uses the one models.dev gives the model (from its `npm` package), or the
-provider's only configured protocol.
+A choice becomes the protocol package's own streamer, with the provider's settings for that
+protocol, then the thinking level's, then `overrides`, made a model by model-stream's
+neutral_streamer. Acting on a catalog shows what it would build without building it
+(`method: resolve`), or lists a provider's models (`method: models`).
 
-The models.dev snapshot lives in a folder of the caller's choosing and changes only when
-`update` is run on it; building a stream never touches the network. Async and CLI-free, like every service.
+Without an explicit protocol, the catalog uses the one models.dev gives the model (from its `npm`
+package), or the provider's only configured protocol. Everything the catalog knows ships with the
+package (see config.py): nothing is read from the network, the working folder or the environment.
 """
 
 import copy
 import difflib
-import json
-import os
-from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
-import httpx2
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import Field, JsonValue, SecretStr, ValidationError, validate_call
 
-from otter_core.config import AbsolutePath, load_config
+from otter_anthropic_messages.service import anthropic_messages_streamer
+from otter_chat_completions.service import chat_completions_streamer
+from otter_core.config import load_config
 from otter_core.errors import OtterError
 from otter_model_catalog.config import (
     THINKING_LEVELS,
-    JsonObject,
     BudgetTokens,
-    CatalogFile,
-    ModelEntry,
-    ProtocolSettings,
+    JsonObject,
+    ModelInfo,
     ProviderConfig,
-    ProviderOverride,
-    StreamOverrides,
+    ProviderData,
+    ProviderInfo,
     ThinkingLevel,
+    ThinkingOption,
     ThinkingSettings,
+    no_reserved_arguments,
 )
-from otter_model_catalog.events import Resolution, ThinkingChoice, UpdateSummary
-from otter_model_stream import service as model_stream
-from otter_model_stream.config import PROTOCOLS, ModelConfig, Protocol, StreamConfig, Tool
-from otter_model_stream.events import StreamEvent
+from otter_model_catalog.events import ModelSummary, Resolution, ThinkingChoice
+from otter_model_stream.config import PROTOCOLS, Protocol
+from otter_model_stream.service import NeutralStreamer, ProtocolStreamer, neutral_streamer
 
 __all__ = [
-    "BUILTIN_PROVIDERS_DIR",
+    "MODELS_DIR",
+    "PROVIDERS_DIR",
     "SOURCE_URL",
-    "STALE_AFTER",
     "Catalog",
     "CatalogError",
-    "ModelInfo",
-    "ProviderInfo",
-    "SnapshotMeta",
-    "CatalogModel",
-    "builtin_providers",
+    "Provider",
     "catalog",
-    "load_catalog",
     "model",
+    "provider_data",
     "resolve_thinking",
-    "update",
+    "shipped_providers",
 ]
 
 SOURCE_URL = "https://models.dev/api.json"
-SNAPSHOT_FILE = "models-dev.json"
-META_FILE = "models-dev.meta.json"
-STALE_AFTER = timedelta(days=7)
-BUILTIN_PROVIDERS_DIR = Path(__file__).parent / "providers"
+PROVIDERS_DIR = Path(__file__).parent / "providers"
+"""Hand-written provider settings: providers/<id>.yaml."""
+MODELS_DIR = Path(__file__).parent / "models"
+"""Data generated from models.dev: models/<id>.json."""
 NPM_PROTOCOLS: dict[str, Protocol] = {
     "@ai-sdk/openai-compatible": "chat-completions",
     "@ai-sdk/openai": "chat-completions",
@@ -89,335 +88,193 @@ NPM_PROTOCOLS: dict[str, Protocol] = {
 """models.dev `npm` packages, by the protocol their providers speak."""
 ANTHROPIC_API = "https://api.anthropic.com"
 """Anthropic's own API, which models.dev leaves out (the SDKs' default)."""
+MASKED = "**********"
+
+STREAMERS: dict[Protocol, tuple[str, Callable[..., ProtocolStreamer]]] = {
+    "chat-completions": (
+        "otter_chat_completions:chat_completions_streamer",
+        validate_call(chat_completions_streamer),
+    ),
+    "anthropic-messages": (
+        "otter_anthropic_messages:anthropic_messages_streamer",
+        validate_call(anthropic_messages_streamer),
+    ),
+}
+"""Each protocol's streamer factory, by the name a component gives it, checking its arguments
+against its signature as otter-dev does."""
 
 
 class CatalogError(OtterError):
-    """The catalog can't build what was asked: unknown or unconfigured provider, model or
-    protocol, no snapshot yet, or settings that don't validate."""
+    """The catalog can't build what was asked: an unknown provider, model or protocol, a missing
+    API key, settings that don't validate, or shipped data that doesn't fit together."""
 
 
-# --- models.dev data -----------------------------------------------------------------------
-# Lenient on purpose: models.dev adds fields often, and only these are read.
+# --- The shipped data ------------------------------------------------------------------------
 
 
-class _Lenient(BaseModel):
-    model_config = ConfigDict(extra="ignore", frozen=True)
+@dataclass(frozen=True)
+class Provider:
+    """One provider: its hand-written settings and its data generated from models.dev."""
 
-
-class ReasoningOption(_Lenient):
-    type: str
-    values: list[str] = Field(default_factory=list)
-    min: int | None = None
-    max: int | None = None
-
-
-class ModelLimit(_Lenient):
-    context: int | None = None
-    output: int | None = None
-
-
-class ModelProvider(_Lenient):
-    """A model's own protocol or URL, when it differs from its provider's."""
-
-    npm: str | None = None
-    api: str | None = None
-
-
-class ModelInfo(_Lenient):
     id: str
-    name: str = ""
-    family: str | None = None
-    reasoning: bool = False
-    reasoning_options: list[ReasoningOption] | None = None
-    tool_call: bool = False
-    limit: ModelLimit = Field(default_factory=ModelLimit)
-    status: str | None = None
-    release_date: str | None = None
-    last_updated: str | None = None
-    provider: ModelProvider | None = None
-
-    @property
-    def deprecated(self) -> bool:
-        return self.status == "deprecated"
+    config: ProviderConfig
+    data: ProviderData
 
 
-class ProviderInfo(_Lenient):
-    id: str
-    name: str = ""
-    npm: str = ""
-    api: str | None = None
-    env: list[str] = Field(default_factory=list)
-    doc: str | None = None
-    models: dict[str, ModelInfo] = Field(default_factory=dict)
-
-
-class SnapshotMeta(_Lenient):
-    source: str
-    fetched_at: datetime
-    checked_at: datetime
-    etag: str | None = None
-
-
-# --- Updating the snapshot ------------------------------------------------------------------
-
-
-async def update(
-    data_dir: Path, *, http: httpx2.AsyncClient | None = None, now: datetime | None = None
-) -> UpdateSummary:
-    """Download models.dev into `data_dir`, or just record the check if it hasn't changed."""
-    now = now or datetime.now(UTC)
-    snapshot, meta_path = data_dir / SNAPSHOT_FILE, data_dir / META_FILE
-    previous = _read_meta(meta_path) if snapshot.is_file() else None
-    headers = {"If-None-Match": previous.etag} if previous is not None and previous.etag else {}
-    try:
-        if http is None:
-            async with httpx2.AsyncClient(timeout=120, follow_redirects=True) as own:
-                response = await own.get(SOURCE_URL, headers=headers)
-        else:
-            response = await http.get(SOURCE_URL, headers=headers)
-    except httpx2.HTTPError as exc:
-        raise CatalogError(f"cannot fetch {SOURCE_URL}: {exc}") from exc
-
-    data_dir.mkdir(parents=True, exist_ok=True)
-    if response.status_code == 304 and previous is not None:
-        meta = previous.model_copy(update={"checked_at": now})
-        _write_atomic(meta_path, meta.model_dump_json(indent=2).encode())
-        current = _read_snapshot(snapshot)
-        return _summary(current, meta, modified=False)
-    if response.status_code != 200:
-        raise CatalogError(f"{SOURCE_URL}: HTTP {response.status_code}")
-    try:
-        fresh = json.loads(response.content)
-    except ValueError as exc:
-        raise CatalogError(f"{SOURCE_URL}: response is not JSON: {exc}") from exc
-    if not isinstance(fresh, dict) or not all(isinstance(p, dict) and "models" in p for p in fresh.values()):
-        raise CatalogError(f"{SOURCE_URL}: response is not a models.dev provider catalog")
-
-    old = _read_snapshot(snapshot) if previous is not None else None
-    _write_atomic(snapshot, response.content)
-    meta = SnapshotMeta(source=SOURCE_URL, fetched_at=now, checked_at=now, etag=response.headers.get("etag"))
-    _write_atomic(meta_path, meta.model_dump_json(indent=2).encode())
-    return _summary(fresh, meta, modified=True, old=old)
-
-
-def _summary(
-    current: Mapping[str, object], meta: SnapshotMeta, *, modified: bool, old: Mapping[str, object] | None = None
-) -> UpdateSummary:
-    now_models = _model_statuses(current)
-    added = removed = deprecated = []
-    if old is not None:
-        before = _model_statuses(old)
-        added = sorted(now_models.keys() - before.keys())
-        removed = sorted(before.keys() - now_models.keys())
-        deprecated = sorted(
-            key for key, status in now_models.items() if status == "deprecated" and before.get(key, status) != status
+def shipped_providers(providers_dir: Path = PROVIDERS_DIR, models_dir: Path = MODELS_DIR) -> dict[str, Provider]:
+    """The providers that ship with the package, by id: each providers/<id>.yaml with its
+    generated models/<id>.json."""
+    configs = {path.stem: path for path in sorted(providers_dir.glob("*.yaml"))}
+    generated = {path.stem: path for path in sorted(models_dir.glob("*.json"))}
+    if missing := sorted(configs.keys() - generated.keys()):
+        raise CatalogError(
+            f"no generated data for {', '.join(missing)}: run scripts/generate_catalog.py to write models/<id>.json"
         )
-    return UpdateSummary(
-        source=meta.source,
-        modified=modified,
-        fetched_at=meta.fetched_at,
-        providers=len(current),
-        models=len(now_models),
-        added=added,
-        removed=removed,
-        deprecated=deprecated,
-    )
-
-
-def _model_statuses(data: Mapping[str, object]) -> dict[str, str | None]:
-    statuses: dict[str, str | None] = {}
-    for provider_id, provider in data.items():
-        models = provider.get("models", {}) if isinstance(provider, dict) else {}
-        for model_id, model in models.items() if isinstance(models, dict) else ():
-            status = model.get("status") if isinstance(model, dict) else None
-            statuses[f"{provider_id}/{model_id}"] = status if isinstance(status, str) else None
-    return statuses
-
-
-def _read_meta(path: Path) -> SnapshotMeta | None:
-    try:
-        return SnapshotMeta.model_validate_json(path.read_bytes())
-    except (OSError, ValidationError):
-        return None
-
-
-def _read_snapshot(path: Path) -> dict[str, object]:
-    data = json.loads(path.read_bytes())
-    if not isinstance(data, dict):
-        raise CatalogError(f"{path}: not a models.dev snapshot; fetch a new one with update()")
-    return data
-
-
-def _write_atomic(path: Path, content: bytes) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_bytes(content)
-    os.replace(temporary, path)
-
-
-# --- Providers -----------------------------------------------------------------------------
-
-
-def builtin_providers(directory: Path = BUILTIN_PROVIDERS_DIR) -> dict[str, ProviderConfig]:
-    """The provider settings that ship with the package, by provider id (the file's name)."""
-    return {path.stem: load_config(path, ProviderConfig) for path in sorted(directory.glob("*.yaml"))}
-
-
-def _merge_providers(
-    builtin: Mapping[str, ProviderConfig], local: Mapping[str, ProviderOverride]
-) -> dict[str, ProviderConfig]:
-    merged = dict(builtin)
-    for provider_id, override in local.items():
-        base = builtin[provider_id].model_dump(mode="json", exclude_none=True) if provider_id in builtin else {}
-        changes = override.model_dump(mode="json", exclude_unset=True, exclude_none=True)
+    if orphans := sorted(generated.keys() - configs.keys()):
+        raise CatalogError(f"generated data without provider settings: {', '.join(orphans)} (add providers/<id>.yaml)")
+    providers: dict[str, Provider] = {}
+    for provider_id, path in configs.items():
         try:
-            merged[provider_id] = ProviderConfig.model_validate(_deep_merge(base, changes))
+            data = ProviderData.model_validate_json(generated[provider_id].read_bytes())
         except ValidationError as exc:
-            hint = "" if provider_id in builtin else " (not a built-in provider, so give its full settings)"
-            raise CatalogError(f"local settings for provider {provider_id!r} are invalid{hint}: {exc}") from exc
-    return merged
+            raise CatalogError(f"{generated[provider_id]} is not valid generated data: {exc}") from exc
+        if data.provider.id != provider_id:
+            raise CatalogError(f"{generated[provider_id]} holds provider {data.provider.id!r}, not {provider_id!r}")
+        providers[provider_id] = Provider(provider_id, load_config(path, ProviderConfig), data)
+    return providers
 
 
-def _merge_models(
-    data: Mapping[str, object], local: CatalogFile
-) -> tuple[dict[str, object], dict[tuple[str, str], str]]:
-    """models.dev data with the local file's models applied, and where each changed model came from."""
-    merged = dict(data)
-    sources: dict[tuple[str, str], str] = {}
-    for provider_id, entries in local.models.items():
-        raw = merged.get(provider_id)
-        provider: dict[str, JsonValue] = (
-            copy.deepcopy(raw) if isinstance(raw, dict) else {"id": provider_id, "name": provider_id}
-        )
-        models = provider.get("models")
-        if not isinstance(models, dict):
-            models = provider["models"] = {}
-        for model_id, entry in entries.items():
-            current = models.get(model_id)
-            known = isinstance(current, dict)
-            base: dict[str, JsonValue] = current if isinstance(current, dict) else {"id": model_id, "name": model_id}
-            models[model_id] = _deep_merge(base, entry.model_dump(mode="json", exclude_unset=True))
-            sources[(provider_id, model_id)] = "models.dev + local catalog" if known else "local catalog"
-        merged[provider_id] = provider
-    return merged, sources
+def provider_data(models_dev: Mapping[str, object], provider_id: str, *, source: str = SOURCE_URL) -> ProviderData:
+    """models.dev's entry for `provider_id` (the whole of models.dev's api.json is `models_dev`),
+    trimmed to the fields the catalog reads: what scripts/generate_catalog.py writes."""
+    raw = models_dev.get(provider_id)
+    if not isinstance(raw, dict):
+        raise CatalogError(f"models.dev has no provider {provider_id!r}{_did_you_mean(provider_id, models_dev)}")
+    raw_models = raw.get("models")
+    models: dict[str, ModelInfo] = {}
+    for model_id, entry in sorted(raw_models.items() if isinstance(raw_models, dict) else []):
+        if not isinstance(entry, dict):
+            continue
+        picked = _pick(entry, ModelInfo.model_fields)
+        picked["id"] = model_id
+        options = entry.get("reasoning_options")
+        picked["reasoning_options"] = [
+            _pick(option, ThinkingOption.model_fields) for option in options or [] if isinstance(option, dict)
+        ]
+        for key, fields in (("limit", ("context", "output")), ("provider", ("npm", "api"))):
+            value = entry.get(key)
+            picked[key] = _pick(value, fields) if isinstance(value, dict) else None
+        try:
+            models[model_id] = ModelInfo.model_validate(picked)
+        except ValidationError as exc:
+            raise CatalogError(f"models.dev's {provider_id}/{model_id} doesn't fit the catalog: {exc}") from exc
+    provider = ProviderInfo.model_validate({**_pick(raw, ProviderInfo.model_fields), "id": provider_id})
+    return ProviderData(source=source, provider=provider, models=models)
+
+
+def _pick(raw: Mapping[str, object], fields: Collection[str]) -> dict[str, object]:
+    return {key: value for key, value in raw.items() if key in fields and value is not None}
 
 
 # --- The catalog ---------------------------------------------------------------------------
 
 
-def load_catalog(data_dir: Path, local: CatalogFile | None = None) -> "Catalog":
-    """The catalog from the snapshot in `data_dir`, built-in providers and an optional local file."""
-    snapshot = data_dir / SNAPSHOT_FILE
-    meta = _read_meta(data_dir / META_FILE)
-    if not snapshot.is_file() or meta is None:
-        raise CatalogError(f"no models.dev snapshot in {data_dir}; fetch one with update() first")
-    local = local or CatalogFile()
-    data, sources = _merge_models(_read_snapshot(snapshot), local)
-    return Catalog(
-        data=data,
-        meta=meta,
-        providers=_merge_providers(builtin_providers(), local.providers),
-        local=local,
-        sources=sources,
-    )
-
-
 class Catalog:
+    """Providers and their models, and the API keys to use them with. Built by catalog()."""
+
     def __init__(
         self,
+        providers: Mapping[str, Provider],
         *,
-        data: Mapping[str, object],
-        meta: SnapshotMeta,
-        providers: Mapping[str, ProviderConfig],
-        local: CatalogFile,
-        sources: Mapping[tuple[str, str], str] | None = None,
+        api_keys: Mapping[str, SecretStr] | None = None,
+        budgets: BudgetTokens | None = None,
     ) -> None:
-        self._data = data
-        self._parsed: dict[str, ProviderInfo] = {}
-        self._sources = dict(sources or {})
-        self.meta = meta
-        self.providers = dict(providers)
-        """Effective provider settings: built-in, with local changes applied."""
-        self.local = local
+        api_keys = dict(api_keys or {})
+        if unknown := sorted(api_keys.keys() - providers.keys()):
+            known = ", ".join(sorted(providers)) or "none"
+            raise CatalogError(f"api_keys names providers the catalog doesn't know: {', '.join(unknown)} (known: {known})")
+        self._providers = dict(providers)
+        self._api_keys = api_keys
+        self.budgets = budgets or BudgetTokens()
 
-    def age(self, now: datetime | None = None) -> timedelta:
-        """Time since models.dev was last checked."""
-        return (now or datetime.now(UTC)) - self.meta.checked_at
-
+    @property
     def provider_ids(self) -> list[str]:
-        return sorted(self._data)
+        """The providers the catalog knows."""
+        return sorted(self._providers)
 
-    def provider_info(self, provider_id: str) -> ProviderInfo:
-        if provider_id not in self._parsed:
-            raw = self._data.get(provider_id)
-            if raw is None:
-                raise CatalogError(
-                    f"no provider {provider_id!r} in models.dev or the local catalog"
-                    f"{_did_you_mean(provider_id, self._data)}"
-                )
-            self._parsed[provider_id] = ProviderInfo.model_validate(raw)
-        return self._parsed[provider_id]
+    def provider(self, provider_id: str) -> Provider:
+        provider = self._providers.get(provider_id)
+        if provider is None:
+            known = ", ".join(self.provider_ids) or "none"
+            raise CatalogError(
+                f"no provider {provider_id!r} in the catalog (known: {known})"
+                f"{_did_you_mean(provider_id, self._providers)}"
+            )
+        return provider
 
     def model_info(self, provider_id: str, model_id: str) -> ModelInfo:
-        provider = self.provider_info(provider_id)
-        model = provider.models.get(model_id)
-        if model is None:
-            raise CatalogError(
-                f"no model {model_id!r} for {provider_id} in models.dev or the local catalog"
-                f"{_did_you_mean(model_id, provider.models)}"
-            )
-        return model
+        """A model as models.dev describes it, with the provider file's corrections applied."""
+        provider = self.provider(provider_id)
+        generated = provider.data.models.get(model_id)
+        entry = provider.config.models.get(model_id)
+        if generated is None and entry is None:
+            known = provider.data.models.keys() | provider.config.models.keys()
+            raise CatalogError(f"no model {model_id!r} for {provider_id}{_did_you_mean(model_id, known)}")
+        if entry is None:
+            assert generated is not None
+            return generated
+        base: JsonObject = generated.model_dump(mode="json") if generated is not None else {"id": model_id}
+        return ModelInfo.model_validate(_deep_merge(base, entry.model_dump(mode="json", exclude_none=True)))
 
     def model_source(self, provider_id: str, model_id: str) -> str:
-        """Where a model's data came from: models.dev, the local catalog, or both."""
-        return self._sources.get((provider_id, model_id), "models.dev")
+        """Where a model's data came from: models.dev, the provider file, or both."""
+        provider = self.provider(provider_id)
+        in_generated = model_id in provider.data.models
+        if model_id not in provider.config.models:
+            return "models.dev"
+        return "models.dev, corrected by the provider file" if in_generated else "the provider file"
 
-    def models(
-        self,
-        *,
-        providers: Collection[str] | None = None,
-        search: str | None = None,
-        tools: bool = False,
-        reasoning: bool = False,
-        include_deprecated: bool = False,
-    ) -> list[tuple[str, ModelInfo]]:
-        """Models matching every filter, by provider then model id. `providers=None` means all."""
-        found: list[tuple[str, ModelInfo]] = []
-        needle = search.lower() if search else None
-        for provider_id in sorted(providers if providers is not None else self._data):
-            if provider_id not in self._data:
+    def models(self, provider: str, include_deprecated: bool = False) -> list[ModelSummary]:
+        """`provider`'s models, by id: what each supports and where its data came from."""
+        found = self.provider(provider)
+        configured = [protocol for protocol in PROTOCOLS if protocol in found.config.protocols]
+        summaries: list[ModelSummary] = []
+        for model_id in sorted(found.data.models.keys() | found.config.models.keys()):
+            info = self.model_info(provider, model_id)
+            if info.status == "deprecated" and not include_deprecated:
                 continue
-            for model in self.provider_info(provider_id).models.values():
-                if (
-                    (needle is None or needle in f"{provider_id}/{model.id} {model.name}".lower())
-                    and (not tools or model.tool_call)
-                    and (not reasoning or model.reasoning)
-                    and (include_deprecated or not model.deprecated)
-                ):
-                    found.append((provider_id, model))
-        return sorted(found, key=lambda item: (item[0], item[1].id))
-
-    def provider_config(self, provider_id: str) -> ProviderConfig:
-        config = self.providers.get(provider_id)
-        if config is None:
-            configured = ", ".join(sorted(self.providers)) or "none"
-            raise CatalogError(
-                f"provider {provider_id!r} is not configured (configured: {configured}); add it to the package's "
-                "providers/ or to a local catalog file"
+            try:
+                default: str | None = self.choose_protocol(provider, model_id)[0]
+            except CatalogError:
+                default = None
+            summaries.append(
+                ModelSummary(
+                    provider=provider,
+                    id=model_id,
+                    name=info.name,
+                    source=self.model_source(provider, model_id),
+                    protocol=default,
+                    protocols=list(configured),
+                    reasoning=info.reasoning,
+                    thinking_options=[option.model_dump(mode="json", exclude_defaults=True) for option in info.reasoning_options],
+                    tool_call=info.tool_call,
+                    context=info.limit.context,
+                    output=info.limit.output,
+                    deprecated=info.status == "deprecated",
+                )
             )
-        return config
+        return summaries
 
     def native_protocol(self, provider_id: str, model_id: str) -> Protocol | None:
         """The protocol models.dev gives the model: its own npm package, else its provider's."""
-        info = self.provider_info(provider_id)
+        info = self.provider(provider_id).data.provider
         model = self.model_info(provider_id, model_id)
         npm = (model.provider.npm if model.provider else None) or info.npm
         return NPM_PROTOCOLS.get(npm)
 
-    def choose_protocol(
-        self, provider_id: str, model_id: str, requested: Protocol | None = None
-    ) -> tuple[Protocol, str]:
+    def choose_protocol(self, provider_id: str, model_id: str, requested: Protocol | None = None) -> tuple[Protocol, str]:
         """The protocol to use for a model, and why: asked for, models.dev's, or the only one configured."""
-        configured = self.provider_config(provider_id).protocols
+        configured = self.provider(provider_id).config.protocols
         names = ", ".join(protocol for protocol in PROTOCOLS if protocol in configured)
         if requested is not None:
             if requested not in configured:
@@ -432,24 +289,22 @@ class Catalog:
         given = f"models.dev gives {native}" if native else "models.dev gives no protocol we support"
         raise CatalogError(f"{provider_id}/{model_id}: {given}; choose a protocol (configured: {names})")
 
-    def protocol_settings(self, provider_id: str, protocol: Protocol) -> ProtocolSettings:
-        return self.provider_config(provider_id).protocols[protocol]
-
-    def thinking_options(self, provider_id: str, model_id: str, protocol: Protocol) -> tuple[bool, list[ReasoningOption]]:
-        """Whether the model reasons over `protocol`, and its thinking options: models.dev's, with
-        the protocol settings' own `thinking_options` replacing any of the same type."""
+    def thinking_options(self, provider_id: str, model_id: str, protocol: Protocol) -> tuple[bool, list[ThinkingOption]]:
+        """Whether the model reasons over `protocol`, and its thinking options: its own, with the
+        protocol settings' own `thinking_options` replacing any of the same type."""
         model = self.model_info(provider_id, model_id)
-        added = self.protocol_settings(provider_id, protocol).thinking_options or []
-        options = {option.type: option for option in model.reasoning_options or []}
-        options.update({option.type: ReasoningOption.model_validate(option.model_dump()) for option in added})
+        added = self.provider(provider_id).config.protocols[protocol].thinking_options
+        options = {option.type: option for option in model.reasoning_options}
+        options.update({option.type: option for option in added})
         return model.reasoning or bool(added), list(options.values())
 
     def base_url(self, provider_id: str, model_id: str, protocol: Protocol) -> str:
         """The API URL for a model over `protocol`: the protocol settings' own, else models.dev's."""
-        settings = self.protocol_settings(provider_id, protocol)
+        provider = self.provider(provider_id)
+        settings = provider.config.protocols[protocol]
         if settings.base_url is not None:
             return str(settings.base_url)
-        info = self.provider_info(provider_id)
+        info = provider.data.provider
         model = self.model_info(provider_id, model_id)
         candidates = [(model.provider.npm, model.provider.api)] if model.provider and model.provider.npm else []
         candidates.append((info.npm, info.api))
@@ -463,154 +318,114 @@ class Catalog:
             if "${" in api:
                 raise CatalogError(
                     f"models.dev's URL for {provider_id} has placeholders ({api}); "
-                    f"set protocols.{protocol}.base_url in a local catalog file"
+                    f"set protocols.{protocol}.base_url in providers/{provider_id}.yaml"
                 )
             # models.dev gives the AI SDK's base URL; the Anthropic SDK adds /v1 itself.
             return api.removesuffix("/").removesuffix("/v1") if protocol == "anthropic-messages" else api
-        raise CatalogError(f"models.dev gives no {protocol} URL for {provider_id}; set protocols.{protocol}.base_url")
+        raise CatalogError(
+            f"models.dev gives no {protocol} URL for {provider_id}; set protocols.{protocol}.base_url in "
+            f"providers/{provider_id}.yaml"
+        )
 
     def resolve(
         self,
         provider: str,
         model: str,
-        *,
         protocol: Protocol | None = None,
         thinking: ThinkingLevel | None = None,
-        overrides: StreamOverrides | None = None,
+        overrides: Mapping[str, JsonValue] | None = None,
     ) -> Resolution:
-        """How `model` would build `provider`'s `model`: the protocol and why, how thinking was
-        mapped, and the settings, with the API key as its reference. Nothing is streamed."""
-        return self.model(provider, model, protocol=protocol, thinking=thinking, overrides=overrides).resolution
+        """What `model` would build for these arguments, without building it: the streamer and its
+        arguments in full (the API key masked), the protocol and why, how thinking was mapped."""
+        return self._resolve(provider, model, protocol, thinking, overrides)[0]
 
     def model(
         self,
         provider: str,
         model: str,
-        *,
         protocol: Protocol | None = None,
         thinking: ThinkingLevel | None = None,
-        overrides: StreamOverrides | None = None,
-        client: model_stream.Client | None = None,
-    ) -> "CatalogModel":
-        """Build `provider`'s `model`. Settings are layered: the URL, the protocol's settings, the
-        thinking level, then `overrides`. The result is checked as the protocol's own config now,
-        so mistakes (or an unset API key) fail here. `client` is a pre-built SDK client (tests)."""
-        model_info = self.model_info(provider, model)
-        config = self.provider_config(provider)
-        chosen, reason = self.choose_protocol(provider, model, protocol)
-        settings = config.protocols[chosen]
-        overrides = overrides or StreamOverrides()
-        if overrides.caching is not None and chosen != "anthropic-messages":
-            raise CatalogError(f"caching applies to anthropic-messages only, not {chosen}")
+        overrides: Mapping[str, JsonValue] | None = None,
+    ) -> NeutralStreamer:
+        """`provider`'s `model` as a neutral model: the protocol's streamer, with the provider's
+        settings, the thinking level's, then `overrides`. The arguments are checked against the
+        streamer factory's signature now, so a mistake fails here."""
+        resolution, arguments, chosen = self._resolve(provider, model, protocol, thinking, overrides)
+        key = self._api_keys.get(provider)
+        if key is None:
+            raise CatalogError(
+                f"no API key for {provider}: give it in the catalog's api_keys ({provider}: !secret NAME)"
+            )
+        name, build = STREAMERS[chosen]
+        try:
+            streamer = build(api_key=key, **arguments)
+        except ValidationError as exc:
+            raise CatalogError(f"{provider}/{model} over {chosen}: {name}'s arguments are invalid: {exc}") from exc
+        return neutral_streamer(streamer)
 
-        client_settings: dict[str, JsonValue] = {
-            "base_url": self.base_url(provider, model, chosen),
-            "api_key": settings.api_key or config.api_key,
-            **(settings.client.model_dump(exclude_none=True) if settings.client else {}),
+    def _resolve(
+        self,
+        provider_id: str,
+        model_id: str,
+        protocol: Protocol | None,
+        thinking: ThinkingLevel | None,
+        overrides: Mapping[str, JsonValue] | None,
+    ) -> tuple[Resolution, JsonObject, Protocol]:
+        try:
+            changes = no_reserved_arguments(dict(overrides or {}))
+        except ValueError as exc:
+            raise CatalogError(f"overrides: {exc}") from exc
+        provider = self.provider(provider_id)
+        chosen, reason = self.choose_protocol(provider_id, model_id, protocol)
+        settings = provider.config.protocols[chosen]
+        arguments: JsonObject = {
+            "base_url": self.base_url(provider_id, model_id, chosen),
+            "model": model_id,
+            **copy.deepcopy(settings.settings),
         }
-        request: dict[str, JsonValue] = {"model": model, **copy.deepcopy(settings.request or {})}
-        max_tokens = overrides.request.get("max_tokens", request.get("max_tokens"))
-        reasons, options = self.thinking_options(provider, model, chosen)
+        max_tokens = changes.get("max_tokens", arguments.get("max_tokens"))
+        reasons, options = self.thinking_options(provider_id, model_id, chosen)
         patch, choice = resolve_thinking(
             thinking,
-            model_id=model,
+            model_id=model_id,
             reasoning=reasons,
             options=options,
             settings=settings.thinking or ThinkingSettings(),
-            budgets=self.local.budget_tokens,
+            budgets=self.budgets,
             max_tokens=max_tokens if isinstance(max_tokens, int) else None,
         )
-        request = _deep_merge(request, patch)
-        client_settings = _deep_merge(client_settings, overrides.client)
-        request = _deep_merge(request, overrides.request)
-
+        arguments = _deep_merge(_deep_merge(arguments, patch), changes)
+        shown: JsonObject = {
+            "base_url": arguments["base_url"],
+            "api_key": MASKED if provider_id in self._api_keys else None,
+            **{key: value for key, value in arguments.items() if key != "base_url"},
+        }
         resolution = Resolution(
-            provider=provider,
-            model=model,
+            provider=provider_id,
+            model=model_id,
             protocol=chosen,
             protocol_reason=reason,
             thinking=choice,
-            client=client_settings,
-            request=request,
-            caching=overrides.caching or settings.caching,
+            streamer=STREAMERS[chosen][0],
+            arguments=shown,
         )
-        where = f"{provider}/{model} over {chosen}"
-        try:
-            model_config = ModelConfig(
-                protocol=chosen, client=client_settings, request=request, caching=resolution.caching
-            )
-            built = model_stream.build_model(model_config, client=client)
-        except (ValidationError, model_stream.ModelStreamError) as exc:
-            raise CatalogError(f"{where}: the built model settings are invalid: {exc}") from exc
-        return CatalogModel(resolution=resolution, supports_tools=model_info.tool_call, built=built)
-
-
-@dataclass(frozen=True)
-class CatalogModel:
-    """A model built from the catalog: it streams any conversation as model-stream's neutral
-    events, with the settings `resolution` describes. Wrap `stream(...)` in contextlib.aclosing."""
-
-    resolution: Resolution
-    supports_tools: bool
-    built: model_stream.ConfigModel
-
-    @property
-    def settings(self) -> ModelConfig:
-        """The model-stream model component this model is: settings without a conversation."""
-        return self.built.config
-
-    def stream_config(
-        self,
-        *,
-        system_message: str | None,
-        messages: Sequence[model_stream.ConversationMessage],
-        tools: Sequence[Tool] = (),
-    ) -> StreamConfig:
-        """The model-stream StreamConfig for one turn, checked against its protocol."""
-        where = f"{self.resolution.provider}/{self.resolution.model}"
-        if tools and not self.supports_tools:
-            raise CatalogError(f"{where} does not support tool calls (models.dev tool_call: false)")
-        try:
-            config = self.built.stream_config(system_message=system_message, messages=messages, tools=tools)
-            model_stream.prepare(config)
-        except model_stream.ModelStreamError as exc:
-            raise CatalogError(f"{where} over {self.resolution.protocol}: {exc}") from exc
-        return config
-
-    def stream(
-        self,
-        *,
-        system_message: str | None,
-        messages: Sequence[model_stream.ConversationMessage],
-        tools: Sequence[Tool] = (),
-    ) -> AsyncGenerator[StreamEvent]:
-        """Stream one turn as model-stream's neutral events."""
-        config = self.stream_config(system_message=system_message, messages=messages, tools=tools)
-        return model_stream.stream(config, client=self.built.client)
-
+        return resolution, arguments, chosen
 
 
 # --- Factories -----------------------------------------------------------------------------
 
-Model = Callable[..., AsyncGenerator[StreamEvent]]
-"""A model: streams one turn when called as `model(system_message=..., messages=..., tools=...)`."""
-
 
 def catalog(
-    snapshot_dir: Annotated[
-        AbsolutePath, Field(description="The folder holding models.dev's snapshot, as written by update().")
-    ],
-    providers: Annotated[
-        dict[str, ProviderOverride], Field(description="By provider id: changes to merge, or a new provider.")
+    api_keys: Annotated[
+        dict[str, SecretStr],
+        Field(description="API keys by provider id, each given with !secret NAME; only providers you'll build models for."),
     ] = {},  # noqa: B006  # validated into a fresh dict for each component
-    models: Annotated[
-        dict[str, dict[str, ModelEntry]], Field(description="By provider id, then model id: models to add or correct.")
-    ] = {},  # noqa: B006
-    budget_tokens: Annotated[BudgetTokens, Field(description="Token budgets for the shared scale.")] = BudgetTokens(),
+    budget_tokens: Annotated[
+        BudgetTokens, Field(description="Token budgets per thinking level, for protocols whose thinking is a budget.")
+    ] = BudgetTokens(),
 ) -> Catalog:
-    """The catalog: models.dev's snapshot in `snapshot_dir` and the built-in providers, with these
-    changes applied over them."""
-    return load_catalog(snapshot_dir, CatalogFile(providers=providers, models=models, budget_tokens=budget_tokens))
+    """The catalog: the providers that ship with the package, and the keys to use them with."""
+    return Catalog(shipped_providers(), api_keys=api_keys, budgets=budget_tokens)
 
 
 def model(
@@ -624,12 +439,15 @@ def model(
         ThinkingLevel | None,
         Field(description="Thinking level, mapped to the nearest the model supports. Omit to send nothing."),
     ] = None,
-    overrides: Annotated[StreamOverrides, Field(description="Settings applied last.")] = StreamOverrides(),
-) -> Model:
-    """A model from the catalog: streams one turn of any conversation when called. Settings are
-    layered: the provider's, the protocol's, the thinking level's, then `overrides`; they are
-    checked now, so a mistake (or an unset API key) fails when the component is built."""
-    return catalog.model(provider, model, protocol=protocol, thinking=thinking, overrides=overrides).stream
+    overrides: Annotated[
+        dict[str, JsonValue],
+        Field(description="Streamer arguments applied last, over the provider's and the thinking level's."),
+    ] = {},  # noqa: B006
+) -> NeutralStreamer:
+    """A model from the catalog: streams one turn of any conversation when called. Its arguments
+    are checked now, so a mistake (or a missing key) fails when the component is built."""
+    return catalog.model(provider, model, protocol=protocol, thinking=thinking, overrides=overrides)
+
 
 # --- Thinking ------------------------------------------------------------------------------
 
@@ -639,19 +457,19 @@ def resolve_thinking(
     *,
     model_id: str,
     reasoning: bool,
-    options: Sequence[ReasoningOption],
+    options: Sequence[ThinkingOption],
     settings: ThinkingSettings,
     budgets: BudgetTokens,
     max_tokens: int | None = None,
-) -> tuple[dict[str, JsonValue], ThinkingChoice | None]:
-    """Map a level on the shared scale to request settings: the nearest effort value (ties round
+) -> tuple[JsonObject, ThinkingChoice | None]:
+    """Map a level on the shared scale to streamer arguments: the nearest effort value (ties round
     up), a toggle, or a token budget, as the model's options and the protocol's settings allow.
-    Returns the patch to merge into the request and a description of the choice."""
+    Returns the patch to merge into the arguments and a description of the choice."""
     if level is None:
         return {}, None
     notes: list[str] = []
 
-    def nothing(note: str) -> tuple[dict[str, JsonValue], ThinkingChoice]:
+    def nothing(note: str) -> tuple[JsonObject, ThinkingChoice]:
         return {}, ThinkingChoice(requested=level, applied=None, notes=[*notes, note])
 
     if not reasoning:
@@ -670,7 +488,7 @@ def resolve_thinking(
             notes.append(f"the protocol settings have no way to send {kind} thinking")
     effort_values = [value for value in THINKING_LEVELS if effort is not None and value in effort.values]
 
-    patch: dict[str, JsonValue] = {}
+    patch: JsonObject = {}
     applied: list[str] = []
     budget_level: ThinkingLevel = "minimal" if level == "none" else level
 
@@ -743,14 +561,14 @@ def _nearest(level: ThinkingLevel, candidates: Sequence[ThinkingLevel]) -> Think
 # --- Helpers -------------------------------------------------------------------------------
 
 
-def _deep_merge(base: Mapping[str, JsonValue], changes: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+def _deep_merge(base: Mapping[str, JsonValue], changes: Mapping[str, JsonValue]) -> JsonObject:
     """`base` with `changes` applied: mappings merge key by key, anything else replaces."""
     merged = copy.deepcopy(dict(base))
     _merge_into(merged, changes)
     return merged
 
 
-def _merge_into(target: dict[str, JsonValue], changes: Mapping[str, JsonValue]) -> None:
+def _merge_into(target: JsonObject, changes: Mapping[str, JsonValue]) -> None:
     for key, value in changes.items():
         current = target.get(key)
         if isinstance(current, dict) and isinstance(value, dict):

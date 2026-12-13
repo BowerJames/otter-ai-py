@@ -2,7 +2,7 @@
 
 These belong to the loop, not to whoever provides models and tools. A model provider needs
 nothing from here: anything callable with these arguments is a Model, such as an async
-generator function, a bound method (model-stream's `build_model(config).stream`) or a partial.
+generator function, a callable object (model-stream's `neutral_streamer(...)`) or a partial.
 The loop only calls it, so a model needs no object around it. A tool provider builds its tools
 however it likes, as closures over its own context, settings or clients, and only has to present
 them like this: a definition the model sees, and a call on the model's arguments that returns a

@@ -1,18 +1,16 @@
-"""The package's output contract: what the catalog reports about the streams it builds.
+"""The package's output contract: what the catalog reports about the models it builds.
 
-The stream itself yields model-stream's neutral events (otter_model_stream.events). Before
-them, `Catalog.resolve` gives a Resolution: what would be built, over which protocol and why,
-and how the requested thinking level was mapped. `update` reports an UpdateSummary.
+A model built from the catalog yields model-stream's neutral events (otter_model_stream.events).
+Before building one, `Catalog.resolve` gives a Resolution: what would be built, over which
+protocol and why, and how the requested thinking level was mapped. `Catalog.models` lists a
+provider's models as ModelSummary objects.
 """
 
-from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from otter_model_stream.config import Caching
-
-__all__ = ["Resolution", "ThinkingChoice", "UpdateSummary"]
+__all__ = ["ModelSummary", "Resolution", "ThinkingChoice"]
 
 
 class _Output(BaseModel):
@@ -23,15 +21,12 @@ class ThinkingChoice(_Output):
     """How a requested thinking level was mapped onto what the model offers."""
 
     requested: str = Field(description="The level asked for, on the shared scale.")
-    applied: str | None = Field(
-        description="What is sent, e.g. `effort: high` or `toggle off`; null if nothing."
-    )
+    applied: str | None = Field(description="What is sent, e.g. `effort: high` or `toggle off`; null if nothing.")
     notes: list[str] = Field(default_factory=list, description="Why the result differs from the request, if it does.")
 
 
 class Resolution(_Output):
-    """What the catalog built: the settings of a model-stream config, without the conversation.
-    The API key appears as its reference."""
+    """What the catalog would build: a protocol streamer with these arguments, made a neutral model."""
 
     type: Literal["resolution"] = "resolution"
     provider: str
@@ -39,19 +34,25 @@ class Resolution(_Output):
     protocol: str
     protocol_reason: str = Field(description="Why this protocol: asked for, models.dev's, or the only one configured.")
     thinking: ThinkingChoice | None = Field(default=None, description="Null when no thinking level was given.")
-    client: dict[str, JsonValue] = Field(description="The protocol's client settings.")
-    request: dict[str, JsonValue] = Field(description="The protocol's request settings, without the conversation.")
-    caching: Caching | None = Field(default=None, description="Cache breakpoints (anthropic-messages only).")
+    streamer: str = Field(description="The protocol streamer's factory, as a component names it.")
+    arguments: dict[str, JsonValue] = Field(
+        description="The streamer's arguments in full; the API key masked, or null when the catalog has none."
+    )
 
 
-class UpdateSummary(_Output):
-    """The result of `update`: the snapshot now in use, and what changed in it."""
+class ModelSummary(_Output):
+    """One of a provider's models: what it supports, and where its data came from."""
 
-    source: str
-    modified: bool = Field(description="False when models.dev reported no change since the last fetch.")
-    fetched_at: datetime = Field(description="When the snapshot in use was downloaded.")
-    providers: int
-    models: int
-    added: list[str] = Field(default_factory=list, description="New models, as provider/model.")
-    removed: list[str] = Field(default_factory=list, description="Models no longer listed.")
-    deprecated: list[str] = Field(default_factory=list, description="Models newly marked deprecated.")
+    type: Literal["model"] = "model"
+    provider: str
+    id: str
+    name: str
+    source: str = Field(description="models.dev, the provider file, or models.dev corrected by the provider file.")
+    protocol: str | None = Field(description="The protocol used when none is asked for; null if one must be chosen.")
+    protocols: list[str] = Field(description="Every protocol the catalog can use it over.")
+    reasoning: bool
+    thinking_options: list[dict[str, JsonValue]] = Field(description="Its thinking options, as models.dev gives them.")
+    tool_call: bool
+    context: int | None = Field(description="Context window, in tokens.")
+    output: int | None = Field(description="Most tokens one turn can generate.")
+    deprecated: bool

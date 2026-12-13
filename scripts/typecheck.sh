@@ -9,6 +9,6 @@ for pkg in packages/*/; do
     echo "==> mypy ${pkg}"
     uv run mypy "${pkg}src" "${pkg}tests" || status=1
 done
-echo "==> mypy conftest.py tests"
-uv run mypy conftest.py tests || status=1
+echo "==> mypy conftest.py tests scripts"
+uv run mypy conftest.py tests scripts/*.py || status=1
 exit "$status"

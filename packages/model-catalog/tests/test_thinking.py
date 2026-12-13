@@ -3,9 +3,9 @@ from typing import Any
 import pytest
 from pydantic import JsonValue
 
-from otter_model_catalog.config import BudgetTokens, ThinkingSettings, ToggleSettings
+from otter_model_catalog.config import BudgetTokens, ThinkingOption, ThinkingSettings, ToggleSettings
 from otter_model_catalog.events import ThinkingChoice
-from otter_model_catalog.service import ReasoningOption, resolve_thinking
+from otter_model_catalog.service import resolve_thinking
 
 CHAT = ThinkingSettings(
     effort={"reasoning_effort": "${effort}"},
@@ -43,7 +43,7 @@ def resolve(
         level,
         model_id="m",
         reasoning=reasoning,
-        options=[ReasoningOption.model_validate(option) for option in options],
+        options=[ThinkingOption.model_validate(option) for option in options],
         settings=settings,
         budgets=budgets or BudgetTokens(),
         max_tokens=max_tokens,

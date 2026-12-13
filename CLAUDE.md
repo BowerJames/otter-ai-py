@@ -20,6 +20,7 @@ uv run pytest                            # all tests (asyncio auto mode)
 uv run otter-dev run COMPONENT -a ACTION -a ACTION   # build COMPONENT once, apply the actions in order
 uv run otter-dev root                    # print the local root directory and its source
 uv run otter-dev runs list               # run files, newest first (--component, --status, --last N)
+uv run scripts/generate_catalog.py       # regenerate model-catalog's models/<id>.json from models.dev
 uv run otter-dev runs clean --older-than 7d -y   # remove runs (--keep N, --status, --all, --dry-run)
 ```
 
@@ -33,7 +34,6 @@ local/
 ├── components/<a>/<b>/<c>.yaml   component files, referenced as a:b:c (any folders you like)
 ├── actions/<a>/<b>.yaml          action files, referenced as a:b
 ├── scratch/<module>.py           code runs need but the framework doesn't ship, imported as scratch.<module>
-├── data/<package>/       fetched or generated files (model-catalog's models.dev snapshot); never edited
 └── runs/<uuid>.jsonl     otter-dev's run files
 ```
 
@@ -43,8 +43,7 @@ local/
   replay fixed events with no key or network), `tools.py` (`add_tool`) and `hooks.py`
   (`block_big_numbers`, `label_result`). Scratch code is importable only under otter-dev; no
   package or test may import it.
-- Components and actions are written by hand, data by package code; only `otter-dev runs clean`
-  removes runs.
+- Components and actions are written by hand; only `otter-dev runs clean` removes runs.
 
 ## Components and actions
 
@@ -107,8 +106,8 @@ def agent(
   parameters, each `Annotated[..., Field(description=...)]`, typed with ordinary hints. A config
   model may be a parameter's type. They import nothing from otter-dev; the signature is the
   interface.
-- Everything a factory needs comes through its parameters (model-catalog's `catalog` takes the
-  snapshot folder as `snapshot_dir`), never from the working folder or the environment.
+- Everything a factory needs comes through its parameters (model-catalog's `catalog` takes API keys
+  as `api_keys: {provider: !secret NAME}`), never from the working folder or the environment.
 - Check that what you are given fits your interface when you build (agent-loop checks the model
   is callable), with an `OtterError` that says what was wrong.
 - A factory may be async. Instances may have `aclose()`/`close()`; otter-dev calls it at the end.
@@ -160,10 +159,10 @@ packages/
 │              `anthropic_messages_streamer` builds a model (messages in the protocol's own shape)
 ├── model-stream/  otter-model-stream  one turn through any protocol, with the conversation and
 │              events in one neutral shape; `neutral_streamer` adapts a protocol package's streamer
-│              (`streamer: !ref ...`) into a model; `model` builds one from protocol settings
-├── model-catalog/  otter-model-catalog  models from models.dev data by provider, model, protocol and
-│              thinking level (`catalog`, `model` factories; `update` fetches the snapshot);
-│              the reference for package data (built-in providers/)
+│              (`streamer: !ref ...`) into a model
+├── model-catalog/  otter-model-catalog  models chosen by provider, model, protocol and thinking
+│              level (`catalog`, `model`): a protocol streamer built from shipped provider data, made
+│              neutral; the reference for package data (providers/ by hand, models/ generated)
 ├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; owns the Model,
 │              Tool and HookBus interfaces (interfaces.py); `agent` builds an Agent (`run(messages)`)
 └── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
@@ -215,12 +214,13 @@ match the Protocols structurally and never import the consumer.
 
 A package may import another package's `config`, `events`, `interfaces` and `service`. Declare it
 as a workspace dependency. Build on the other package's models rather than copying them.
-Composition across packages normally happens in components (`model: !ref models:catalog:glm-chat`),
+Composition across packages normally happens in components (`model: !ref model_catalog:model:glm-chat-low`),
 not imports.
 
-Data that ships with a package (like model-catalog's built-in `providers/*.yaml`) lives inside
-`src/otter_<name>/`, is tracked, and has a test that loads every file. Local components may layer
-over it, but never replace it silently: show where values came from.
+Data that ships with a package lives inside `src/otter_<name>/`, is tracked, and has a test that
+loads every file. model-catalog ships two kinds per provider: `providers/<id>.yaml`, written by
+hand, and `models/<id>.json`, generated from models.dev by `scripts/generate_catalog.py` and never
+edited (correct models.dev in the YAML's `models:` section). Show where values came from.
 
 ## External APIs (see packages/chat-completions)
 

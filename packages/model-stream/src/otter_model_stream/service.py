@@ -1,65 +1,38 @@
-"""Stream one turn through the config's protocol, as neutral events. Async and CLI-free.
+"""Models over the protocol packages, with the conversation and events in one neutral shape.
+Async and CLI-free.
 
-    async with contextlib.aclosing(stream(config)) as events:
-        async for event in events:
-            ...
-
-`build_model(model_config)` gives a model that streams turns of any conversation, so code that
-runs conversations never needs to know which protocol or settings are behind it:
-
-    model = build_model(model_config)
-    async with contextlib.aclosing(model.stream(system_message=..., messages=..., tools=...)) as events:
-        ...
-
-The interface such code expects is its own to declare; this package only provides models that
-fit it. Agent-loop's `Model` is a callable, so the `model` factory (a component
-`component: otter_model_stream:model`) builds the bound `build_model(config).stream`.
-
-Each protocol has an adapter with two halves: `prepare` turns the neutral conversation into the
-protocol package's own StreamConfig (checked there), and the protocol's events are turned into
-neutral ones as they arrive. The protocol packages do the actual streaming.
-
-`neutral_streamer(streamer)` does the same for a protocol package's own streamer, built as a
-component of its own:
+`neutral_streamer(streamer)` adapts a protocol package's own streamer, built as a component of
+its own, into a model:
 
     component: otter_model_stream:neutral_streamer
     config:
       streamer: !ref chat_completions:streamer:glm    # or an anthropic-messages streamer
 
-Called like any model, it turns the neutral conversation and tools into the streamer's protocol,
-and the streamer's events back into neutral ones.
+Called like any model, `model(system_message=..., messages=..., tools=...)`, it turns the neutral
+conversation and tools into the streamer's protocol, and the streamer's events back into neutral
+ones; wrap the call in contextlib.aclosing. The interface code that runs conversations expects is
+its own to declare (agent-loop's `Model` is a callable); this package only provides models that fit it.
 """
 
 import json
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated
 
-from anthropic import AsyncAnthropic
-from openai import AsyncOpenAI
 from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 import otter_anthropic_messages.events as am_events
-import otter_anthropic_messages.service as am_service
 import otter_chat_completions.events as cc_events
-import otter_chat_completions.service as cc_service
 from otter_anthropic_messages.config import Message as AnthropicMessage
-from otter_anthropic_messages.config import StreamConfig as AnthropicStreamConfig
 from otter_anthropic_messages.config import Tool as AnthropicTool
 from otter_anthropic_messages.service import AnthropicMessagesStreamer
 from otter_chat_completions.config import Message as ChatMessage
-from otter_chat_completions.config import StreamConfig as ChatStreamConfig
 from otter_chat_completions.config import Tool as ChatTool
 from otter_chat_completions.service import ChatCompletionsStreamer
 from otter_core.errors import OtterError
-from otter_model_stream.config import Protocol as ProtocolName
 from otter_model_stream.config import (
     AssistantMessage,
-    Caching,
-    ModelConfig,
     ReasoningBlock,
-    StreamConfig,
     TextBlock,
     Tool,
     ToolCallBlock,
@@ -84,108 +57,22 @@ from otter_model_stream.events import (
 )
 
 __all__ = [
-    "Client",
-    "ConfigModel",
     "ConversationMessage",
     "ModelStreamError",
     "NeutralStreamer",
-    "PreparedConfig",
-    "build_model",
+    "ProtocolStreamer",
     "neutral_streamer",
-    "prepare",
-    "stream",
 ]
-
-PreparedConfig = ChatStreamConfig | AnthropicStreamConfig
-"""A protocol package's own StreamConfig, ready for its service."""
-
-Client = AsyncOpenAI | AsyncAnthropic
-"""A pre-built SDK client for one of the protocols, for callers (and tests) that bring their own."""
-
-RESERVED_REQUEST_KEYS = {
-    "chat-completions": {"messages", "tools"},
-    "anthropic-messages": {"messages", "tools", "system", "cache_control"},
-}
 
 JsonObject = dict[str, JsonValue]
 
 
 class ModelStreamError(OtterError):
-    """The neutral config can't be expressed in its protocol, or the protocol's settings are invalid."""
+    """The neutral conversation can't be expressed in the streamer's protocol."""
 
 
 ConversationMessage = UserMessage | AssistantMessage | ToolMessage
 """A message of the neutral conversation."""
-
-
-@dataclass(frozen=True)
-class ConfigModel:
-    """The model a ModelConfig describes. Build it with `build_model`, which checks its settings.
-    `stream(...)` streams one turn of a conversation; wrap the result in contextlib.aclosing."""
-
-    config: ModelConfig
-    client: Client | None = None
-
-    def stream_config(
-        self,
-        *,
-        system_message: str | None,
-        messages: Sequence[ConversationMessage],
-        tools: Sequence[Tool] = (),
-    ) -> StreamConfig:
-        """The StreamConfig for one turn: this model, plus the conversation."""
-        try:
-            return StreamConfig.model_validate(
-                {
-                    "model": self.config.model_dump(),
-                    "system_message": system_message,
-                    "messages": list(messages),
-                    "tools": list(tools),
-                }
-            )
-        except ValidationError as exc:
-            raise ModelStreamError(f"invalid conversation: {exc}") from exc
-
-    def stream(
-        self,
-        *,
-        system_message: str | None,
-        messages: Sequence[ConversationMessage],
-        tools: Sequence[Tool] = (),
-    ) -> AsyncGenerator[StreamEvent]:
-        config = self.stream_config(system_message=system_message, messages=messages, tools=tools)
-        return stream(config, client=self.client)
-
-
-def build_model(config: ModelConfig, *, client: Client | None = None) -> ConfigModel:
-    """The model `config` describes. Its settings are checked against the protocol's own config
-    now, so a mistake (or an unset API key) fails here rather than on the first turn."""
-    model = ConfigModel(config, client)
-    prepare(model.stream_config(system_message=None, messages=[UserMessage(role="user", content="(settings check)")]))
-    return model
-
-
-
-def model(
-    protocol: Annotated[ProtocolName, Field(description="The protocol to use, named after its package.")],
-    client: Annotated[
-        dict[str, JsonValue],
-        Field(description="The protocol's ClientConfig: base_url, api_key (an ${ENV_VAR} reference), timeout, max_retries."),
-    ],
-    request: Annotated[
-        dict[str, JsonValue],
-        Field(description="The protocol's RequestConfig without the conversation (no system, messages or tools)."),
-    ],
-    caching: Annotated[Caching | None, Field(description="Prompt-cache breakpoints (anthropic-messages only).")] = None,
-) -> Callable[..., AsyncGenerator[StreamEvent]]:
-    """A model: streams one turn of any conversation through `protocol` with these settings, when
-    called as `model(system_message=..., messages=..., tools=...)`. The settings are checked
-    against the protocol's own config now, so a mistake (or an unset API key) fails here."""
-    try:
-        config = ModelConfig(protocol=protocol, client=client, request=request, caching=caching)
-    except ValidationError as exc:
-        raise ModelStreamError(f"the model settings are invalid: {exc}") from exc
-    return build_model(config).stream
 
 
 ProtocolStreamer = ChatCompletionsStreamer | AnthropicMessagesStreamer
@@ -255,47 +142,6 @@ def _convert[T](adapter: TypeAdapter[list[T]], value: list[JsonValue], what: str
         raise ModelStreamError(f"the conversation can't be expressed as {what}: {exc}") from exc
 
 
-def prepare(config: StreamConfig) -> PreparedConfig:
-    """The protocol package's StreamConfig for `config`, checked by that package's own models.
-    """
-    settings = config.model
-    if reserved := sorted(RESERVED_REQUEST_KEYS[settings.protocol] & settings.request.keys()):
-        raise ModelStreamError(
-            f"request sets {', '.join(reserved)}; for {settings.protocol} these come from system_message, messages, "
-            "tools and caching"
-        )
-    try:
-        if settings.protocol == "chat-completions":
-            return ChatStreamConfig.model_validate(_chat_config(config, settings))
-        return AnthropicStreamConfig.model_validate(_anthropic_config(config, settings))
-    except ValidationError as exc:
-        raise ModelStreamError(f"the {settings.protocol} settings are invalid: {exc}") from exc
-
-
-async def stream(
-    config: StreamConfig, *, client: Client | None = None
-) -> AsyncGenerator[StreamEvent]:
-    """Stream the turn `config` describes, as neutral events.
-
-    Pass `client` to use a pre-built SDK client for the config's protocol (tests do, to replay
-    recorded streams); otherwise the protocol package builds one and closes it when done.
-    """
-    prepared = prepare(config)
-    if isinstance(prepared, ChatStreamConfig):
-        if client is not None and not isinstance(client, AsyncOpenAI):
-            raise TypeError("chat-completions needs an AsyncOpenAI client")
-        async with aclosing(cc_service.stream(prepared, client=client)) as chat_events:
-            async for chat_event in chat_events:
-                if (event := _from_chat(chat_event)) is not None:
-                    yield event
-    else:
-        if client is not None and not isinstance(client, AsyncAnthropic):
-            raise TypeError("anthropic-messages needs an AsyncAnthropic client")
-        async with aclosing(am_service.stream(prepared, client=client)) as anthropic_events:
-            async for anthropic_event in anthropic_events:
-                yield _from_anthropic(anthropic_event)
-
-
 # --- chat-completions ------------------------------------------------------------------------
 
 CHAT_FINISH: dict[str, FinishReason] = {
@@ -305,17 +151,6 @@ CHAT_FINISH: dict[str, FinishReason] = {
     "length": "length",
     "content_filter": "refusal",
 }
-
-
-def _chat_config(config: StreamConfig, settings: ModelConfig) -> JsonObject:
-    messages: list[JsonValue] = []
-    if config.system_message is not None:
-        messages.append({"role": "system", "content": config.system_message})
-    messages.extend(_chat_messages(config.messages))
-    request: JsonObject = {**settings.request, "messages": messages}
-    if config.tools:
-        request["tools"] = _chat_tools(config.tools)
-    return {"client": settings.client, "request": request}
 
 
 def _chat_messages(conversation: Sequence[ConversationMessage]) -> list[JsonValue]:
@@ -409,25 +244,6 @@ ANTHROPIC_FINISH: dict[str, FinishReason] = {
 }
 
 
-def _anthropic_config(config: StreamConfig, settings: ModelConfig) -> JsonObject:
-    caching = settings.caching or Caching()
-    tools = _anthropic_tool_fields(config.tools)
-    request: JsonObject = {**settings.request, "messages": _anthropic_messages(config.messages)}
-    system_marker = _cache_control(caching.system)
-    if config.system_message is not None:
-        system: JsonObject = {"type": "text", "text": config.system_message}
-        if system_marker is not None:
-            system["cache_control"] = system_marker
-        request["system"] = [system]
-    elif system_marker is not None and tools:
-        tools[-1]["cache_control"] = system_marker
-    if tools:
-        request["tools"] = list[JsonValue](tools)
-    if (conversation_marker := _cache_control(caching.conversation)) is not None:
-        request["cache_control"] = conversation_marker
-    return {"client": settings.client, "request": request}
-
-
 def _anthropic_tool_fields(tools: Sequence[Tool]) -> list[JsonObject]:
     converted: list[JsonObject] = []
     for tool in tools:
@@ -490,10 +306,6 @@ def _input(call: ToolCallBlock) -> JsonValue:
     if not isinstance(parsed, dict):
         raise ModelStreamError(f"tool call {call.id!r}: arguments must be a JSON object for anthropic-messages")
     return parsed
-
-
-def _cache_control(ttl: Literal["none", "5m", "1h"]) -> JsonObject | None:
-    return None if ttl == "none" else {"type": "ephemeral", "ttl": ttl}
 
 
 def _from_anthropic(event: am_events.StreamEvent) -> StreamEvent:

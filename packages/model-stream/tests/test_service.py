@@ -8,12 +8,13 @@ import httpx2
 import pytest
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
+from pydantic import TypeAdapter
 
 from otter_anthropic_messages.config import RequestSettings as AnthropicSettings
 from otter_anthropic_messages.service import AnthropicMessagesStreamer
 from otter_chat_completions.config import RequestSettings as ChatSettings
 from otter_chat_completions.service import ChatCompletionsStreamer
-from otter_model_stream.config import AssistantMessage, StreamConfig, Tool, ToolMessage, UserMessage
+from otter_model_stream.config import AssistantMessage, Message as ConversationEntry, Tool, ToolMessage, UserMessage
 from otter_model_stream.events import (
     Finish,
     Message,
@@ -25,32 +26,25 @@ from otter_model_stream.events import (
     ToolCall,
     ToolCallDelta,
 )
-from otter_model_stream.service import ConversationMessage, NeutralStreamer, neutral_streamer, stream
+from otter_model_stream.service import ConversationMessage, ModelStreamError, NeutralStreamer, neutral_streamer
 
 FIXTURES = Path(__file__).parent / "fixtures"
 BASE_URL = "https://llm.test"
-CLIENT = {"base_url": BASE_URL, "api_key": "${MODEL_STREAM_TEST_KEY}"}
 WEATHER = {
     "name": "get_weather",
     "description": "Current weather for a city.",
     "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
 }
+TOOLS = [Tool.model_validate(WEATHER)]
+CALL = {"type": "tool_call", "id": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}
+HI: list[ConversationMessage] = [UserMessage(role="user", content="hi")]
+CONVERSATION_ADAPTER = TypeAdapter(list[ConversationEntry])
 
 Handler = Callable[[httpx2.Request], httpx2.Response]
 
 
-def chat_config(**fields: Any) -> StreamConfig:
-    return StreamConfig.model_validate(
-        {"model": {"protocol": "chat-completions", "client": CLIENT, "request": {"model": "m"}},
-         "messages": [{"role": "user", "content": "hi"}], **fields}
-    )
-
-
-def anthropic_config(**fields: Any) -> StreamConfig:
-    return StreamConfig.model_validate(
-        {"model": {"protocol": "anthropic-messages", "client": CLIENT, "request": {"model": "m", "max_tokens": 4000}},
-         "messages": [{"role": "user", "content": "hi"}], **fields}
-    )
+def conversation(*messages: dict[str, Any]) -> list[ConversationMessage]:
+    return list(CONVERSATION_ADAPTER.validate_python(list(messages)))
 
 
 def recorder(fixture: str, bodies: list[dict[str, Any]]) -> Handler:
@@ -75,8 +69,19 @@ def anthropic_client(handler: Handler) -> AsyncAnthropic:
     return AsyncAnthropic(base_url=BASE_URL, api_key="k", max_retries=0, http_client=http)
 
 
-async def collect(config: StreamConfig, client: AsyncOpenAI | AsyncAnthropic) -> list[StreamEvent]:
-    async with aclosing(stream(config, client=client)) as events:
+def chat_model(fixture: str, bodies: list[dict[str, Any]]) -> NeutralStreamer:
+    client = openai_client(recorder(fixture, bodies))
+    return neutral_streamer(ChatCompletionsStreamer(client, BASE_URL, ChatSettings(model="m")))
+
+
+def anthropic_model(fixture: str, bodies: list[dict[str, Any]]) -> NeutralStreamer:
+    client = anthropic_client(recorder(fixture, bodies))
+    return neutral_streamer(AnthropicMessagesStreamer(client, BASE_URL, AnthropicSettings(model="m", max_tokens=4000)))
+
+
+async def collect_turn(model: NeutralStreamer, **call: Any) -> list[StreamEvent]:
+    call.setdefault("system_message", None)
+    async with aclosing(model(**call)) as events:
         return [event async for event in events]
 
 
@@ -84,10 +89,12 @@ def of[T](events: list[StreamEvent], kind: type[T]) -> list[T]:
     return [event for event in events if isinstance(event, kind)]
 
 
+# --- protocol events become neutral events -----------------------------------------------
+
+
 async def test_chat_completions_stream_becomes_neutral_events() -> None:
     bodies: list[dict[str, Any]] = []
-    client = openai_client(recorder("zai_reasoning_text_tool_calls.sse", bodies))
-    events = await collect(chat_config(tools=[WEATHER]), client)
+    events = await collect_turn(chat_model("zai_reasoning_text_tool_calls.sse", bodies), messages=HI, tools=TOOLS)
 
     calls = of(events, ToolCall)
     assert len(calls) == 3 and all(isinstance(call.arguments, str) for call in calls)
@@ -108,7 +115,7 @@ async def test_chat_completions_stream_becomes_neutral_events() -> None:
 
 
 async def test_anthropic_stream_becomes_neutral_events() -> None:
-    events = await collect(anthropic_config(tools=[WEATHER]), anthropic_client(recorder("zai_tool_use.sse", [])))
+    events = await collect_turn(anthropic_model("zai_tool_use.sse", []), messages=HI, tools=TOOLS)
     calls = of(events, ToolCall)
     assert calls and all(isinstance(call.arguments, dict) for call in calls)
     assert of(events, ToolCallDelta)
@@ -118,7 +125,7 @@ async def test_anthropic_stream_becomes_neutral_events() -> None:
 
 
 async def test_anthropic_reasoning_keeps_its_signature() -> None:
-    events = await collect(anthropic_config(), anthropic_client(recorder("zai_thinking_text.sse", [])))
+    events = await collect_turn(anthropic_model("zai_thinking_text.sse", []), messages=HI)
     [message] = of(events, Message)
     [reasoning] = [block for block in message.message.content if isinstance(block, ReplyReasoning)]
     assert reasoning.protocol == "anthropic-messages" and reasoning.signature
@@ -126,7 +133,7 @@ async def test_anthropic_reasoning_keeps_its_signature() -> None:
 
 
 async def test_anthropic_usage_counts_the_whole_prompt() -> None:
-    events = await collect(anthropic_config(), anthropic_client(recorder("zai_cache_read.sse", [])))
+    events = await collect_turn(anthropic_model("zai_cache_read.sse", []), messages=HI)
     finish = events[-1]
     assert isinstance(finish, Finish) and finish.usage is not None
     assert finish.usage.cache_read_tokens == 4416
@@ -147,17 +154,17 @@ def _expected_anthropic(reply: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 @pytest.mark.parametrize(
-    ("make", "client", "fixture"),
+    ("make", "fixture"),
     [
-        (chat_config, openai_client, "zai_reasoning_text_tool_calls.sse"),
-        (anthropic_config, anthropic_client, "zai_thinking_text.sse"),
-        (anthropic_config, anthropic_client, "zai_tool_use.sse"),
+        (chat_model, "zai_reasoning_text_tool_calls.sse"),
+        (anthropic_model, "zai_thinking_text.sse"),
+        (anthropic_model, "zai_tool_use.sse"),
     ],
     ids=["chat-completions", "anthropic-thinking", "anthropic-tools"],
 )
-async def test_message_event_continues_the_conversation(make: Any, client: Any, fixture: str) -> None:
+async def test_message_event_continues_the_conversation(make: Any, fixture: str) -> None:
     """The message event is a valid assistant message, and goes back to its protocol unchanged."""
-    events = await collect(make(tools=[WEATHER]), client(recorder(fixture, [])))
+    events = await collect_turn(make(fixture, []), messages=HI, tools=TOOLS)
     [message] = of(events, Message)
     reply = message.message.model_dump(mode="json", exclude_none=True)
     assert isinstance(AssistantMessage.model_validate(reply), AssistantMessage)
@@ -168,11 +175,11 @@ async def test_message_event_continues_the_conversation(make: Any, client: Any, 
         if block["type"] == "tool_call"
     ]
     bodies: list[dict[str, Any]] = []
-    messages = [{"role": "user", "content": "hi"}, reply, *results]
-    await collect(make(tools=[WEATHER], messages=messages), client(recorder(fixture, bodies)))
+    messages = conversation({"role": "user", "content": "hi"}, reply, *results)
+    await collect_turn(make(fixture, bodies), messages=messages, tools=TOOLS)
 
     sent = bodies[0]["messages"]
-    if make is anthropic_config:
+    if make is anthropic_model:
         assert sent[1] == {"role": "assistant", "content": _expected_anthropic(reply)}
         if results:
             assert [block["tool_use_id"] for block in sent[2]["content"]] == [r["tool_call_id"] for r in results]
@@ -198,16 +205,81 @@ async def test_stopping_early_closes_the_http_response() -> None:
 
     http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler), event_hooks={"response": [remember]})
     client = AsyncAnthropic(base_url=BASE_URL, api_key="k", max_retries=0, http_client=http)
-    async with aclosing(stream(anthropic_config(), client=client)) as events:
+    model = neutral_streamer(AnthropicMessagesStreamer(client, BASE_URL, AnthropicSettings(model="m", max_tokens=4000)))
+    async with aclosing(model(system_message=None, messages=HI)) as events:
         async for event in events:
             assert isinstance(event, ReasoningDelta)
             break
     assert responses and responses[0].is_closed
 
 
-async def test_wrong_client_for_the_protocol_is_a_bug() -> None:
-    with pytest.raises(TypeError, match="AsyncOpenAI"):
-        await collect(chat_config(), anthropic_client(recorder("zai_tool_use.sse", [])))
+# --- the neutral conversation becomes each protocol's ------------------------------------
+
+
+async def test_chat_conversion() -> None:
+    bodies: list[dict[str, Any]] = []
+    messages = conversation(
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": [
+            {"type": "reasoning", "text": "plain", "protocol": "chat-completions"},
+            {"type": "reasoning", "text": "signed", "protocol": "anthropic-messages", "signature": "sig"},
+            {"type": "text", "text": "Checking."},
+            {**CALL, "arguments": '{"city":"Paris"}'},
+        ]},
+        {"role": "tool", "tool_call_id": "c1", "content": "14 C", "is_error": True},
+    )
+    await collect_turn(chat_model("zai_reasoning_text_tool_calls.sse", bodies), system_message="Be brief.", messages=messages)
+    sent = bodies[0]
+    assert [m["role"] for m in sent["messages"]] == ["system", "user", "assistant", "tool"]
+    assistant = sent["messages"][2]
+    assert assistant["reasoning_content"] == "plain"  # signed reasoning belongs to another protocol
+    assert assistant["content"] == "Checking."
+    assert assistant["tool_calls"][0]["function"]["arguments"] == '{"city":"Paris"}'
+    assert sent["messages"][3]["content"] == "Error: 14 C"
+
+
+async def test_anthropic_conversion_groups_results() -> None:
+    bodies: list[dict[str, Any]] = []
+    messages = conversation(
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": [
+            {"type": "reasoning", "text": "plain", "protocol": "chat-completions"},
+            {"type": "reasoning", "text": "signed", "protocol": "anthropic-messages", "signature": "sig"},
+            {"type": "reasoning", "protocol": "anthropic-messages", "encrypted": "blob"},
+            CALL,
+            {**CALL, "id": "c2", "arguments": '{"city": "Tokyo"}'},
+        ]},
+        {"role": "tool", "tool_call_id": "c1", "content": "14 C"},
+        {"role": "tool", "tool_call_id": "c2", "content": "22 C", "is_error": False},
+    )
+    await collect_turn(
+        anthropic_model("zai_tool_use.sse", bodies), messages=messages, tools=[Tool(name="get_weather")]
+    )
+    sent = bodies[0]
+    assert sent["tools"][0]["input_schema"] == {"type": "object", "properties": {}}
+    assistant, results = sent["messages"][1], sent["messages"][2]
+    assert [b["type"] for b in assistant["content"]] == ["thinking", "redacted_thinking", "tool_use", "tool_use"]
+    assert assistant["content"][3]["input"] == {"city": "Tokyo"}
+    assert results["role"] == "user"
+    assert [b["tool_use_id"] for b in results["content"]] == ["c1", "c2"]
+
+
+async def test_assistant_message_with_only_foreign_reasoning_is_dropped_for_anthropic() -> None:
+    bodies: list[dict[str, Any]] = []
+    messages = conversation(
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": [{"type": "reasoning", "text": "r", "protocol": "chat-completions"}]},
+        {"role": "user", "content": "again"},
+    )
+    await collect_turn(anthropic_model("zai_tool_use.sse", bodies), messages=messages)
+    assert [m["role"] for m in bodies[0]["messages"]] == ["user", "user"]
+
+
+@pytest.mark.parametrize(("arguments", "message"), [("{oops", "not valid JSON"), ("[1]", "must be a JSON object")])
+async def test_raw_arguments_must_be_a_json_object_for_anthropic(arguments: str, message: str) -> None:
+    messages = conversation({"role": "user", "content": "q"}, {"role": "assistant", "content": [{**CALL, "arguments": arguments}]})
+    with pytest.raises(ModelStreamError, match=message):
+        await collect_turn(anthropic_model("zai_tool_use.sse", []), messages=messages)
 
 
 # --- neutral_streamer -------------------------------------------------------------------
@@ -219,21 +291,6 @@ CONVERSATION: list[ConversationMessage] = [
     ),
     ToolMessage(role="tool", tool_call_id="c1", content="Sunny"),
 ]
-
-
-def chat_model(fixture: str, bodies: list[dict[str, Any]]) -> NeutralStreamer:
-    client = openai_client(recorder(fixture, bodies))
-    return neutral_streamer(ChatCompletionsStreamer(client, BASE_URL, ChatSettings(model="m")))
-
-
-def anthropic_model(fixture: str, bodies: list[dict[str, Any]]) -> NeutralStreamer:
-    client = anthropic_client(recorder(fixture, bodies))
-    return neutral_streamer(AnthropicMessagesStreamer(client, BASE_URL, AnthropicSettings(model="m", max_tokens=4000)))
-
-
-async def collect_turn(model: NeutralStreamer, **call: Any) -> list[StreamEvent]:
-    async with aclosing(model(**call)) as events:
-        return [event async for event in events]
 
 
 async def test_chat_completions_streamer_speaks_the_neutral_conversation() -> None:

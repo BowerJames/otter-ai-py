@@ -1,28 +1,34 @@
-"""The package's input contract: provider settings, the local catalog file, and catalog streams.
+"""The package's input contract: the provider data it ships, and the settings a model is chosen with.
 
-models.dev says what each model supports; a ProviderConfig says how to use a provider, with one
-section per protocol it speaks. Built-in ProviderConfigs ship in providers/<provider id>.yaml. A
-local CatalogFile (the settings given to `catalog()`) can change them, add providers, and add
-or correct models. StreamOverrides are the last layer of settings given to `model()`.
+Each provider the catalog knows ships two files in this package:
+
+- `providers/<id>.yaml`, a ProviderConfig written by hand: how to use the provider over each
+  protocol it speaks (the protocol streamer's arguments, how each kind of thinking is sent) and
+  any corrections to models.dev's data. models.dev can't say these; most were checked live.
+- `models/<id>.json`, a ProviderData generated from models.dev by `scripts/generate_catalog.py`:
+  what each model supports. Never edited by hand: regenerate it, and correct it in the YAML.
 """
 
-from typing import Annotated, Literal, Self
+from typing import Literal
 
-from pydantic import Field, HttpUrl, JsonValue, StringConstraints, field_validator, model_validator
+from pydantic import Field, HttpUrl, JsonValue, field_validator
 
-from otter_core.config import ENV_REFERENCE_PATTERN, BaseConfig
-from otter_model_stream.config import Caching, Protocol
+from otter_core.config import BaseConfig
+from otter_model_stream.config import Protocol
 
 __all__ = [
+    "RESERVED_ARGUMENTS",
     "THINKING_LEVELS",
     "BudgetTokens",
-    "CatalogFile",
-    "ClientSettings",
     "ModelEntry",
+    "ModelInfo",
+    "ModelLimits",
+    "ModelProtocol",
     "ProtocolSettings",
     "ProviderConfig",
-    "ProviderOverride",
-    "StreamOverrides",
+    "ProviderData",
+    "ProviderInfo",
+    "ThinkingLevel",
     "ThinkingOption",
     "ThinkingSettings",
     "ToggleSettings",
@@ -32,46 +38,95 @@ ThinkingLevel = Literal["none", "minimal", "low", "medium", "high", "xhigh", "ma
 THINKING_LEVELS: tuple[ThinkingLevel, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 """The shared thinking scale, least to most. The same words models.dev uses for effort values."""
 
-EnvReference = Annotated[str, StringConstraints(pattern=ENV_REFERENCE_PATTERN)]
-"""An environment variable reference like ${ZAI_CODING_API_KEY}, resolved only when a stream for
-that provider is built, so an unset key only matters for the provider that needs it."""
-
 JsonObject = dict[str, JsonValue]
 
-RESERVED_REQUEST_KEYS = frozenset({"model", "messages", "tools", "system", "cache_control"})
-"""Request keys the catalog and the stream call provide, in any protocol."""
+RESERVED_ARGUMENTS = frozenset({"base_url", "api_key", "model"})
+"""Streamer arguments the catalog always sets itself: the URL, the catalog's key and the model id."""
 
 
-def _no_reserved_keys(request: JsonObject | None) -> JsonObject | None:
-    if request is not None and (reserved := sorted(RESERVED_REQUEST_KEYS & request.keys())):
+def no_reserved_arguments(arguments: JsonObject) -> JsonObject:
+    """Refuse the streamer arguments the catalog sets itself."""
+    if reserved := sorted(RESERVED_ARGUMENTS & arguments.keys()):
         raise ValueError(
-            f"{', '.join(reserved)} cannot be set here: the catalog and the stream call provide them "
-            "(use system_message, messages, tools and caching)"
+            f"{', '.join(reserved)} can't be set here: the catalog sets the URL (a protocol's base_url), the API "
+            "key (the catalog's api_keys) and the model id"
         )
-    return request
+    return arguments
 
 
-# --- Provider settings ---------------------------------------------------------------------
+# --- Generated from models.dev -------------------------------------------------------------
 
 
-class ClientSettings(BaseConfig):
-    """Client settings other than base_url and api_key, for any protocol."""
+class ThinkingOption(BaseConfig):
+    """A thinking option, in models.dev's `reasoning_options` shape. Kinds the catalog doesn't know
+    are kept, and reported when a thinking level is resolved."""
 
-    timeout: float | None = Field(default=None, gt=0, description="Request timeout in seconds.")
-    max_retries: int | None = Field(default=None, ge=0, description="Retries on connection errors, 429 and 5xx.")
+    type: str = Field(min_length=1, description="The kind: effort, toggle, budget_tokens or another.")
+    values: list[str] = Field(default_factory=list, description="For effort: the values offered.")
+    min: int | None = Field(default=None, ge=1, description="For budget_tokens: the smallest budget.")
+    max: int | None = Field(default=None, ge=1, description="For budget_tokens: the largest budget.")
+
+
+class ModelLimits(BaseConfig):
+    context: int | None = Field(default=None, ge=1, description="Context window, in tokens.")
+    output: int | None = Field(default=None, ge=1, description="Most tokens one turn can generate.")
+
+
+class ModelProtocol(BaseConfig):
+    """A model's own protocol or URL, when it differs from its provider's."""
+
+    npm: str | None = Field(default=None, description="The model's own models.dev npm package (its protocol).")
+    api: str | None = Field(default=None, description="The model's own API URL.")
+
+
+class ModelInfo(BaseConfig):
+    """One model, as models.dev describes it, trimmed to what the catalog reads."""
+
+    id: str = Field(min_length=1, description="The model id, as the provider's API takes it.")
+    name: str = Field(default="", description="Display name.")
+    family: str | None = Field(default=None, description="Model family.")
+    reasoning: bool = Field(default=False, description="Whether the model reasons.")
+    reasoning_options: list[ThinkingOption] = Field(default_factory=list, description="Its thinking options.")
+    tool_call: bool = Field(default=False, description="Whether it can call tools.")
+    limit: ModelLimits = Field(default_factory=ModelLimits, description="Token limits.")
+    status: str | None = Field(default=None, description="e.g. deprecated.")
+    release_date: str | None = Field(default=None, description="Release date.")
+    last_updated: str | None = Field(default=None, description="When models.dev last updated it.")
+    provider: ModelProtocol | None = Field(default=None, description="The model's own protocol or URL.")
+
+
+class ProviderInfo(BaseConfig):
+    """One provider, as models.dev describes it."""
+
+    id: str = Field(min_length=1, description="The provider id.")
+    name: str = Field(default="", description="Display name.")
+    npm: str = Field(default="", description="The models.dev npm package: the protocol its models use by default.")
+    api: str | None = Field(default=None, description="The API URL for that protocol.")
+    doc: str | None = Field(default=None, description="Documentation URL.")
+
+
+class ProviderData(BaseConfig):
+    """A generated `models/<id>.json`: models.dev's entry for one provider."""
+
+    source: str = Field(description="Where it was generated from.")
+    provider: ProviderInfo = Field(description="The provider.")
+    models: dict[str, ModelInfo] = Field(description="Its models, by id.")
+
+
+# --- Written by hand -------------------------------------------------------------------------
 
 
 class ToggleSettings(BaseConfig):
     """How to turn thinking on and off, for models whose options include `toggle`."""
 
-    enable: JsonObject = Field(description="Merged into the request to turn thinking on.")
-    disable: JsonObject = Field(description="Merged into the request to turn thinking off.")
+    enable: JsonObject = Field(description="Merged into the streamer's arguments to turn thinking on.")
+    disable: JsonObject = Field(description="Merged into the streamer's arguments to turn thinking off.")
 
 
 class ThinkingSettings(BaseConfig):
-    """How one protocol is asked for each kind of thinking option. Each is a patch merged into
-    the request. A kind left unset is never sent, so models that only offer that kind get no
-    thinking settings from the catalog."""
+    """How one protocol is asked for each kind of thinking option. Each is a patch merged into the
+    streamer's arguments. A kind left unset is never sent, so models that only offer that kind get
+    no thinking settings from the catalog."""
 
     effort: JsonObject | None = Field(
         default=None,
@@ -87,96 +142,37 @@ class ThinkingSettings(BaseConfig):
     )
 
 
-class ThinkingOption(BaseConfig):
-    """A thinking option, in models.dev's `reasoning_options` shape."""
-
-    type: Literal["effort", "toggle", "budget_tokens"] = Field(description="The kind of option.")
-    values: list[str] = Field(default_factory=list, description="For effort: the values offered.")
-    min: int | None = Field(default=None, ge=1, description="For budget_tokens: the smallest budget.")
-    max: int | None = Field(default=None, ge=1, description="For budget_tokens: the largest budget.")
-
-
 class ProtocolSettings(BaseConfig):
-    """How to use a provider over one protocol. Every field is optional, so the same model
-    serves a local file that changes just one setting."""
+    """How to use a provider over one protocol."""
 
-    api_key: EnvReference | None = Field(
-        default=None, description="API key reference, if it differs from the provider's."
-    )
     base_url: HttpUrl | None = Field(
         default=None, description="The API URL; omit to use the one models.dev gives for this protocol."
     )
-    client: ClientSettings | None = Field(default=None, description="Client settings.")
-    request: JsonObject | None = Field(
-        default=None, description="The protocol's request settings every stream starts from."
-    )
-    thinking: ThinkingSettings | None = Field(default=None, description="How each kind of thinking option is sent.")
-    thinking_options: list[ThinkingOption] | None = Field(
-        default=None,
+    settings: JsonObject = Field(
+        default_factory=dict,
         description=(
-            "Thinking options this endpoint adds to every model's models.dev options; one here "
-            "replaces a models.dev option of the same type."
+            "The protocol streamer's arguments every model starts from (timeout, max_tokens, ...), by "
+            "the streamer factory's own names; not base_url, api_key or model, which the catalog sets."
         ),
     )
-    caching: Caching | None = Field(default=None, description="Default cache breakpoints (anthropic-messages only).")
-
-    _check_request = field_validator("request")(_no_reserved_keys)
-
-
-def _caching_only_for_anthropic(protocols: dict[Protocol, ProtocolSettings]) -> None:
-    for protocol, settings in protocols.items():
-        if settings.caching is not None and protocol != "anthropic-messages":
-            raise ValueError(f"protocols.{protocol}: caching applies to anthropic-messages only")
-
-
-class ProviderConfig(BaseConfig):
-    """How to use one provider. Built-in ones live in providers/<provider id>.yaml."""
-
-    api_key: EnvReference | None = Field(
-        default=None, description="API key reference shared by every protocol, e.g. ${ZAI_API_KEY}."
-    )
-    protocols: dict[Protocol, ProtocolSettings] = Field(
-        min_length=1, description="The protocols this provider speaks, each with its own settings."
+    thinking: ThinkingSettings | None = Field(default=None, description="How each kind of thinking option is sent.")
+    thinking_options: list[ThinkingOption] = Field(
+        default_factory=list,
+        description=(
+            "Thinking options this endpoint adds to every model's own; one here replaces a model's "
+            "option of the same type."
+        ),
     )
 
-    @model_validator(mode="after")
-    def _consistent(self) -> Self:
-        _caching_only_for_anthropic(self.protocols)
-        if missing := sorted(p for p, s in self.protocols.items() if s.api_key is None and self.api_key is None):
-            raise ValueError(f"no api_key for {', '.join(missing)}: set it for the provider or the protocol")
-        return self
-
-
-class ProviderOverride(BaseConfig):
-    """Local changes to one provider: set fields replace the built-in ones, and mappings merge
-    key by key. For a provider with no built-in settings, give its full settings."""
-
-    api_key: EnvReference | None = Field(default=None, description="API key reference.")
-    protocols: dict[Protocol, ProtocolSettings] = Field(
-        default_factory=dict, description="Changes to merge into each protocol's settings, or new protocols."
-    )
-
-    @model_validator(mode="after")
-    def _consistent(self) -> Self:
-        _caching_only_for_anthropic(self.protocols)
-        return self
-
-
-class ModelLimits(BaseConfig):
-    context: int | None = Field(default=None, ge=1, description="Context window, in tokens.")
-    output: int | None = Field(default=None, ge=1, description="Most tokens one turn can generate.")
-
-
-class ModelProtocol(BaseConfig):
-    npm: str | None = Field(default=None, description="The model's own models.dev npm package (its protocol).")
-    api: str | None = Field(default=None, description="The model's own API URL.")
+    _check_settings = field_validator("settings")(no_reserved_arguments)
 
 
 class ModelEntry(BaseConfig):
-    """A model to add, or corrections to one models.dev lists, in models.dev's field names.
-    Only the fields given change."""
+    """Corrections to a model models.dev lists, or a model it doesn't, in models.dev's field names.
+    Only the fields given change; a new model needs at least its name."""
 
     name: str | None = Field(default=None, description="Display name.")
+    family: str | None = Field(default=None, description="Model family.")
     reasoning: bool | None = Field(default=None, description="Whether the model reasons.")
     reasoning_options: list[ThinkingOption] | None = Field(default=None, description="Its thinking options.")
     tool_call: bool | None = Field(default=None, description="Whether it can call tools.")
@@ -185,9 +181,20 @@ class ModelEntry(BaseConfig):
     provider: ModelProtocol | None = Field(default=None, description="The model's own protocol or URL.")
 
 
+class ProviderConfig(BaseConfig):
+    """A `providers/<id>.yaml`: how to use one provider."""
+
+    protocols: dict[Protocol, ProtocolSettings] = Field(
+        min_length=1, description="The protocols this provider speaks, each with its own settings."
+    )
+    models: dict[str, ModelEntry] = Field(
+        default_factory=dict, description="By model id: corrections to models.dev's data, or models it lacks."
+    )
+
+
 class BudgetTokens(BaseConfig):
-    """The token budget for each level of the shared scale, for models whose thinking is a
-    budget; clamped to the model's own range and below the request's max_tokens."""
+    """The token budget for each level of the shared scale, for models whose thinking is a budget;
+    clamped to the model's own range and below the streamer's max_tokens."""
 
     minimal: int = Field(default=1024, ge=1, description="Budget for thinking: minimal.")
     low: int = Field(default=2048, ge=1, description="Budget for thinking: low.")
@@ -195,30 +202,3 @@ class BudgetTokens(BaseConfig):
     high: int = Field(default=16384, ge=1, description="Budget for thinking: high.")
     xhigh: int = Field(default=32768, ge=1, description="Budget for thinking: xhigh.")
     max: int = Field(default=65536, ge=1, description="Budget for thinking: max.")
-
-
-class CatalogFile(BaseConfig):
-    """A local catalog file, applied over the built-in providers and models.dev."""
-
-    providers: dict[str, ProviderOverride] = Field(
-        default_factory=dict, description="By provider id: changes to merge, or a new provider."
-    )
-    models: dict[str, dict[str, ModelEntry]] = Field(
-        default_factory=dict, description="By provider id, then model id: models to add or correct."
-    )
-    budget_tokens: BudgetTokens = Field(
-        default_factory=BudgetTokens, description="Token budgets for the shared scale."
-    )
-
-
-# --- Catalog models ------------------------------------------------------------------------
-
-
-class StreamOverrides(BaseConfig):
-    """Settings applied last, over the provider's and the thinking level's."""
-
-    client: JsonObject = Field(default_factory=dict, description="Merged into the protocol's client settings.")
-    request: JsonObject = Field(default_factory=dict, description="Merged into the protocol's request settings.")
-    caching: Caching | None = Field(default=None, description="Replaces the provider's cache breakpoints.")
-
-    _check_request = field_validator("request")(_no_reserved_keys)

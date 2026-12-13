@@ -15,7 +15,9 @@ from otter_agent_loop.config import Limits
 from otter_agent_loop.events import Done, Hook, LoopEvent, ToolResult, Transcript, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, HookBus, Model, Tool, ToolDefinition, ToolOutput
 from otter_agent_loop.service import AgentLoopError, agent, run
-from otter_model_stream.config import AssistantMessage, ModelConfig, TextBlock, ToolMessage, UserMessage
+from otter_anthropic_messages.config import RequestSettings as AnthropicSettings
+from otter_anthropic_messages.service import AnthropicMessagesStreamer
+from otter_model_stream.config import AssistantMessage, TextBlock, ToolMessage, UserMessage
 from otter_model_stream.events import (
     Finish,
     Message,
@@ -28,7 +30,7 @@ from otter_model_stream.events import (
     ToolCall,
     Usage,
 )
-from otter_model_stream.service import build_model
+from otter_model_stream.service import neutral_streamer
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ASK = [UserMessage(role="user", content="Is it warmer in Paris or Tokyo?")]
@@ -427,12 +429,9 @@ async def test_runs_model_streams_model() -> None:
 
     client = AsyncAnthropic(base_url="https://llm.test", api_key="k", max_retries=0,
                             http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
-    config = ModelConfig.model_validate({
-        "protocol": "anthropic-messages",
-        "client": {"base_url": "https://llm.test", "api_key": "${AGENT_LOOP_TEST_KEY}"},
-        "request": {"model": "glm-5.4", "max_tokens": 4000},
-    })
-    model: Model = build_model(config, client=client).stream
+    model: Model = neutral_streamer(
+        AnthropicMessagesStreamer(client, "https://llm.test", AnthropicSettings(model="glm-5.4", max_tokens=4000))
+    )
     tool = weather_tool()
     tool.definition = ToolDefinition(name="get_weather", parameters={"type": "object", "properties": {"city": {"type": "string"}}})
 

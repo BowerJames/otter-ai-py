@@ -1,10 +1,7 @@
-"""The package's input contract: one model turn, through a chosen protocol, with the
-conversation in a neutral shape every protocol accepts.
+"""The package's input contract: the neutral conversation and tools every protocol accepts.
 
-`client` and `request` are the chosen protocol package's own settings (its ClientConfig, and its
-RequestConfig without the conversation), so nothing about the protocol is translated or lost.
-The conversation (system_message, messages, tools) is neutral; an adapter per protocol converts
-it. service.prepare checks the whole result against the protocol's own config.
+A neutral streamer converts them into its protocol package's own shapes, and that package checks
+the result.
 
 Reasoning blocks record the protocol that produced them. Opaque fields (`signature`,
 `encrypted`) only work with that protocol, so adapters send them only there; plain reasoning
@@ -20,15 +17,13 @@ from otter_core.config import BaseConfig
 __all__ = [
     "PROTOCOLS",
     "AssistantMessage",
-    "Caching",
-    "ModelConfig",
     "ReasoningBlock",
-    "StreamConfig",
     "TextBlock",
     "Tool",
     "ToolCallBlock",
     "ToolMessage",
     "UserMessage",
+    "check_conversation",
 ]
 
 Protocol = Literal["chat-completions", "anthropic-messages"]
@@ -36,19 +31,6 @@ PROTOCOLS: tuple[Protocol, ...] = ("chat-completions", "anthropic-messages")
 """Supported protocols, named after the packages that implement them."""
 
 ToolName = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
-CacheTTL = Literal["none", "5m", "1h"]
-
-
-class Caching(BaseConfig):
-    """Where prompt-cache breakpoints go. anthropic-messages only: other protocols' providers
-    cache on their own, and a config for them must leave this out."""
-
-    system: CacheTTL = Field(
-        default="none", description="A breakpoint after tools and system_message: none, 5m or 1h."
-    )
-    conversation: CacheTTL = Field(
-        default="none", description="Automatic caching of the growing conversation: none, 5m or 1h."
-    )
 
 
 # --- The conversation ------------------------------------------------------------------------
@@ -163,41 +145,3 @@ def check_conversation(messages: list[UserMessage | AssistantMessage | ToolMessa
                 seen.add(call.id)
                 pending.append(call.id)
 
-
-# --- The model and the turn ------------------------------------------------------------------
-
-
-class ModelConfig(BaseConfig):
-    """A model, without any conversation: which protocol, and that protocol's own settings.
-    The `model` factory in otter_model_stream.service builds one from the same fields."""
-
-    protocol: Protocol = Field(description="The protocol to use, named after its package.")
-    client: dict[str, JsonValue] = Field(
-        description="The protocol's ClientConfig: base_url, api_key (an ${ENV_VAR} reference), timeout, max_retries."
-    )
-    request: dict[str, JsonValue] = Field(
-        description="The protocol's RequestConfig without the conversation (no system, messages or tools)."
-    )
-    caching: Caching | None = Field(default=None, description="Prompt-cache breakpoints (anthropic-messages only).")
-
-    @model_validator(mode="after")
-    def _caching_only_for_anthropic(self) -> Self:
-        if self.caching is not None and self.protocol != "anthropic-messages":
-            raise ValueError(f"caching applies to anthropic-messages only, not {self.protocol}")
-        return self
-
-
-class StreamConfig(BaseConfig):
-    """One turn, the input of service.stream: which model, plus the conversation."""
-
-    model: ModelConfig = Field(description="The model's settings.")
-    system_message: str | None = Field(default=None, min_length=1, description="Instructions for the model.")
-    tools: list[Tool] = Field(default_factory=list, description="Tools the model may call.")
-    messages: list[Message] = Field(default_factory=list, description="The conversation so far, oldest first.")
-
-    @model_validator(mode="after")
-    def _consistent(self) -> Self:
-        if self.system_message is None and not self.messages:
-            raise ValueError("give a system_message, messages, or both")
-        check_conversation(self.messages, self.tools)
-        return self
