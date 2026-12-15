@@ -10,6 +10,7 @@ resolution-markers = [
 members = [
     "otter-agent-core",
     "otter-agent-loop",
+    "otter-agent-session",
     "otter-anthropic-messages",
     "otter-chat-completions",
     "otter-core",
@@ -667,6 +668,27 @@ dependencies = [
 requires-dist = [
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
+]
+
+[[package]]
+name = "otter-agent-session"
+version = "0.1.0"
+source = { editable = "packages/agent-session" }
+dependencies = [
+    { name = "otter-agent-core" },
+    { name = "otter-agent-loop" },
+    { name = "otter-core" },
+    { name = "otter-model-stream" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-agent-core", editable = "packages/agent-core" },
+    { name = "otter-agent-loop", editable = "packages/agent-loop" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "pydantic", specifier = ">=2.11" },
 ]
 
 [[package]]

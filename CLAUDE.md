@@ -204,12 +204,16 @@ packages/
 │              loop (`abort`: an asyncio.Event checked before each model call), used by agent-core
 ├── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
 │              name, run in order, first decision wins)
-└── agent-core/  otter-agent-core  a persistent agent over agent-loop: `agent_core` keeps a
-               conversation and runs each prompt in the background (`prompt`, `is_idle`, `wait_for_idle`, `abort`,
-               `add_listener`); listeners receive a `user_message` as each prompt enters the
-               conversation, every loop event, a RunFailed if a run raises, a PromptBlocked if
-               `before_run` blocks a prompt, and a PromptsDropped for queued prompts that will
-               never run (after an abort, a failure or a block)
+├── agent-core/  otter-agent-core  a persistent agent over agent-loop: `agent_core` keeps a
+│              conversation and runs each prompt in the background (`prompt`, `is_idle`,
+│              `wait_for_idle`, `abort`, `add_listener`); listeners receive a `user_message` as
+│              each prompt enters the conversation, every loop event, a RunFailed if a run raises,
+│              a PromptBlocked if `before_run` blocks a prompt, and a PromptsDropped for queued
+│              prompts that will never run (after an abort, a failure or a block)
+└── agent-session/  otter-agent-session  an agent-core agent whose conversation lives in a
+               session store: `agent_session` (async) rebuilds it from the store's append-only
+               entries (SessionStore in interfaces.py) and appends each message as it is added;
+               the model, tools and system message are arguments each time, never stored
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
