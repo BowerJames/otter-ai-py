@@ -213,7 +213,9 @@ packages/
 └── agent-session/  otter-agent-session  an agent-core agent whose conversation lives in a
                session store: `agent_session` (async) rebuilds it from the store's append-only
                entries (SessionStore in interfaces.py) and appends each message as it is added;
-               the model, tools and system message are arguments each time, never stored
+               its tools and hook handlers come from extensions (async callables it sets up in
+               order on an ExtensionContext: `register_tool`, `on(hook, handler)`); the model,
+               extensions and system message are arguments each time, never stored
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
@@ -227,7 +229,7 @@ emitter names its hook points and defines their payloads and decisions; it decla
 Protocol in its own `interfaces.py` and yields an event per emit so runs show them (agent-core:
 `before_run` may replace or block a prompt; agent-loop: `before_tool_call` may block a call,
 `tool_result` may replace the result). One bus can serve several emitters: agent-core passes its bus
-on to the loop.
+on to the loop. agent-session builds its bus from the handlers its extensions register.
 
 An event that adds a message to the conversation is named by the message's role and carries it
 as it was added, in `message`: `user_message` (agent-core), `assistant_message` (model-stream; it ends

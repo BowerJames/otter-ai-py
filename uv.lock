@@ -678,6 +678,7 @@ dependencies = [
     { name = "otter-agent-core" },
     { name = "otter-agent-loop" },
     { name = "otter-core" },
+    { name = "otter-hooks" },
     { name = "otter-model-stream" },
     { name = "pydantic" },
 ]
@@ -687,6 +688,7 @@ requires-dist = [
     { name = "otter-agent-core", editable = "packages/agent-core" },
     { name = "otter-agent-loop", editable = "packages/agent-loop" },
     { name = "otter-core", editable = "packages/core" },
+    { name = "otter-hooks", editable = "packages/hooks" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
     { name = "pydantic", specifier = ">=2.11" },
 ]

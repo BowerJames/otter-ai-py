@@ -1,5 +1,6 @@
 import json
-from collections.abc import AsyncGenerator, Sequence
+import logging
+from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -8,9 +9,11 @@ import pytest
 from pydantic import BaseModel, JsonValue
 
 from otter_agent_core.events import RunFailed
-from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
+from otter_agent_loop.interfaces import ConversationMessage, Tool, ToolDefinition, ToolOutput
 from otter_agent_session.conversation import MessageEntry, SessionEntry, SessionStart
+from otter_agent_session.interfaces import Extension, ExtensionContext
 from otter_agent_session.service import AgentSessionError, agent_session, rebuild
+from otter_hooks.interfaces import Decision, Payload
 from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
 from otter_model_stream.events import AssistantMessageEvent, StreamEvent, TextDelta
 
@@ -92,6 +95,29 @@ class BrokenTool:
         raise RuntimeError("the tool broke")
 
 
+def tools(*given: Tool) -> Extension:
+    """An extension that registers these tools."""
+
+    async def tools(context: ExtensionContext) -> None:
+        for tool in given:
+            context.register_tool(tool)
+
+    return tools
+
+
+def handler(hook: str, decide: Callable[[Payload], Decision | None], name: str = "handler") -> Extension:
+    """An extension that registers one handler on `hook`, deciding with `decide`."""
+
+    async def handle(payload: Payload) -> Decision | None:
+        return decide(payload)
+
+    async def extension(context: ExtensionContext) -> None:
+        context.on(hook, handle)
+
+    extension.__name__ = name
+    return extension
+
+
 def messages(store: MemoryStore) -> list[ConversationMessage]:
     return [entry.message for entry in store.kept if isinstance(entry, MessageEntry)]
 
@@ -112,7 +138,7 @@ async def test_a_new_session_starts_with_its_session_entry() -> None:
 async def test_each_message_is_recorded_as_it_is_added() -> None:
     store = MemoryStore()
     model = ScriptedModel([calls(("c1", "add", {"a": 5, "b": 6})), answer("11")])
-    agent = await agent_session(model, store, [AddTool()])
+    agent = await agent_session(model, store, [tools(AddTool())])
     await agent.prompt("What is 5 + 6?")
     await agent.wait_for_idle()
 
@@ -151,12 +177,9 @@ async def test_the_store_has_each_message_before_listeners_see_it() -> None:
 
 
 async def test_what_before_run_replaces_is_what_is_recorded() -> None:
-    class Prefix:
-        async def emit(self, hook: str, payload: dict[str, JsonValue]) -> dict[str, JsonValue] | None:
-            return {"prompt": f"Answer briefly. {payload['prompt']}"} if hook == "before_run" else None
-
+    prefix = handler("before_run", lambda payload: {"prompt": f"Answer briefly. {payload['prompt']}"})
     store = MemoryStore()
-    agent = await agent_session(ScriptedModel([answer("11")]), store, hooks=Prefix())
+    agent = await agent_session(ScriptedModel([answer("11")]), store, [prefix])
     await agent.prompt("What is 5 + 6?")
     await agent.wait_for_idle()
 
@@ -181,12 +204,12 @@ async def test_a_session_is_rebuilt_from_its_entries() -> None:
 async def test_switching_models_is_building_again_on_the_same_store() -> None:
     store = MemoryStore()
     first = ScriptedModel([calls(("c1", "add", {"a": 5, "b": 6})), answer("11")])
-    agent = await agent_session(first, store, [AddTool()])
+    agent = await agent_session(first, store, [tools(AddTool())])
     await agent.prompt("What is 5 + 6?")
     await agent.wait_for_idle()
 
     second = ScriptedModel([answer("21")])
-    agent = await agent_session(second, store, [AddTool()])
+    agent = await agent_session(second, store, [tools(AddTool())])
     await agent.prompt("Now add 10.")
     await agent.wait_for_idle()
 
@@ -206,7 +229,7 @@ async def test_a_failed_run_rebuilds_to_the_conversation_the_agent_kept() -> Non
         if isinstance(event, RunFailed):
             failures.append(event)
 
-    agent = await agent_session(model, store, [AddTool(), BrokenTool()], listeners=[listener])
+    agent = await agent_session(model, store, [tools(AddTool(), BrokenTool())], listeners=[listener])
     await agent.prompt("Use both tools.")
     await agent.wait_for_idle()
     assert failures  # the store has the unfinished turn: the assistant message, perhaps c1's result
@@ -257,3 +280,134 @@ async def test_entries_a_session_cant_be_rebuilt_from(entries: list[SessionEntry
 async def test_a_store_needs_entries_and_append() -> None:
     with pytest.raises(AgentSessionError, match="the store must have entries and append methods, not list"):
         await agent_session(ScriptedModel([]), [])  # type: ignore[arg-type]  # deliberately not a store
+
+
+# --- extensions -------------------------------------------------------------------------------
+
+
+async def test_extensions_register_tools_the_model_is_offered_in_order() -> None:
+    model = ScriptedModel([answer("Hello.")])
+    seen_tools: list[list[str]] = []
+    original = model.__call__
+
+    async def call(**kwargs: Any) -> AsyncGenerator[StreamEvent]:
+        seen_tools.append([tool.name for tool in kwargs["tools"]])
+        async for event in original(**kwargs):
+            yield event
+
+    agent = await agent_session(call, MemoryStore(), [tools(AddTool()), tools(BrokenTool())])
+    await agent.prompt("Hi")
+    await agent.wait_for_idle()
+
+    assert seen_tools == [["add", "broken"]]
+
+
+async def test_handlers_run_in_registration_order_and_the_first_decision_wins() -> None:
+    calls: list[str] = []
+
+    def decide(name: str, prompt: str | None) -> Callable[[Payload], Decision | None]:
+        def decision(payload: Payload) -> Decision | None:
+            calls.append(name)
+            return None if prompt is None else {"prompt": prompt}
+
+        return decision
+
+    model = ScriptedModel([answer("11")])
+    agent = await agent_session(
+        model,
+        MemoryStore(),
+        [
+            handler("before_run", decide("first", None)),
+            handler("before_run", decide("second", "Second.")),
+            handler("before_run", decide("third", "Third.")),
+        ],
+    )
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    assert calls == ["first", "second"]
+    assert model.seen == [[user("Second.")]]
+
+
+async def test_handlers_reach_the_loops_hook_points() -> None:
+    def block(payload: Payload) -> Decision | None:
+        return {"block": True, "reason": "not today"}
+
+    def label(payload: Payload) -> Decision | None:
+        return {"output": f"result: {payload['output']}"}
+
+    store = MemoryStore()
+    model = ScriptedModel([calls(("c1", "add", {"a": 5, "b": 6})), answer("11")])
+    agent = await agent_session(model, store, [tools(AddTool()), handler("tool_result", label)])
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+    assert result("c1", "result: 11") in messages(store)
+
+    store = MemoryStore()
+    model = ScriptedModel([calls(("c2", "add", {"a": 1, "b": 2})), answer("No.")])
+    agent = await agent_session(model, store, [tools(AddTool()), handler("before_tool_call", block)])
+    await agent.prompt("What is 1 + 2?")
+    await agent.wait_for_idle()
+    assert ToolMessage(role="tool", tool_call_id="c2", content="not today", is_error=True) in messages(store)
+
+
+async def test_each_registration_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        await agent_session(ScriptedModel([]), MemoryStore(), [tools(AddTool()), handler("before_run", lambda p: None, "prefix")])
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "extensions[0] (tools) registered tool add",
+        "extensions[1] (prefix) registered a before_run handler",
+    ]
+
+
+async def test_registering_after_setup_is_refused() -> None:
+    kept: list[ExtensionContext] = []
+
+    async def keeper(context: ExtensionContext) -> None:
+        kept.append(context)
+
+    await agent_session(ScriptedModel([]), MemoryStore(), [keeper])
+
+    with pytest.raises(AgentSessionError, match=r"extensions\[0\] \(keeper\): extensions can only register while the session is being set up"):
+        kept[0].register_tool(AddTool())
+    with pytest.raises(AgentSessionError, match="only register while"):
+        kept[0].on("before_run", lambda payload: None)  # type: ignore[arg-type]  # refused before it is looked at
+
+
+async def test_extensions_are_set_up_before_the_store_is_touched() -> None:
+    store = MemoryStore()
+    with pytest.raises(AgentSessionError):
+        await agent_session(ScriptedModel([]), store, [tools(AddTool()), tools(AddTool())])
+    assert store.kept == []
+
+
+@pytest.mark.parametrize(
+    ("extensions", "problem"),
+    [
+        (
+            [tools(AddTool()), tools(AddTool())],
+            "extensions[1] (tools): a tool named 'add' is already registered by extensions[0] (tools)",
+        ),
+        (
+            [handler("after_run", lambda payload: None)],
+            "extensions[0] (handler): no hook point named 'after_run'; the session emits before_run, "
+            "before_tool_call and tool_result",
+        ),
+        ([tools("not a tool")], "extensions[0] (tools): a tool must be callable and have a definition, not str"),  # type: ignore[arg-type]  # deliberately not a tool
+        (["not an extension"], "extensions[0]: an extension must be callable, not str"),
+        ([lambda context: None], "extensions[0] (<lambda>): an extension must be async; calling it returned NoneType"),
+    ],
+)
+async def test_extensions_a_session_cant_be_set_up_with(extensions: list[Any], problem: str) -> None:
+    with pytest.raises(AgentSessionError) as raised:
+        await agent_session(ScriptedModel([]), MemoryStore(), extensions)
+    assert str(raised.value) == problem
+
+
+async def test_an_extension_that_raises_is_named() -> None:
+    async def broken(context: ExtensionContext) -> None:
+        raise RuntimeError("this extension is broken")
+
+    with pytest.raises(AgentSessionError, match=r"^extensions\[1\] \(broken\) failed: RuntimeError: this extension is broken$"):
+        await agent_session(ScriptedModel([]), MemoryStore(), [tools(AddTool()), broken])
