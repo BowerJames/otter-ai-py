@@ -15,12 +15,19 @@ tool calls don't all have results (a run that failed mid-turn), which agent-core
 model, extensions, system message and limits are not in the store: they are agent_session's
 arguments each time, so switching models is building agent_session again on the same store.
 
-Tools and hook handlers come only from extensions (interfaces.py). Before it touches the store,
-agent_session calls each extension in order with a context to register them on, and logs each
-registration at INFO. An extension that raises, a tool name already taken, a hook point the
-session doesn't emit, or a registration once setup is over is an AgentSessionError naming the
-extension: `extensions[<position>] (<name>)`. The session's hook bus is otter-hooks' HookBus over
-the registered handlers; agent-core emits `before_run` on it and passes it on to agent-loop.
+Tools, hook handlers and commands come only from extensions (interfaces.py). Before it touches
+the store, agent_session calls each extension in order with a context to register them on, and
+logs each registration at INFO. An extension that raises, a tool or command name already taken,
+a hook point the session doesn't emit, or a registration once setup is over is an
+AgentSessionError naming the extension: `extensions[<position>] (<name>)`. The session's hook bus
+is otter-hooks' HookBus over the registered handlers; agent-core emits `before_run` on it and
+passes it on to agent-loop.
+
+`await session.command(name, *args, **kwargs)` runs a command at once and returns what its handler
+returns. An unknown name, or arguments that don't fit the handler's signature, is an
+AgentSessionError raised before the handler runs; what the handler raises reaches the caller
+unchanged. Each call is logged at INFO. Commands are not recorded in the store: only the messages
+they cause are.
 
 A component:
 
@@ -37,8 +44,9 @@ A component:
 import inspect
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
@@ -49,7 +57,7 @@ from otter_agent_loop.config import Limits
 from otter_agent_loop.events import ToolMessageEvent
 from otter_agent_loop.interfaces import BEFORE_TOOL_CALL, TOOL_RESULT, Model, Tool
 from otter_agent_session.conversation import MessageEntry, SessionEntry, SessionStart
-from otter_agent_session.interfaces import Extension, SessionStore
+from otter_agent_session.interfaces import CommandHandler, Extension, SessionStore
 from otter_core.errors import OtterError
 from otter_hooks.interfaces import Handler
 from otter_hooks.service import HookBus
@@ -73,8 +81,9 @@ class AgentSessionError(OtterError):
 class AgentSession:
     """An agent-core agent whose conversation is recorded in a session store."""
 
-    def __init__(self, core: AgentCore) -> None:
+    def __init__(self, core: AgentCore, commands: dict[str, tuple[CommandHandler, str]] | None = None) -> None:
         self._core = core
+        self._commands = dict(commands or {})  # name: (handler, the extension that registered it)
 
     async def prompt(self, text: Annotated[str, Field(description="What the user says.")]) -> None:
         """Queue `text` and return at once: it runs, continuing the conversation, after the
@@ -97,6 +106,68 @@ class AgentSession:
         """Send `listener` every event from now on. Returns a function that stops it."""
         return self._core.add_listener(listener)
 
+    def commands(self) -> list[str]:
+        """The names of the session's commands, in the order they were registered."""
+        return list(self._commands)
+
+    async def command(self, command: str, /, *args: Any, **kwargs: Any) -> Any:
+        """Run the command named `command` with these arguments, at once, and return what its
+        handler returns."""
+        if command not in self._commands:
+            raise AgentSessionError(f"no command named {command!r}; {_listing(self.commands())}")
+        handler, owner = self._commands[command]
+        context = _CommandContext(agent=self)
+        call = f"{command}({', '.join([*map(repr, args), *(f'{key}={value!r}' for key, value in kwargs.items())])})"
+        try:
+            signature: inspect.Signature | None = inspect.signature(handler)
+        except (TypeError, ValueError):  # a callable whose signature can't be read: let it decide
+            signature = None
+        if signature is not None:
+            try:
+                _check_names(signature, kwargs)  # an unknown name first: the likelier mistake
+                signature.bind(context, *args, **kwargs)
+            except TypeError as exc:
+                raise AgentSessionError(
+                    f"command {call} doesn't fit {command}{_without_context(signature)} from {owner}: {exc}"
+                ) from None
+        logger.info("running command %s from %s", call, owner)
+        pending: object = handler(context, *args, **kwargs)
+        if not inspect.isawaitable(pending):
+            raise AgentSessionError(
+                f"command {command!r} from {owner}: its handler must be async; calling it returned {type(pending).__name__}"
+            )
+        return await pending
+
+
+@dataclass(frozen=True)
+class _CommandContext:
+    """What a command handler is given first: the session it was called on."""
+
+    agent: AgentSession
+
+
+def _listing(names: list[str]) -> str:
+    if not names:
+        return "the session has no commands"
+    return "the session has " + (names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}")
+
+
+def _check_names(signature: inspect.Signature, kwargs: dict[str, Any]) -> None:
+    """Raise TypeError, as binding would, for a keyword the handler doesn't take."""
+    parameters = list(signature.parameters.values())[1:]
+    if any(parameter.kind is parameter.VAR_KEYWORD for parameter in parameters):
+        return
+    named = {parameter.name for parameter in parameters if parameter.kind is not parameter.POSITIONAL_ONLY}
+    for name in kwargs:
+        if name not in named:
+            raise TypeError(f"got an unexpected keyword argument {name!r}")
+
+
+def _without_context(signature: inspect.Signature) -> str:
+    """A handler's signature as the caller sees it: without the context, and without its return."""
+    parameters = list(signature.parameters.values())[1:]
+    return str(signature.replace(parameters=parameters, return_annotation=inspect.Signature.empty))
+
 
 class _Registry:
     """What the extensions registered, with who registered each tool; open only during setup."""
@@ -104,6 +175,7 @@ class _Registry:
     def __init__(self) -> None:
         self.tools: dict[str, tuple[Tool, str]] = {}
         self.handlers: dict[str, list[Handler]] = {}
+        self.commands: dict[str, tuple[CommandHandler, str]] = {}
         self.open = True
 
 
@@ -140,6 +212,30 @@ class _ExtensionContext:
             raise AgentSessionError(f"{self._extension}: a {hook} handler must be callable, not {type(given).__name__}")
         self._registry.handlers.setdefault(hook, []).append(handler)
         logger.info("%s registered a %s handler", self._extension, hook)
+
+    def register_command(self, name: str, handler: CommandHandler) -> None:
+        self._check_open()
+        given_name: object = name
+        if not isinstance(given_name, str) or not given_name or any(character.isspace() for character in given_name):
+            raise AgentSessionError(f"{self._extension}: a command name must be a word without spaces, not {name!r}")
+        given: object = handler
+        if not callable(given):
+            raise AgentSessionError(
+                f"{self._extension}: command {name!r}: its handler must be callable, not {type(given).__name__}"
+            )
+        if name in self._registry.commands:
+            owner = self._registry.commands[name][1]
+            raise AgentSessionError(f"{self._extension}: a command named {name!r} is already registered by {owner}")
+        try:
+            inspect.signature(handler).bind_partial(None)
+        except TypeError:
+            raise AgentSessionError(
+                f"{self._extension}: command {name!r}: its handler must take the command context as its first argument"
+            ) from None
+        except ValueError:
+            pass  # a signature that can't be read: checked when the command is called
+        self._registry.commands[name] = (handler, self._extension)
+        logger.info("%s registered command %s", self._extension, name)
 
     def _check_open(self) -> None:
         if not self._registry.open:
@@ -229,7 +325,7 @@ async def agent_session(
     ] = [],  # noqa: B006  # validated into a fresh list for each component
 ) -> AgentSession:
     """An agent whose conversation is the store's session: rebuilt from its entries, and recorded
-    there as it grows. Its tools and hook handlers are what the extensions register."""
+    there as it grows. Its tools, hook handlers and commands are what the extensions register."""
     given: object = store  # the runtime guard: a component may be anything
     if not (callable(getattr(given, "entries", None)) and callable(getattr(given, "append", None))):
         raise AgentSessionError(f"the store must have entries and append methods, not {type(given).__name__}")
@@ -248,4 +344,4 @@ async def agent_session(
         messages=rebuild(entries),
         listeners=[_recorder(store), *listeners],
     )
-    return AgentSession(core)
+    return AgentSession(core, registry.commands)

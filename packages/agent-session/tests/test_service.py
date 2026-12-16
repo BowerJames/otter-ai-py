@@ -11,7 +11,7 @@ from pydantic import BaseModel, JsonValue
 from otter_agent_core.events import RunFailed
 from otter_agent_loop.interfaces import ConversationMessage, Tool, ToolDefinition, ToolOutput
 from otter_agent_session.conversation import MessageEntry, SessionEntry, SessionStart
-from otter_agent_session.interfaces import Extension, ExtensionContext
+from otter_agent_session.interfaces import CommandHandler, Extension, ExtensionCommandContext, ExtensionContext
 from otter_agent_session.service import AgentSessionError, agent_session, rebuild
 from otter_hooks.interfaces import Decision, Payload
 from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
@@ -411,3 +411,181 @@ async def test_an_extension_that_raises_is_named() -> None:
 
     with pytest.raises(AgentSessionError, match=r"^extensions\[1\] \(broken\) failed: RuntimeError: this extension is broken$"):
         await agent_session(ScriptedModel([]), MemoryStore(), [tools(AddTool()), broken])
+
+
+# --- commands ---------------------------------------------------------------------------------
+
+
+def commands(**handlers: CommandHandler) -> Extension:
+    """An extension that registers these commands, by name, in order."""
+
+    async def commands(api: ExtensionContext) -> None:
+        for name, handler in handlers.items():
+            api.register_command(name, handler)
+
+    return commands
+
+
+async def trigger_intro(context: ExtensionCommandContext, name: str) -> None:
+    await context.agent.prompt(f"Introduce yourself as {name}")
+    await context.agent.wait_for_idle()
+
+
+async def add(context: ExtensionCommandContext, a: int, b: int = 0) -> int:
+    return a + b
+
+
+async def test_a_command_drives_the_agent_through_its_context() -> None:
+    store = MemoryStore()
+    model = ScriptedModel([answer("Hello, I'm Otter.")])
+    agent = await agent_session(model, store, [commands(trigger_intro=trigger_intro)])
+
+    assert await agent.command("trigger_intro", "Otter") is None
+    assert agent.is_idle()
+    assert messages(store) == [user("Introduce yourself as Otter"), reply("Hello, I'm Otter.")]
+
+
+async def test_a_command_takes_arguments_by_position_or_by_name_and_returns_its_result() -> None:
+    agent = await agent_session(ScriptedModel([]), MemoryStore(), [commands(add=add)])
+
+    assert await agent.command("add", 5, 6) == 11
+    assert await agent.command("add", a=10, b=11) == 21
+    assert await agent.command("add", 4, b=3) == 7
+    assert await agent.command("add", 1) == 1
+
+
+async def test_the_command_name_never_collides_with_a_handlers_arguments() -> None:
+    async def echo(context: ExtensionCommandContext, command: str, name: str) -> str:
+        return f"{command} {name}"
+
+    agent = await agent_session(ScriptedModel([]), MemoryStore(), [commands(echo=echo)])
+    assert await agent.command("echo", command="run", name="Otter") == "run Otter"
+
+
+async def test_a_command_called_while_a_prompt_runs_queues_its_prompt_behind_it() -> None:
+    store = MemoryStore()
+    model = ScriptedModel([answer("11"), answer("Hello, I'm Otter.")])
+    agent = await agent_session(model, store, [commands(trigger_intro=trigger_intro)])
+
+    await agent.prompt("What is 5 + 6?")
+    await agent.command("trigger_intro", "Otter")
+
+    assert messages(store) == [
+        user("What is 5 + 6?"), reply("11"), user("Introduce yourself as Otter"), reply("Hello, I'm Otter."),
+    ]
+
+
+async def test_commands_are_listed_in_registration_order() -> None:
+    agent = await agent_session(
+        ScriptedModel([]), MemoryStore(), [commands(trigger_intro=trigger_intro), commands(add=add)]
+    )
+    assert agent.commands() == ["trigger_intro", "add"]
+
+
+async def test_a_handlers_own_error_reaches_the_caller_unchanged() -> None:
+    async def fail(context: ExtensionCommandContext) -> None:
+        raise RuntimeError("the command failed")
+
+    agent = await agent_session(ScriptedModel([]), MemoryStore(), [commands(fail=fail)])
+    with pytest.raises(RuntimeError, match="^the command failed$"):
+        await agent.command("fail")
+    with pytest.raises(RuntimeError):  # the session carries on: the command can be called again
+        await agent.command("fail")
+
+
+async def test_each_command_registration_and_call_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(ScriptedModel([]), MemoryStore(), [commands(add=add)])
+        await agent.command("add", 5, b=6)
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "extensions[0] (commands) registered command add",
+        "running command add(5, b=6) from extensions[0] (commands)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("call", "problem"),
+    [
+        (("introduce", "Otter"), "no command named 'introduce'; the session has trigger_intro and add"),
+        (
+            ("trigger_intro", "Otter", "extra"),
+            "command trigger_intro('Otter', 'extra') doesn't fit trigger_intro(name: str) from "
+            "extensions[0] (commands): too many positional arguments",
+        ),
+        (
+            ("trigger_intro",),
+            "command trigger_intro() doesn't fit trigger_intro(name: str) from extensions[0] (commands): "
+            "missing a required argument: 'name'",
+        ),
+    ],
+)
+async def test_calls_refused_before_the_handler_runs(call: tuple[str, ...], problem: str) -> None:
+    model = ScriptedModel([])
+    agent = await agent_session(model, MemoryStore(), [commands(trigger_intro=trigger_intro, add=add)])
+    with pytest.raises(AgentSessionError) as raised:
+        await agent.command(*call)
+    assert str(raised.value) == problem
+    assert model.seen == []
+
+
+async def test_a_name_the_handler_doesnt_take_is_refused() -> None:
+    agent = await agent_session(ScriptedModel([]), MemoryStore(), [commands(trigger_intro=trigger_intro)])
+    with pytest.raises(AgentSessionError) as raised:
+        await agent.command("trigger_intro", title="Captain")
+    assert str(raised.value) == (
+        "command trigger_intro(title='Captain') doesn't fit trigger_intro(name: str) from extensions[0] (commands): "
+        "got an unexpected keyword argument 'title'"
+    )
+
+
+async def test_a_session_without_commands_says_so() -> None:
+    agent = await agent_session(ScriptedModel([]), MemoryStore())
+    with pytest.raises(AgentSessionError, match="^no command named 'help'; the session has no commands$"):
+        await agent.command("help")
+
+
+async def test_a_handler_that_isnt_async_is_refused_when_called() -> None:
+    def sync(context: ExtensionCommandContext) -> int:
+        return 1
+
+    agent = await agent_session(ScriptedModel([]), MemoryStore(), [commands(sync=sync)])  # type: ignore[arg-type]  # deliberately not async
+    with pytest.raises(AgentSessionError, match=r"^command 'sync' from extensions\[0\] \(commands\): its handler must be async; calling it returned int$"):
+        await agent.command("sync")
+
+
+@pytest.mark.parametrize(
+    ("name", "handler", "problem"),
+    [
+        ("trigger intro", trigger_intro, "a command name must be a word without spaces, not 'trigger intro'"),
+        ("", trigger_intro, "a command name must be a word without spaces, not ''"),
+        ("go", "not a handler", "command 'go': its handler must be callable, not str"),
+        ("go", lambda: None, "command 'go': its handler must take the command context as its first argument"),
+    ],
+)
+async def test_commands_a_session_cant_be_set_up_with(name: str, handler: Any, problem: str) -> None:
+    async def register(api: ExtensionContext) -> None:
+        api.register_command(name, handler)
+
+    with pytest.raises(AgentSessionError) as raised:
+        await agent_session(ScriptedModel([]), MemoryStore(), [register])
+    assert str(raised.value) == f"extensions[0] (register): {problem}"
+
+
+async def test_a_command_name_can_be_registered_once() -> None:
+    with pytest.raises(AgentSessionError) as raised:
+        await agent_session(
+            ScriptedModel([]), MemoryStore(), [commands(add=add), commands(add=add)]
+        )
+    assert str(raised.value) == "extensions[1] (commands): a command named 'add' is already registered by extensions[0] (commands)"
+
+
+async def test_registering_a_command_after_setup_is_refused() -> None:
+    kept: list[ExtensionContext] = []
+
+    async def keeper(api: ExtensionContext) -> None:
+        kept.append(api)
+
+    await agent_session(ScriptedModel([]), MemoryStore(), [keeper])
+    with pytest.raises(AgentSessionError, match="only register while the session is being set up"):
+        kept[0].register_command("add", add)
