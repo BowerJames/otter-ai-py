@@ -21,8 +21,9 @@ context to register them on, and logs each registration at INFO. An extension th
 or command name already taken, a hook point the session doesn't emit, or a registration once
 setup is over is an AgentSessionError naming the extension: `extensions[<position>] (<name>)`.
 The agent's system message is agent_session's `system_message` followed by the additions in
-order, a blank line between each; an empty (or blank) addition adds nothing. Like the model, it is
-not stored. The session's hook bus
+order, a blank line between each; an empty (or blank) addition adds nothing. With no additions,
+`system_message` is sent exactly as given, an empty string included. Like the model, it is not
+stored. The session's hook bus
 is otter-hooks' HookBus over the registered handlers; agent-core emits `before_run` on it and
 passes it on to agent-loop.
 
@@ -325,6 +326,14 @@ def _recorder(store: SessionStore) -> Listener:
     return record
 
 
+def _system_message(base: str | None, additions: list[str]) -> str | None:
+    """`base` as it is when nothing was added (None, "" and all); otherwise the additions after it,
+    or on their own if it is empty."""
+    if not additions:
+        return base
+    return "\n\n".join([*([base] if base else []), *additions])
+
+
 async def agent_session(
     model: Annotated[Model, Field(description="A model component: anything that streams a turn when called.")],
     store: Annotated[
@@ -340,7 +349,10 @@ async def agent_session(
     ] = [],  # noqa: B006  # validated into a fresh list for each component
     system_message: Annotated[
         str | None,
-        Field(min_length=1, description="Instructions for the model; the extensions' additions follow it."),
+        Field(
+            description="Instructions for the model, sent as given (even empty) unless extensions add to it; "
+            "None sends none."
+        ),
     ] = None,
     limits: Annotated[Limits, Field(description="What each run may use before it stops.")] = Limits(),
     listeners: Annotated[
@@ -362,8 +374,7 @@ async def agent_session(
     core = agent_core(
         model,
         [tool for tool, _ in registry.tools.values()],
-        system_message="\n\n".join([*([system_message] if system_message else []), *registry.system_message])
-        or None,
+        system_message=_system_message(system_message, registry.system_message),
         limits=limits,
         hooks=HookBus(registry.handlers) if registry.handlers else None,
         messages=rebuild(entries),

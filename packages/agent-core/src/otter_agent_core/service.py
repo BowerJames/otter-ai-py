@@ -267,7 +267,10 @@ def _check_start(messages: list[ConversationMessage]) -> None:
 def agent_core(
     model: Annotated[Model, Field(description="A model component: anything that streams a turn when called.")],
     tools: Annotated[list[Tool], Field(description="Tool components; their names must be unique.")] = [],  # noqa: B006  # validated into a fresh list for each component
-    system_message: Annotated[str | None, Field(min_length=1, description="Instructions for the model.")] = None,
+    system_message: Annotated[
+        str | None,
+        Field(description="Instructions for the model, sent as given, even empty; None sends none."),
+    ] = None,
     limits: Annotated[Limits, Field(description="What each run may use before it stops.")] = Limits(),
     hooks: Annotated[
         HookBus | None,

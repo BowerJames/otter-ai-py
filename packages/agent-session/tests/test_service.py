@@ -692,7 +692,7 @@ async def test_an_empty_addition_adds_nothing(text: str, caplog: pytest.LogCaptu
     )
 
 
-async def test_only_empty_additions_leave_no_system_message() -> None:
+async def test_only_empty_additions_and_no_system_message_leave_none() -> None:
     model = ScriptedModel([answer("11")])
     agent = await agent_session(model, MemoryStore(), [appends("")])
     await agent.prompt("What is 5 + 6?")
@@ -718,3 +718,33 @@ async def test_appending_after_setup_is_refused() -> None:
     await agent_session(ScriptedModel([]), MemoryStore(), [keeper])
     with pytest.raises(AgentSessionError, match="only register while the session is being set up"):
         kept[0].append_system_message("Too late.")
+
+
+@pytest.mark.parametrize("system_message", ["", "Answer briefly.", None])
+async def test_without_additions_the_system_message_reaches_the_model_exactly_as_given(
+    system_message: str | None,
+) -> None:
+    model = ScriptedModel([answer("11")])
+    agent = await agent_session(model, MemoryStore(), system_message=system_message)
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    assert model.system_messages == [system_message]
+
+
+async def test_additions_to_an_empty_system_message_stand_on_their_own() -> None:
+    model = ScriptedModel([answer("11")])
+    agent = await agent_session(model, MemoryStore(), [appends("Always answer in French.")], system_message="")
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    assert model.system_messages == ["Always answer in French."]
+
+
+async def test_an_empty_system_message_with_only_empty_additions_stays_empty() -> None:
+    model = ScriptedModel([answer("11")])
+    agent = await agent_session(model, MemoryStore(), [appends("")], system_message="")
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    assert model.system_messages == [""]

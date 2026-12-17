@@ -44,6 +44,7 @@ class ScriptedModel:
     turns: list[list[StreamEvent] | Exception]
     gates: dict[int, asyncio.Event] = field(default_factory=dict)
     seen: list[list[ConversationMessage]] = field(default_factory=list)
+    system_messages: list[str | None] = field(default_factory=list)
     started: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def __call__(
@@ -54,6 +55,7 @@ class ScriptedModel:
         tools: Sequence[ToolDefinition] = (),
     ) -> AsyncGenerator[StreamEvent]:
         self.seen.append(list(messages))
+        self.system_messages.append(system_message)
         call = len(self.seen)
         self.started.set()
         if call in self.gates:
@@ -570,3 +572,13 @@ def test_the_starting_conversation_must_be_one_a_model_can_continue() -> None:
         agent_core(model, messages=[user("Hi"), result("c9", "11")])
     with pytest.raises(AgentCoreError, match="ends with tool calls that have no results"):
         agent_core(model, messages=[user("Hi"), called(*ADD)])
+
+
+@pytest.mark.parametrize("system_message", ["", "Answer briefly.", None])
+async def test_the_system_message_reaches_the_model_exactly_as_given(system_message: str | None) -> None:
+    model = ScriptedModel([answer("11")])
+    agent = agent_core(model, system_message=system_message)
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    assert model.system_messages == [system_message]
