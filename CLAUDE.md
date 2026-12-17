@@ -206,20 +206,29 @@ packages/
 │              name, run in order, first decision wins)
 ├── agent-core/  otter-agent-core  a persistent agent over agent-loop: `agent_core` keeps a
 │              conversation and runs each prompt in the background (`prompt`, `is_idle`,
-│              `wait_for_idle`, `abort`, `add_listener`); listeners receive a `user_message` as
-│              each prompt enters the conversation, every loop event, a RunFailed if a run raises,
-│              a PromptBlocked if `before_run` blocks a prompt, and a PromptsDropped for queued
-│              prompts that will never run (after an abort, a failure or a block)
+│              `wait_for_idle`, `abort`, `add_listener`, `add_custom_message`: already-formatted
+│              messages queued like a prompt that join the conversation without a model call, and
+│              survive the drops below); listeners receive a `user_message` as each prompt enters
+│              the conversation, a `custom_message` as each custom message does, every loop event,
+│              a RunFailed if a run raises, a PromptBlocked if `before_run` blocks a prompt, and a
+│              PromptsDropped for queued prompts that will never run (after an abort, a failure or
+│              a block)
 └── agent-session/  otter-agent-session  an agent-core agent whose conversation lives in a
                session store: `agent_session` (async) rebuilds it from the store's append-only
                entries (SessionStore in interfaces.py) and appends each message as it is added;
-               its tools, hook handlers, commands and additions to the system message come from
-               extensions (async callables it sets up in order on an ExtensionContext:
-               `register_tool`, `on(hook, handler)`, `register_command(name, handler)`,
+               its tools, hook handlers, commands, custom message formatters and additions to the
+               system message come from extensions (async callables it sets up in order on an
+               ExtensionContext: `register_tool`, `on(hook, handler)`, `register_command(name,
+               handler)`, `register_formatter(custom_type, formatter)`,
                `append_system_message(text)`, fixed for the session's life, so a prompt cache
                keeps it); `session.command(name, *args, **kwargs)` runs a command's handler at once
-               with an ExtensionCommandContext (its `agent` is the session); the model, extensions
-               and system message are arguments each time, never stored
+               with an ExtensionCommandContext (its `agent` is the session); once set up, the
+               context or the session can `add_custom_message(custom_type, content)`: the store
+               keeps id, type and content, and the type's formatter (synchronous, pure) makes it
+               what the model sees, as text or CustomUserText, CustomAssistantText and
+               CustomToolCall parts (tool call ids come from the custom message's id), each time
+               the session is built; the model, extensions and system message are arguments each
+               time, never stored
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
@@ -239,7 +248,8 @@ An event that adds a message to the conversation is named by the message's role 
 as it was added, in `message`: `user_message` (agent-core), `assistant_message` (model-stream; it ends
 the turn, with the finish reason and the turn's usage, and its `message` is null for a turn with
 no content), `tool_message` (agent-loop). Each `message` is the conversation's own type, so the
-conversation is the `message` of each, in order, nulls left out. Deltas are `text_delta`,
+conversation is the `message` of each, in order, nulls left out, plus what each `custom_message`
+(agent-core) became: that event names the custom message (id, type, content), not its messages. Deltas are `text_delta`,
 `reasoning_delta` and `tool_call_delta`: a preview, abandoned if the turn fails; a tool call is
 announced only in its turn's `assistant_message`. A run's `done` says only why it ended: its turns
 are the `turn` events, its usage the sum of the `assistant_message` usages.

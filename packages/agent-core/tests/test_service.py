@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, JsonValue
 
-from otter_agent_core.events import PromptBlocked, PromptsDropped, RunFailed, UserMessageEvent
+from otter_agent_core.events import CustomMessageEvent, PromptBlocked, PromptsDropped, RunFailed, UserMessageEvent
 from otter_agent_core.service import AgentCoreError, agent_core
 from otter_agent_loop.events import Done, Hook, ToolMessageEvent, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
@@ -582,3 +582,133 @@ async def test_the_system_message_reaches_the_model_exactly_as_given(system_mess
     await agent.wait_for_idle()
 
     assert model.system_messages == [system_message]
+
+
+# --- custom messages --------------------------------------------------------------------------
+
+
+def custom(id: str = "m1", custom_type: str = "reminder", content: str = "buy milk") -> CustomMessageEvent:
+    return CustomMessageEvent(id=id, custom_type=custom_type, content=content)
+
+
+async def test_a_custom_message_enters_without_a_model_call() -> None:
+    model = ScriptedModel([answer("Milk.")])
+    listener = Collector()
+    assistant = agent_core(model, listeners=[listener])
+
+    assistant.add_custom_message("m1", "reminder", "buy milk", [user("Reminder: buy milk")])
+    await assistant.wait_for_idle()
+    assert model.seen == []
+    assert listener.events == [custom()]  # it names the custom message, not its messages
+
+    await assistant.prompt("What should I remember?")
+    await assistant.wait_for_idle()
+    assert model.seen == [[user("Reminder: buy milk"), user("What should I remember?")]]
+
+
+async def test_a_custom_message_with_no_messages_is_still_announced() -> None:
+    model = ScriptedModel([answer("Hi.")])
+    listener = Collector()
+    assistant = agent_core(model, listeners=[listener])
+
+    assistant.add_custom_message("m1", "ui_note", "green", [])
+    await assistant.prompt("Hi")
+    await assistant.wait_for_idle()
+
+    assert listener.events[0] == custom(custom_type="ui_note", content="green")
+    assert model.seen == [[user("Hi")]]
+
+
+async def test_a_custom_message_added_during_a_run_enters_after_it() -> None:
+    gate = asyncio.Event()
+    model = ScriptedModel([calls(ADD), answer("11."), answer("Noted.")], gates={1: gate})
+    listener = Collector()
+    assistant = agent_core(model, [AddTool()], listeners=[listener])
+
+    await assistant.prompt("What is 5 + 6?")
+    await model.started.wait()
+    assistant.add_custom_message("m1", "reminder", "it was 11", [user("Reminder: it was 11")])  # returns at once
+    gate.set()
+    await assistant.prompt("What was it?")
+    await assistant.wait_for_idle()
+
+    assert model.seen[1] == [user("What is 5 + 6?"), called(*ADD), result("c1", "11")]  # not in the run
+    assert model.seen[2] == [
+        user("What is 5 + 6?"), called(*ADD), result("c1", "11"), said("11."),
+        user("Reminder: it was 11"), user("What was it?"),
+    ]
+    assert listener.of(Done)[0] is listener.events[listener.events.index(custom(content="it was 11")) - 1]
+
+
+async def test_a_custom_message_can_be_a_tool_call_and_its_result() -> None:
+    model = ScriptedModel([answer("Use pdftotext.")])
+    assistant = agent_core(model)
+
+    assistant.add_custom_message("m1", "skill", "pdf", [called("s1", "skill", {"name": "pdf"}), result("s1", "Run pdftotext.")])
+    await assistant.prompt("How do I read a PDF?")
+    await assistant.wait_for_idle()
+
+    assert model.seen == [[called("s1", "skill", {"name": "pdf"}), result("s1", "Run pdftotext."), user("How do I read a PDF?")]]
+
+
+async def test_abort_drops_queued_prompts_but_not_custom_messages() -> None:
+    gate = asyncio.Event()
+    model = ScriptedModel([answer("One."), answer("Two.")], gates={1: gate})
+    listener = Collector()
+    assistant = agent_core(model, listeners=[listener])
+
+    await assistant.prompt("First")
+    await model.started.wait()
+    await assistant.prompt("Dropped")
+    assistant.add_custom_message("m1", "reminder", "buy milk", [user("Reminder: buy milk")])
+    assistant.abort()
+    gate.set()
+    await assistant.wait_for_idle()
+
+    assert listener.events[-2:] == [PromptsDropped(reason="aborted", prompts=["Dropped"]), custom()]
+    await assistant.prompt("Second")
+    await assistant.wait_for_idle()
+    assert model.seen[1] == [user("First"), said("One."), user("Reminder: buy milk"), user("Second")]
+
+
+async def test_a_failed_run_drops_queued_prompts_but_not_custom_messages() -> None:
+    model = ScriptedModel([RuntimeError("down"), answer("Up.")])
+    listener = Collector()
+    assistant = agent_core(model, listeners=[listener])
+
+    await assistant.prompt("First")
+    await assistant.prompt("Dropped")
+    assistant.add_custom_message("m1", "reminder", "buy milk", [user("Reminder: buy milk")])
+    await assistant.wait_for_idle()
+
+    assert listener.events[-2:] == [PromptsDropped(reason="failed", prompts=["Dropped"]), custom()]
+    await assistant.prompt("Again")
+    await assistant.wait_for_idle()
+    assert model.seen[1] == [user("First"), user("Reminder: buy milk"), user("Again")]
+
+
+async def test_before_run_counts_only_queued_prompts() -> None:
+    model = ScriptedModel([answer("One.")])
+    bus = RunBus([None])
+    assistant = agent_core(model, hooks=bus)
+
+    await assistant.prompt("First")
+    assistant.add_custom_message("m1", "reminder", "buy milk", [user("Reminder: buy milk")])
+    await assistant.wait_for_idle()
+
+    assert bus.seen == [{"prompt": "First", "queued": 0}]
+
+
+@pytest.mark.parametrize(
+    ("messages", "problem"),
+    [
+        ([result("s1", "orphan")], "does not answer a tool call"),
+        ([called("s1", "skill", {}), user("Hi")], "no tool message for tool call 's1'"),
+        ([called("s1", "skill", {})], "end with tool calls that have no results"),
+    ],
+)
+def test_a_custom_message_s_messages_must_stand_on_their_own(messages: list[ConversationMessage], problem: str) -> None:
+    assistant = agent_core(ScriptedModel([]))
+    with pytest.raises(AgentCoreError, match=problem):
+        assistant.add_custom_message("m1", "skill", "pdf", messages)
+    assert assistant.is_idle()  # nothing was queued

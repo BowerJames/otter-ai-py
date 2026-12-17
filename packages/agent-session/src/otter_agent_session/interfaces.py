@@ -17,6 +17,18 @@ The system message is the session's own (agent_session's `system_message`), then
 the order it was made, a blank line between each. It never changes while the session runs, so a
 prompt cache keeps it, and no extension can see or change another's text.
 
+A custom message is a type and a string of content, kept in the session. An extension registers
+a formatter for a type at setup (one per type), and anything holding the context (a command, a
+hook handler, a tool) adds custom messages of any registered type once the session is set up:
+`context.add_custom_message(custom_type, content)`; the host can call the session's own. Adding
+returns at once: the message queues behind any running or queued prompts, then enters the
+conversation without a model call. The formatter decides what the model sees of it: a string
+(user text), a part, or a sequence of parts (CustomUserText, CustomAssistantText, CustomToolCall);
+empty text or nothing at all hides it. The session turns the parts into messages and gives each
+tool call an id made from the custom message's id, so a formatter can't produce an invalid
+conversation. Formatters are synchronous and pure: they run when a message is added and again
+each time the session is rebuilt, and should make the same messages each time.
+
 A command is a name and an async handler whose first argument is an ExtensionCommandContext,
 followed by the command's own arguments. `await session.command(name, *args, **kwargs)` calls
 `handler(context, *args, **kwargs)` at once (it isn't queued like a prompt) and returns what the
@@ -24,15 +36,31 @@ handler returns; the context's `agent` is the session, so a command can prompt i
 call other commands.
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Protocol
+
+from pydantic import Field, JsonValue
 
 from otter_agent_core.interfaces import Listener
 from otter_agent_loop.interfaces import Tool
 from otter_agent_session.conversation import SessionEntry
+from otter_core.config import BaseConfig
 from otter_hooks.interfaces import Handler
 
-__all__ = ["Agent", "CommandHandler", "Extension", "ExtensionCommandContext", "ExtensionContext", "SessionStore"]
+__all__ = [
+    "Agent",
+    "CommandHandler",
+    "CustomAssistantText",
+    "CustomPart",
+    "CustomToolCall",
+    "CustomUserText",
+    "Extension",
+    "ExtensionCommandContext",
+    "ExtensionContext",
+    "Formatter",
+    "FormatterOutput",
+    "SessionStore",
+]
 
 
 class SessionStore(Protocol):
@@ -45,6 +73,40 @@ class SessionStore(Protocol):
     async def append(self, entry: SessionEntry) -> None:
         """Add `entry` at the end. Entries are never changed or removed."""
         ...
+
+
+class CustomUserText(BaseConfig):
+    """Text the model sees from the user."""
+
+    text: str = Field(description="The text; empty adds nothing.")
+
+
+class CustomAssistantText(BaseConfig):
+    """Text the model sees as its own earlier answer."""
+
+    text: str = Field(description="The text; empty adds nothing.")
+
+
+class CustomToolCall(BaseConfig):
+    """A tool call and its result, as if the model had called the tool. The session gives the call its id."""
+
+    name: str = Field(min_length=1, description="The tool called.")
+    arguments: dict[str, JsonValue] = Field(default_factory=dict, description="The arguments it was called with.")
+    output: str = Field(description="What the tool returned, as text.")
+    is_error: bool = Field(default=False, description="Whether the call failed; the output says why.")
+
+
+CustomPart = CustomUserText | CustomAssistantText | CustomToolCall
+"""One piece of what the model sees of a custom message."""
+
+FormatterOutput = str | CustomPart | Sequence[CustomPart]
+"""What a formatter returns: a string is CustomUserText; empty text or an empty sequence hides it."""
+
+
+class Formatter(Protocol):
+    """Makes a custom message's content into what the model sees: synchronous and pure."""
+
+    def __call__(self, content: str, /) -> FormatterOutput: ...
 
 
 class Agent(Protocol):
@@ -72,6 +134,10 @@ class Agent(Protocol):
 
     async def command(self, command: str, /, *args: Any, **kwargs: Any) -> Any:
         """Run the command named `command` with these arguments; returns what its handler returns."""
+        ...
+
+    def add_custom_message(self, custom_type: str, content: str) -> None:
+        """Queue a custom message of a registered type; returns at once."""
         ...
 
     def commands(self) -> list[str]:
@@ -110,6 +176,14 @@ class ExtensionContext(Protocol):
     def append_system_message(self, text: str) -> None:
         """Add `text` to the end of the session's system message, after a blank line. Empty or blank
         text adds nothing."""
+        ...
+
+    def register_formatter(self, custom_type: str, formatter: Formatter) -> None:
+        """Make `formatter` what the model sees of custom messages of `custom_type`. One per type."""
+        ...
+
+    def add_custom_message(self, custom_type: str, content: str) -> None:
+        """Once the session is set up: queue a custom message of any registered type; returns at once."""
         ...
 
 

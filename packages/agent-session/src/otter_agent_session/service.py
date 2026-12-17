@@ -15,7 +15,7 @@ tool calls don't all have results (a run that failed mid-turn), which agent-core
 model, extensions, system message and limits are not in the store: they are agent_session's
 arguments each time, so switching models is building agent_session again on the same store.
 
-Tools, hook handlers, commands and additions to the system message come only from extensions
+Tools, hook handlers, commands, formatters and additions to the system message come only from extensions
 (interfaces.py). Before it touches the store, agent_session calls each extension in order with a
 context to register them on, and logs each registration at INFO. An extension that raises, a tool
 or command name already taken, a hook point the session doesn't emit, or a registration once
@@ -26,6 +26,18 @@ order, a blank line between each; an empty (or blank) addition adds nothing. Wit
 stored. The session's hook bus
 is otter-hooks' HookBus over the registered handlers; agent-core emits `before_run` on it and
 passes it on to agent-loop.
+
+Custom messages: an extension registers one formatter per type at setup; then any extension's
+context, or the session itself, can `add_custom_message(custom_type, content)`. Adding formats the
+content at once (so a formatter's error, an unknown type or output that isn't text or custom
+parts is an AgentSessionError for the caller, and nothing is queued), gives the custom message a
+new id, and queues it on the agent: it enters the conversation after what is queued before it,
+with no model call. Each CustomToolCall part becomes an assistant message with one tool call, id
+`custom-<custom message id>-<n>`, and the tool message answering it. Adding during setup is
+refused: setup runs every time the session is built, so it would be added again on each resume.
+The store keeps the custom message (id, type, content), never its messages: rebuilding formats it
+again with the formatters registered now, and skips it with a warning if its type has no
+formatter, or its formatter raises or returns something else.
 
 `await session.command(name, *args, **kwargs)` runs a command at once and returns what its handler
 returns. An unknown name, or arguments that don't fit the handler's signature, is an
@@ -47,26 +59,36 @@ A component:
 
 import inspect
 import logging
-from collections.abc import Callable, Sequence
+import uuid
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
-from otter_agent_core.events import UserMessageEvent
+from otter_agent_core.events import CustomMessageEvent, UserMessageEvent
 from otter_agent_core.interfaces import BEFORE_RUN, Listener
 from otter_agent_core.service import AgentCore, agent_core
 from otter_agent_loop.config import Limits
 from otter_agent_loop.events import ToolMessageEvent
 from otter_agent_loop.interfaces import BEFORE_TOOL_CALL, TOOL_RESULT, Model, Tool
-from otter_agent_session.conversation import MessageEntry, SessionEntry, SessionStart
-from otter_agent_session.interfaces import CommandHandler, Extension, SessionStore
+from otter_agent_session.conversation import CustomMessageEntry, MessageEntry, SessionEntry, SessionStart
+from otter_agent_session.interfaces import (
+    CommandHandler,
+    CustomAssistantText,
+    CustomPart,
+    CustomToolCall,
+    CustomUserText,
+    Extension,
+    Formatter,
+    SessionStore,
+)
 from otter_core.errors import OtterError
 from otter_hooks.interfaces import Handler
 from otter_hooks.service import HookBus
 from otter_model_stream.config import check_conversation
-from otter_model_stream.conversation import AssistantMessage, ToolMessage
+from otter_model_stream.conversation import AssistantMessage, ToolCallBlock, ToolMessage, UserMessage
 from otter_model_stream.conversation import Message as ConversationItem
 from otter_model_stream.events import AssistantMessageEvent
 
@@ -85,9 +107,15 @@ class AgentSessionError(OtterError):
 class AgentSession:
     """An agent-core agent whose conversation is recorded in a session store."""
 
-    def __init__(self, core: AgentCore, commands: dict[str, tuple[CommandHandler, str]] | None = None) -> None:
+    def __init__(
+        self,
+        core: AgentCore,
+        commands: dict[str, tuple[CommandHandler, str]] | None = None,
+        formatters: Mapping[str, Formatter] | None = None,
+    ) -> None:
         self._core = core
         self._commands = dict(commands or {})  # name: (handler, the extension that registered it)
+        self._formatters = dict(formatters or {})
 
     async def prompt(self, text: Annotated[str, Field(description="What the user says.")]) -> None:
         """Queue `text` and return at once: it runs, continuing the conversation, after the
@@ -114,11 +142,41 @@ class AgentSession:
         """The names of the session's commands, in the order they were registered."""
         return list(self._commands)
 
+    def add_custom_message(
+        self,
+        custom_type: Annotated[str, Field(description="A registered custom message type.")],
+        content: Annotated[str, Field(description="The custom message's content.")],
+    ) -> None:
+        """Queue a custom message and return at once: it enters the conversation, without a model
+        call, after what is queued before it."""
+        self._add_custom_message(custom_type, content, by=None)
+
+    def _add_custom_message(self, custom_type: str, content: str, *, by: str | None) -> None:
+        prefix = f"{by}: " if by else ""
+        given_type: object = custom_type
+        given_content: object = content
+        if not isinstance(given_type, str):
+            raise AgentSessionError(f"{prefix}a custom message type must be text, not {type(given_type).__name__}")
+        if not isinstance(given_content, str):
+            raise AgentSessionError(f"{prefix}a custom message's content must be text, not {type(given_content).__name__}")
+        if custom_type not in self._formatters:
+            raise AgentSessionError(
+                f"{prefix}no formatter for custom message type {custom_type!r}; "
+                f"{_listing(list(self._formatters), 'no custom message types')}"
+            )
+        custom_id = str(uuid.uuid4())
+        try:
+            messages = _format(self._formatters[custom_type], custom_id, custom_type, content)
+        except _FormatError as exc:
+            raise AgentSessionError(f"{prefix}{exc}") from exc.__cause__
+        self._core.add_custom_message(custom_id, custom_type, content, messages)
+        logger.info("%sadded a %s custom message", f"{by} " if by else "", custom_type)
+
     async def command(self, command: str, /, *args: Any, **kwargs: Any) -> Any:
         """Run the command named `command` with these arguments, at once, and return what its
         handler returns."""
         if command not in self._commands:
-            raise AgentSessionError(f"no command named {command!r}; {_listing(self.commands())}")
+            raise AgentSessionError(f"no command named {command!r}; {_listing(self.commands(), 'no commands')}")
         handler, owner = self._commands[command]
         context = _CommandContext(agent=self)
         call = f"{command}({', '.join([*map(repr, args), *(f'{key}={value!r}' for key, value in kwargs.items())])})"
@@ -150,9 +208,9 @@ class _CommandContext:
     agent: AgentSession
 
 
-def _listing(names: list[str]) -> str:
+def _listing(names: list[str], nothing: str) -> str:
     if not names:
-        return "the session has no commands"
+        return f"the session has {nothing}"
     return "the session has " + (names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}")
 
 
@@ -181,6 +239,8 @@ class _Registry:
         self.handlers: dict[str, list[Handler]] = {}
         self.commands: dict[str, tuple[CommandHandler, str]] = {}
         self.system_message: list[str] = []
+        self.formatters: dict[str, tuple[Formatter, str]] = {}
+        self.session: AgentSession | None = None  # once built: where custom messages go
         self.open = True
 
 
@@ -255,6 +315,31 @@ class _ExtensionContext:
         self._registry.system_message.append(text)
         logger.info("%s appended to the system message", self._extension)
 
+    def register_formatter(self, custom_type: str, formatter: Formatter) -> None:
+        self._check_open()
+        given_type: object = custom_type
+        if not isinstance(given_type, str) or not given_type or any(character.isspace() for character in given_type):
+            raise AgentSessionError(
+                f"{self._extension}: a custom message type must be a word without spaces, not {custom_type!r}"
+            )
+        given: object = formatter
+        if not callable(given):
+            raise AgentSessionError(
+                f"{self._extension}: the formatter for {custom_type!r} must be callable, not {type(given).__name__}"
+            )
+        if custom_type in self._registry.formatters:
+            owner = self._registry.formatters[custom_type][1]
+            raise AgentSessionError(
+                f"{self._extension}: a formatter for custom message type {custom_type!r} is already registered by {owner}"
+            )
+        self._registry.formatters[custom_type] = (formatter, self._extension)
+        logger.info("%s registered a formatter for %s", self._extension, custom_type)
+
+    def add_custom_message(self, custom_type: str, content: str) -> None:
+        if self._registry.open or self._registry.session is None:
+            raise AgentSessionError(f"{self._extension}: custom messages can only be added once the session is set up")
+        self._registry.session._add_custom_message(custom_type, content, by=self._extension)
+
     def _check_open(self) -> None:
         if not self._registry.open:
             raise AgentSessionError(
@@ -284,9 +369,73 @@ async def _set_up(extensions: Sequence[Extension]) -> _Registry:
     return registry
 
 
-def rebuild(entries: Sequence[SessionEntry]) -> list[ConversationItem]:
+class _FormatError(Exception):
+    """A formatter raised, or returned something that isn't text or custom parts."""
+
+
+_OUTPUT = "a formatter returns text, CustomUserText, CustomAssistantText, CustomToolCall or a sequence of them"
+
+
+def _parts(output: object, custom_type: str) -> list[CustomPart]:
+    if isinstance(output, str):
+        return [CustomUserText(text=output)]
+    if isinstance(output, CustomUserText | CustomAssistantText | CustomToolCall):
+        return [output]
+    if isinstance(output, Sequence) and not isinstance(output, bytes):
+        items = list(output)
+        for position, item in enumerate(items):
+            if not isinstance(item, CustomUserText | CustomAssistantText | CustomToolCall):
+                raise _FormatError(
+                    f"the formatter for custom message type {custom_type!r} returned a sequence with "
+                    f"{_a(type(item).__name__)} at [{position}]; {_OUTPUT}"
+                )
+        return items
+    raise _FormatError(
+        f"the formatter for custom message type {custom_type!r} returned {_a(type(output).__name__)}; {_OUTPUT}"
+    )
+
+
+def _a(name: str) -> str:
+    return f"{'an' if name[:1].lower() in 'aeiou' else 'a'} {name}"
+
+
+def _format(formatter: Formatter, custom_id: str, custom_type: str, content: str) -> list[ConversationItem]:
+    """What the model sees of a custom message: its formatter's parts as messages, empty text left
+    out, each tool call with an id made from the custom message's."""
+    try:
+        output: object = formatter(content)
+    except Exception as exc:
+        raise _FormatError(
+            f"the formatter for custom message type {custom_type!r} raised {type(exc).__name__}: {exc}"
+        ) from exc
+    messages: list[ConversationItem] = []
+    calls = 0
+    for part in _parts(output, custom_type):
+        if isinstance(part, CustomUserText):
+            if part.text:
+                messages.append(UserMessage(role="user", content=part.text))
+        elif isinstance(part, CustomAssistantText):
+            if part.text:
+                messages.append(AssistantMessage(role="assistant", content=part.text))
+        else:
+            call_id = f"custom-{custom_id}-{calls}"
+            calls += 1
+            call = ToolCallBlock(type="tool_call", id=call_id, name=part.name, arguments=part.arguments)
+            messages.append(AssistantMessage(role="assistant", content=[call]))
+            messages.append(
+                ToolMessage(role="tool", tool_call_id=call_id, content=part.output, is_error=part.is_error or None)
+            )
+    return messages
+
+
+def rebuild(
+    entries: Sequence[SessionEntry], formatters: Mapping[str, Formatter] | None = None
+) -> list[ConversationItem]:
     """The conversation `entries` record, as agent-core kept it: every message in order, except a
-    turn whose tool calls don't all have results, which is dropped."""
+    turn whose tool calls don't all have results, which is dropped. Each custom message is
+    formatted with `formatters`; one that can't be (no formatter for its type, or the formatter
+    raises or returns something else) is left out, with a warning."""
+    formatters = formatters or {}
     if not entries or not isinstance(entries[0], SessionStart):
         raise AgentSessionError("a session's entries must start with its session entry")
     conversation: list[ConversationItem] = []
@@ -295,6 +444,20 @@ def rebuild(entries: Sequence[SessionEntry]) -> list[ConversationItem]:
     for position, entry in enumerate(entries[1:], start=1):
         if isinstance(entry, SessionStart):
             raise AgentSessionError(f"entries[{position}]: a second session entry")
+        if isinstance(entry, CustomMessageEntry):
+            turn = None  # an unfinished turn before it: its run failed, as agent-core drops it
+            if entry.custom_type not in formatters:
+                logger.warning(
+                    "entries[%d]: no formatter for custom message type %r; the model won't see it",
+                    position,
+                    entry.custom_type,
+                )
+                continue
+            try:
+                conversation += _format(formatters[entry.custom_type], entry.id, entry.custom_type, entry.content)
+            except _FormatError as exc:
+                logger.warning("entries[%d]: %s; the model won't see it", position, exc)
+            continue
         message = entry.message
         if isinstance(message, ToolMessage):
             if turn is None:
@@ -322,6 +485,8 @@ def _recorder(store: SessionStore) -> Listener:
             await store.append(MessageEntry(message=event.message))
         elif isinstance(event, AssistantMessageEvent) and event.message is not None:
             await store.append(MessageEntry(message=event.message))
+        elif isinstance(event, CustomMessageEvent):
+            await store.append(CustomMessageEntry(id=event.id, custom_type=event.custom_type, content=event.content))
 
     return record
 
@@ -344,7 +509,7 @@ async def agent_session(
         list[Extension],
         Field(
             description="Extension components, set up in this order: they register the tools, hook handlers, "
-            "commands and additions to the system message."
+            "commands, custom message formatters and additions to the system message."
         ),
     ] = [],  # noqa: B006  # validated into a fresh list for each component
     system_message: Annotated[
@@ -360,8 +525,8 @@ async def agent_session(
     ] = [],  # noqa: B006  # validated into a fresh list for each component
 ) -> AgentSession:
     """An agent whose conversation is the store's session: rebuilt from its entries, and recorded
-    there as it grows. Its tools, hook handlers and commands are what the extensions register, and
-    its system message is `system_message` with their additions after it."""
+    there as it grows. Its tools, hook handlers, commands and custom message formatters are what the
+    extensions register, and its system message is `system_message` with their additions after it."""
     given: object = store  # the runtime guard: a component may be anything
     if not (callable(getattr(given, "entries", None)) and callable(getattr(given, "append", None))):
         raise AgentSessionError(f"the store must have entries and append methods, not {type(given).__name__}")
@@ -371,13 +536,16 @@ async def agent_session(
         start = SessionStart(started=datetime.now(UTC))
         await store.append(start)
         entries = [start]
+    formatters = {custom_type: formatter for custom_type, (formatter, _) in registry.formatters.items()}
     core = agent_core(
         model,
         [tool for tool, _ in registry.tools.values()],
         system_message=_system_message(system_message, registry.system_message),
         limits=limits,
         hooks=HookBus(registry.handlers) if registry.handlers else None,
-        messages=rebuild(entries),
+        messages=rebuild(entries, formatters),
         listeners=[_recorder(store), *listeners],
     )
-    return AgentSession(core, registry.commands)
+    session = AgentSession(core, registry.commands, formatters)
+    registry.session = session
+    return session

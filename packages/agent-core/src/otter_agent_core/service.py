@@ -10,9 +10,14 @@ background:
 
 - `prompt(text)` adds the text to a queue and returns. Each prompt becomes one run of the loop,
   continuing the conversation, after the runs before it.
+- `add_custom_message(id, custom_type, content, messages)` adds to the same queue and returns: when
+  its turn comes, `messages` (already formatted: agent-core never reads the type or content) join
+  the conversation without a model call, and listeners get a CustomMessageEvent. They must stand
+  on their own: every tool call answered within them, every tool message answering one of them.
 - `is_idle()` is true when nothing is running or queued; `wait_for_idle()` returns once it is.
 - `abort()` stops the run in progress before its next model call (agent-loop's abort event) and
-  drops the queued prompts. The run keeps the turns it finished.
+  drops the queued prompts. The run keeps the turns it finished. Queued custom messages are not
+  dropped, here or after a failed run or a blocked prompt: they are context, not work.
 - A run that raises stops where it is: the agent keeps the user's prompt and every complete turn
   (an assistant message and a result for each of its tool calls), drops an unfinished one, drops
   the queued prompts, logs the exception, and tells listeners with a RunFailed.
@@ -51,11 +56,19 @@ import logging
 from collections import deque
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, ValidationError
 
-from otter_agent_core.events import AgentCoreEvent, PromptBlocked, PromptsDropped, RunFailed, UserMessageEvent
+from otter_agent_core.events import (
+    AgentCoreEvent,
+    CustomMessageEvent,
+    PromptBlocked,
+    PromptsDropped,
+    RunFailed,
+    UserMessageEvent,
+)
 from otter_agent_core.interfaces import BEFORE_RUN, BlockPrompt, HookBus, Listener, ReplacePrompt
 from otter_agent_loop.config import Limits
 from otter_agent_loop.events import Hook, ToolMessageEvent
@@ -74,6 +87,14 @@ logger = logging.getLogger(__name__)
 
 class AgentCoreError(OtterError):
     """The agent was given something it can't work with."""
+
+
+@dataclass(frozen=True)
+class _Custom:
+    """A queued custom message: what enters the conversation, and what listeners are told."""
+
+    event: CustomMessageEvent
+    messages: list[ConversationMessage]
 
 
 class _Subscription:
@@ -120,7 +141,7 @@ class AgentCore:
         self.hooks = hooks
         self._conversation: list[ConversationMessage] = list(messages)
         self._subscriptions = [_Subscription(listener) for listener in listeners]
-        self._queue: deque[str] = deque()
+        self._queue: deque[str | _Custom] = deque()
         self._aborted: list[str] = []  # prompts abort() dropped, not yet reported
         self._task: asyncio.Task[None] | None = None
         self._abort: asyncio.Event | None = None
@@ -131,6 +152,32 @@ class AgentCore:
         """Queue `text` and return at once: it runs, continuing the conversation, after the
         prompts before it."""
         self._queue.append(text)
+        self._start()
+
+    def add_custom_message(
+        self,
+        id: Annotated[str, Field(description="The custom message's id.")],
+        custom_type: Annotated[str, Field(description="Its type.")],
+        content: Annotated[str, Field(description="Its content.")],
+        messages: Annotated[
+            Sequence[ConversationMessage], Field(description="What the model sees of it; may be empty.")
+        ],
+    ) -> None:
+        """Queue a custom message and return at once: after what is queued before it, `messages`
+        join the conversation (no model call) and listeners get a CustomMessageEvent."""
+        given = list(messages)
+        try:
+            check_conversation(given, [])
+        except ValueError as exc:
+            raise AgentCoreError(f"custom message {id!r}: its messages: {exc}") from exc
+        last = given[-1] if given else None
+        if isinstance(last, AssistantMessage) and last.tool_calls():
+            raise AgentCoreError(f"custom message {id!r}: its messages end with tool calls that have no results")
+        event = CustomMessageEvent(id=id, custom_type=custom_type, content=content)
+        self._queue.append(_Custom(event=event, messages=given))
+        self._start()
+
+    def _start(self) -> None:
         self._idle.clear()
         if self._task is None:
             self._task = asyncio.create_task(self._work())
@@ -146,8 +193,8 @@ class AgentCore:
     def abort(self) -> None:
         """Stop the run in progress before its next model call, and drop the queued prompts.
         Prompts sent afterwards run as usual. Does nothing when idle."""
-        self._aborted.extend(self._queue)  # reported by the worker, once the run in progress has ended
-        self._queue.clear()
+        self._aborted.extend(self._prompts())  # reported by the worker, once the run in progress has ended
+        self._keep_custom()
         if self._abort is not None:
             self._abort.set()
 
@@ -170,9 +217,13 @@ class AgentCore:
                     await self._emit(PromptsDropped(reason="aborted", prompts=dropped))
                 if not self._queue:
                     break
-                text = self._queue.popleft()
+                item = self._queue.popleft()
+                if isinstance(item, _Custom):
+                    self._conversation.extend(item.messages)
+                    await self._emit(item.event)
+                    continue
                 self._abort = asyncio.Event()
-                await self._run(text, self._abort)
+                await self._run(item, self._abort)
                 self._abort = None
         finally:
             self._task = None
@@ -222,17 +273,23 @@ class AgentCore:
             await self._drop_queue("failed")
 
     async def _drop_queue(self, reason: Literal["failed", "blocked"]) -> None:
-        """Drop the queued prompts, and tell listeners if there were any."""
-        if self._queue:
-            dropped = list(self._queue)
-            self._queue.clear()
+        """Drop the queued prompts (not custom messages), and tell listeners if there were any."""
+        if dropped := self._prompts():
+            self._keep_custom()
             await self._emit(PromptsDropped(reason=reason, prompts=dropped))
+
+    def _prompts(self) -> list[str]:
+        return [item for item in self._queue if isinstance(item, str)]
+
+    def _keep_custom(self) -> None:
+        """Drop the queued prompts, keeping the custom messages in order."""
+        self._queue = deque(item for item in self._queue if isinstance(item, _Custom))
 
     async def _before_run(self, text: str) -> BlockPrompt | ReplacePrompt | None:
         """Emit before_run, tell listeners, and read the decision: None to run `text` as it is."""
         if self.hooks is None:
             return None
-        payload: dict[str, JsonValue] = {"prompt": text, "queued": len(self._queue)}
+        payload: dict[str, JsonValue] = {"prompt": text, "queued": len(self._prompts())}
         decision = await self.hooks.emit(BEFORE_RUN, payload)
         await self._emit(Hook(hook=BEFORE_RUN, payload=payload, decision=decision))
         if decision is None:

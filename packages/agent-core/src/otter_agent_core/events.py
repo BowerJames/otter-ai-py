@@ -6,14 +6,21 @@ which starts its run; then every event of the run, as agent-loop's run yields it
 ends with exactly one of the loop's Done, a PromptBlocked (`before_run` blocked it) or a RunFailed
 (the run raised; it may come before the UserMessageEvent, if `before_run` itself failed).
 
+A custom message (`add_custom_message`) waits in the same queue. When its turn comes it enters the
+conversation without a run (its messages, already formatted by whoever added it, follow the
+conversation as it is) and listeners get a CustomMessageEvent. An abort, a failed run or a blocked
+prompt drops only the queued prompts: queued custom messages still go in.
+
 Queued prompts that will never run are reported in a PromptsDropped, straight after the event that
 ended the run: `abort()` (after the aborted run's Done, or on its own if no run had started), a
 failed run, or a blocked prompt. So every prompt sent either gets a UserMessageEvent, a
 PromptBlocked, a RunFailed, or appears in a PromptsDropped.
 
 The conversation, as the agent keeps it, is the `message` of each `user_message`,
-`assistant_message` (unless it is None) and `tool_message` event, in order; the agent
-leaves out a turn whose tool calls didn't all get a result, which happens only in a failed run.
+`assistant_message` (unless it is None) and `tool_message` event, in order, with each custom
+message's messages where its `custom_message` event is (the event names the custom message, not
+the messages it became); the agent leaves out a turn whose tool calls didn't all get a result,
+which happens only in a failed run.
 """
 
 from typing import Literal
@@ -23,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from otter_agent_loop.events import LoopEvent
 from otter_model_stream.conversation import UserMessage
 
-__all__ = ["AgentCoreEvent", "PromptBlocked", "PromptsDropped", "RunFailed", "UserMessageEvent"]
+__all__ = ["AgentCoreEvent", "CustomMessageEvent", "PromptBlocked", "PromptsDropped", "RunFailed", "UserMessageEvent"]
 
 
 class UserMessageEvent(BaseModel):
@@ -34,6 +41,17 @@ class UserMessageEvent(BaseModel):
     type: Literal["user_message"] = "user_message"
     message: UserMessage = Field(description="The user message added, after any `before_run` replacement.")
     prompt: str = Field(description="The text as it was sent to `prompt()`.")
+
+
+class CustomMessageEvent(BaseModel):
+    """A custom message entered the conversation, without a run."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    type: Literal["custom_message"] = "custom_message"
+    id: str = Field(description="The custom message's id, as it was added.")
+    custom_type: str = Field(description="Its type, as it was added.")
+    content: str = Field(description="Its content, as it was added.")
 
 
 class RunFailed(BaseModel):
@@ -71,5 +89,5 @@ class PromptsDropped(BaseModel):
     prompts: list[str] = Field(min_length=1, description="The prompts, as sent, in the order they were sent.")
 
 
-AgentCoreEvent = UserMessageEvent | LoopEvent | RunFailed | PromptBlocked | PromptsDropped
+AgentCoreEvent = UserMessageEvent | CustomMessageEvent | LoopEvent | RunFailed | PromptBlocked | PromptsDropped
 """Anything a listener receives."""

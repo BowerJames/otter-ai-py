@@ -8,10 +8,19 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, JsonValue
 
-from otter_agent_core.events import RunFailed
+from otter_agent_core.events import CustomMessageEvent, RunFailed
 from otter_agent_loop.interfaces import ConversationMessage, Tool, ToolDefinition, ToolOutput
-from otter_agent_session.conversation import MessageEntry, SessionEntry, SessionStart
-from otter_agent_session.interfaces import CommandHandler, Extension, ExtensionCommandContext, ExtensionContext
+from otter_agent_session.conversation import CustomMessageEntry, MessageEntry, SessionEntry, SessionStart
+from otter_agent_session.interfaces import (
+    CommandHandler,
+    CustomAssistantText,
+    CustomToolCall,
+    CustomUserText,
+    Extension,
+    ExtensionCommandContext,
+    ExtensionContext,
+    Formatter,
+)
 from otter_agent_session.service import AgentSessionError, agent_session, rebuild
 from otter_hooks.interfaces import Decision, Payload
 from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
@@ -748,3 +757,308 @@ async def test_an_empty_system_message_with_only_empty_additions_stays_empty() -
     await agent.wait_for_idle()
 
     assert model.system_messages == [""]
+
+
+# --- custom messages --------------------------------------------------------------------------
+
+
+def formats(name: str = "formats", **formatters: Formatter) -> Extension:
+    """An extension that registers these formatters, by type, in order, and keeps its context."""
+
+    async def extension(api: ExtensionContext) -> None:
+        for custom_type, formatter in formatters.items():
+            api.register_formatter(custom_type, formatter)
+        kept.append(api)
+
+    kept: list[ExtensionContext] = []
+    extension.__name__ = name
+    extension.kept = kept  # type: ignore[attr-defined]  # the test reaches the context through it
+    return extension
+
+
+def context_of(extension: Extension) -> ExtensionContext:
+    kept: list[ExtensionContext] = extension.kept  # type: ignore[attr-defined]  # set by formats()
+    return kept[0]
+
+
+def reminder(content: str) -> str:
+    return f"Reminder: {content}"
+
+
+def custom_entries(store: MemoryStore) -> list[CustomMessageEntry]:
+    return [entry for entry in store.kept if isinstance(entry, CustomMessageEntry)]
+
+
+async def test_a_custom_message_is_stored_as_added_and_the_model_sees_it_formatted() -> None:
+    store = MemoryStore()
+    model = ScriptedModel([answer("Milk.")])
+    events: list[BaseModel] = []
+
+    async def listener(event: BaseModel) -> None:
+        events.append(event)
+
+    extension = formats(reminder=reminder)
+    agent = await agent_session(model, store, [extension], listeners=[listener])
+    context_of(extension).add_custom_message("reminder", "buy milk")
+    await agent.wait_for_idle()
+    assert model.seen == []  # adding never calls the model
+
+    await agent.prompt("What should I remember?")
+    await agent.wait_for_idle()
+
+    [entry] = custom_entries(store)
+    assert (entry.custom_type, entry.content) == ("reminder", "buy milk")  # the content, not the formatted text
+    assert events[0] == CustomMessageEvent(id=entry.id, custom_type="reminder", content="buy milk")
+    assert model.seen == [[user("Reminder: buy milk"), user("What should I remember?")]]
+    assert [type(e).__name__ for e in store.kept] == ["SessionStart", "CustomMessageEntry", "MessageEntry", "MessageEntry"]
+
+
+async def test_the_host_and_command_handlers_can_add_custom_messages() -> None:
+    model = ScriptedModel([answer("Both.")])
+
+    async def remind(context: ExtensionCommandContext, text: str) -> None:
+        context.agent.add_custom_message("reminder", text)
+
+    agent = await agent_session(model, MemoryStore(), [formats(reminder=reminder), commands(remind=remind)])
+    agent.add_custom_message("reminder", "buy milk")
+    await agent.command("remind", "buy eggs")
+    await agent.prompt("What should I remember?")
+    await agent.wait_for_idle()
+
+    assert model.seen == [[user("Reminder: buy milk"), user("Reminder: buy eggs"), user("What should I remember?")]]
+
+
+async def test_any_extension_can_add_any_registered_type(caplog: pytest.LogCaptureFixture) -> None:
+    adder = formats("adder")  # registers no type of its own
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(ScriptedModel([]), MemoryStore(), [formats("reminders", reminder=reminder), adder])
+        context_of(adder).add_custom_message("reminder", "buy milk")
+        await agent.wait_for_idle()
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "extensions[0] (reminders) registered a formatter for reminder",
+        "extensions[1] (adder) added a reminder custom message",
+    ]
+
+
+async def test_a_custom_message_added_mid_run_enters_once_the_run_is_over() -> None:
+    model = ScriptedModel([calls(("c1", "add", {"a": 5, "b": 6})), answer("11."), answer("Noted.")])
+
+    async def notes(api: ExtensionContext) -> None:
+        api.register_formatter("reminder", reminder)
+
+        async def note(payload: Any) -> None:
+            api.add_custom_message("reminder", f"the tool returned {payload['output']}")  # returns at once
+
+        api.on("tool_result", note)
+
+    agent = await agent_session(model, MemoryStore(), [tools(AddTool()), notes])
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+    await agent.prompt("What did it return?")
+    await agent.wait_for_idle()
+
+    asked = [user("What is 5 + 6?"), calling(("c1", "add", {"a": 5, "b": 6})), result("c1", "11")]
+    assert model.seen[1] == asked  # the rest of the run doesn't see it
+    assert model.seen[2] == [*asked, reply("11."), user("Reminder: the tool returned 11"), user("What did it return?")]
+
+
+async def test_a_formatter_may_return_text_parts_or_a_sequence_of_them() -> None:
+    def everything(content: str) -> list[CustomUserText | CustomAssistantText | CustomToolCall]:
+        return [
+            CustomUserText(text=f"Load {content}."),
+            CustomAssistantText(text="Loading."),
+            CustomToolCall(name="skill", arguments={"name": content}, output="Run pdftotext."),
+            CustomToolCall(name="skill", arguments={"name": "missing"}, output="no such skill", is_error=True),
+        ]
+
+    store = MemoryStore()
+    model = ScriptedModel([answer("OK.")])
+    agent = await agent_session(model, store, [formats(skill=everything)])
+    agent.add_custom_message("skill", "pdf")
+    await agent.prompt("Go")
+    await agent.wait_for_idle()
+
+    [entry] = custom_entries(store)
+    first, second = f"custom-{entry.id}-0", f"custom-{entry.id}-1"
+    assert model.seen == [[
+        user("Load pdf."),
+        AssistantMessage(role="assistant", content="Loading."),
+        calling((first, "skill", {"name": "pdf"})),
+        result(first, "Run pdftotext."),
+        calling((second, "skill", {"name": "missing"})),
+        ToolMessage(role="tool", tool_call_id=second, content="no such skill", is_error=True),
+        user("Go"),
+    ]]
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["", [], CustomUserText(text=""), [CustomAssistantText(text=""), CustomUserText(text="")]],
+)
+async def test_empty_output_keeps_the_custom_message_from_the_model(output: Any) -> None:
+    store = MemoryStore()
+    model = ScriptedModel([answer("OK.")])
+    agent = await agent_session(model, store, [formats(ui_note=lambda content: output)])
+    agent.add_custom_message("ui_note", "green")
+    await agent.prompt("Hi")
+    await agent.wait_for_idle()
+
+    assert model.seen == [[user("Hi")]]
+    assert [(e.custom_type, e.content) for e in custom_entries(store)] == [("ui_note", "green")]  # still kept
+
+
+async def test_the_same_custom_message_twice_gets_tool_calls_with_different_ids() -> None:
+    model = ScriptedModel([answer("OK.")])
+    skill = lambda name: CustomToolCall(name="skill", arguments={"name": name}, output="Run pdftotext.")  # noqa: E731
+    agent = await agent_session(model, MemoryStore(), [formats(skill=skill)])
+    agent.add_custom_message("skill", "pdf")
+    agent.add_custom_message("skill", "pdf")
+    await agent.prompt("Go")
+    await agent.wait_for_idle()
+
+    [seen] = model.seen
+    ids = [call.id for message in seen if isinstance(message, AssistantMessage) for call in message.tool_calls()]
+    assert len(ids) == 2 and ids[0] != ids[1]
+
+
+async def test_a_rebuilt_session_gets_the_same_messages_from_its_custom_messages() -> None:
+    skill = lambda name: CustomToolCall(name="skill", arguments={"name": name}, output="Run pdftotext.")  # noqa: E731
+    store = MemoryStore()
+    first = ScriptedModel([answer("OK.")])
+    agent = await agent_session(first, store, [formats(skill=skill)])
+    agent.add_custom_message("skill", "pdf")
+    await agent.prompt("Go")
+    await agent.wait_for_idle()
+
+    again = ScriptedModel([answer("Again.")])
+    agent = await agent_session(again, store, [formats(skill=skill)])
+    await agent.prompt("More")
+    await agent.wait_for_idle()
+
+    assert again.seen[0] == [*first.seen[0], reply("OK."), user("More")]  # ids and all: a prompt cache still matches
+
+
+async def test_a_rebuild_formats_custom_messages_with_the_formatters_registered_now() -> None:
+    store = MemoryStore([*session(), CustomMessageEntry(id="m1", custom_type="reminder", content="buy milk")])
+    model = ScriptedModel([answer("Milk.")])
+    agent = await agent_session(model, store, [formats(reminder=lambda content: f"Remember: {content}")])
+    await agent.prompt("What should I remember?")
+    await agent.wait_for_idle()
+
+    assert model.seen == [[user("Remember: buy milk"), user("What should I remember?")]]
+
+
+def failing(content: str) -> str:
+    raise KeyError(content)
+
+
+@pytest.mark.parametrize(
+    ("extensions", "warning"),
+    [
+        ([], "entries[1]: no formatter for custom message type 'reminder'; the model won't see it"),
+        (
+            [formats(reminder=failing)],
+            "entries[1]: the formatter for custom message type 'reminder' raised KeyError: 'buy milk'; the model won't see it",
+        ),
+        (
+            [formats(reminder=lambda content: 42)],  # type: ignore[arg-type]  # deliberately wrong
+            "entries[1]: the formatter for custom message type 'reminder' returned an int; a formatter returns text, "
+            "CustomUserText, CustomAssistantText, CustomToolCall or a sequence of them; the model won't see it",
+        ),
+    ],
+)
+async def test_a_custom_message_a_rebuild_cant_format_is_left_out_with_a_warning(
+    extensions: list[Extension], warning: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = MemoryStore(
+        [START, CustomMessageEntry(id="m1", custom_type="reminder", content="buy milk"), *session(user("Hello"), reply("Hello!"))[1:]]
+    )
+    model = ScriptedModel([answer("Milk.")])
+    with caplog.at_level(logging.WARNING, logger="otter_agent_session.service"):
+        agent = await agent_session(model, store, extensions)
+    await agent.prompt("What should I remember?")
+    await agent.wait_for_idle()
+
+    assert [record.getMessage() for record in caplog.records] == [warning]
+    assert model.seen == [[user("Hello"), reply("Hello!"), user("What should I remember?")]]
+    assert len(custom_entries(store)) == 1  # the entry stays
+
+
+def test_a_custom_message_ends_an_unfinished_turn_before_it() -> None:
+    entries: list[SessionEntry] = [
+        *session(user("Add"), calling(("c1", "add", {"a": 1, "b": 2}))),  # its run failed: no result
+        CustomMessageEntry(id="m1", custom_type="reminder", content="buy milk"),
+    ]
+    assert rebuild(entries, {"reminder": reminder}) == [user("Add"), user("Reminder: buy milk")]
+
+
+async def test_adding_a_custom_message_during_setup_is_refused() -> None:
+    async def early(api: ExtensionContext) -> None:
+        api.register_formatter("greeting", lambda content: content)
+        api.add_custom_message("greeting", "Hello")
+
+    with pytest.raises(
+        AgentSessionError, match=r"extensions\[0\] \(early\): custom messages can only be added once the session is set up"
+    ):
+        await agent_session(ScriptedModel([]), MemoryStore(), [early])
+
+
+@pytest.mark.parametrize(
+    ("extensions", "add", "problem"),
+    [
+        ([formats(reminder=reminder)], ("todo", "x"), "no formatter for custom message type 'todo'; the session has reminder"),
+        ([], ("todo", "x"), "no formatter for custom message type 'todo'; the session has no custom message types"),
+        ([formats(reminder=reminder)], ("reminder", 42), "a custom message's content must be text, not int"),
+        ([formats(reminder=failing)], ("reminder", "x"), "the formatter for custom message type 'reminder' raised KeyError: 'x'"),
+        (
+            [formats(raw=lambda content: ToolMessage(role="tool", tool_call_id="never", content=content))],  # type: ignore[arg-type]  # deliberately wrong
+            ("raw", "x"),
+            "the formatter for custom message type 'raw' returned a ToolMessage; a formatter returns text",
+        ),
+        (
+            [formats(raw=lambda content: [CustomUserText(text="ok"), content])],  # deliberately wrong: a str inside the sequence
+            ("raw", "x"),
+            r"the formatter for custom message type 'raw' returned a sequence with a str at \[1\]",
+        ),
+    ],
+)
+async def test_adding_a_custom_message_that_cant_be_formatted_is_refused_and_nothing_is_queued(
+    extensions: list[Extension], add: tuple[Any, Any], problem: str
+) -> None:
+    store = MemoryStore()
+    agent = await agent_session(ScriptedModel([]), store, extensions)
+    with pytest.raises(AgentSessionError, match=problem):
+        agent.add_custom_message(*add)
+    assert agent.is_idle()
+    await agent.wait_for_idle()
+    assert custom_entries(store) == []
+
+
+@pytest.mark.parametrize(
+    ("custom_type", "formatter", "problem"),
+    [
+        ("two words", reminder, "a custom message type must be a word without spaces, not 'two words'"),
+        ("", reminder, "a custom message type must be a word without spaces, not ''"),
+        ("reminder", "not callable", "the formatter for 'reminder' must be callable, not str"),
+    ],
+)
+async def test_formatters_a_session_cant_be_set_up_with(custom_type: str, formatter: Any, problem: str) -> None:
+    with pytest.raises(AgentSessionError, match=problem):
+        await agent_session(ScriptedModel([]), MemoryStore(), [formats(**{custom_type: formatter})])
+
+
+async def test_a_custom_message_type_gets_one_formatter() -> None:
+    with pytest.raises(
+        AgentSessionError,
+        match=r"extensions\[1\] \(other\): a formatter for custom message type 'reminder' is already registered by "
+        r"extensions\[0\] \(formats\)",
+    ):
+        await agent_session(ScriptedModel([]), MemoryStore(), [formats(reminder=reminder), formats("other", reminder=reminder)])
+
+
+async def test_registering_a_formatter_after_setup_is_refused() -> None:
+    extension = formats()
+    await agent_session(ScriptedModel([]), MemoryStore(), [extension])
+    with pytest.raises(AgentSessionError, match="only register while"):
+        context_of(extension).register_formatter("late", reminder)

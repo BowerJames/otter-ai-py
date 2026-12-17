@@ -1,7 +1,8 @@
 """What the agent is given besides agent-loop's parts, and the hook point it emits.
 
 Given a hook bus, the agent emits `before_run` when a queued prompt is about to run, before it
-enters the conversation, with the payload `{"prompt": <text>, "queued": <prompts still waiting>}`.
+enters the conversation, with the payload `{"prompt": <text>, "queued": <prompts still waiting>}` (custom messages waiting
+aren't counted).
 A handler decides:
 
 - null: run the prompt as it is;
