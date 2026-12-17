@@ -75,17 +75,24 @@ __all__ = [
     "FormatterOutput",
     "HookContext",
     "HookHandler",
+    "ReadOnlySessionStore",
     "RunContext",
     "SessionStore",
 ]
 
 
-class SessionStore(Protocol):
-    """One session's entries, append-only."""
+class ReadOnlySessionStore(Protocol):
+    """One session's entries, to read. What the session records is more than the model sees: a
+    hidden custom message is there, and so is a failed run's unfinished turn, which rebuilding
+    leaves out."""
 
     async def entries(self) -> list[SessionEntry]:
         """Every entry, oldest first; empty for a session that hasn't started."""
         ...
+
+
+class SessionStore(ReadOnlySessionStore, Protocol):
+    """One session's entries, append-only."""
 
     async def append(self, entry: SessionEntry) -> None:
         """Add `entry` at the end. Entries are never changed or removed."""
@@ -161,6 +168,11 @@ class Agent(Protocol):
         """The names of the session's commands, in the order they were registered."""
         ...
 
+    @property
+    def store(self) -> ReadOnlySessionStore:
+        """The session's entries, read-only."""
+        ...
+
 
 class ExtensionCommandContext(Protocol):
     """What a command handler is given first."""
@@ -173,6 +185,11 @@ class ExtensionCommandContext(Protocol):
 
 class RunContext(Protocol):
     """What a tool or hook handler is given first: what it may do while the run waits for it."""
+
+    @property
+    def store(self) -> ReadOnlySessionStore:
+        """The session's entries, read-only."""
+        ...
 
     @property
     def messages(self) -> Sequence[Message]:
@@ -223,7 +240,13 @@ CommandHandler = Callable[..., Awaitable[Any]]
 
 class ExtensionContext(Protocol):
     """What an extension registers what it brings on, during setup: tools, hook handlers, commands,
-    custom message formatters and additions to the system message."""
+    custom message formatters and additions to the system message. It can also read the session's
+    entries, so state an extension keeps as custom messages comes back on every resume."""
+
+    @property
+    def store(self) -> ReadOnlySessionStore:
+        """The session's entries, read-only: on a new session, only its start."""
+        ...
 
     def register_tool(self, tool: ExtensionTool) -> None:
         """Offer `tool` to the model. Its name must not be taken."""

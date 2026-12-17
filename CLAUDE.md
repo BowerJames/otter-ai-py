@@ -226,7 +226,9 @@ packages/
                `register_command(name, handler)`, `register_formatter(custom_type, formatter)`,
                `append_system_message(text)`, fixed for the session's life, so a prompt cache
                keeps it); the ExtensionContext only registers, during setup: acting at runtime
-               goes through each primitive's own context; `session.command(name, *args, **kwargs)`
+               goes through each primitive's own context; every context (setup's, a run's, a
+               command's agent) and the session have `store`, the session's entries read-only
+               (ReadOnlySessionStore), so state kept as custom messages comes back on resume; `session.command(name, *args, **kwargs)`
                runs a command's handler at once with an ExtensionCommandContext (its `agent` is
                the session); a command's agent, a tool's or hook's run context, or the session can
                `add_custom_message(custom_type, content)`: the store

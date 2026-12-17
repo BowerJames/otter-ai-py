@@ -1273,3 +1273,110 @@ async def test_a_tool_that_takes_only_the_arguments_is_refused() -> None:
         AgentSessionError, match=r"extensions\[0\] \(tools\): tool 'plain' must take the run context and the arguments"
     ):
         await agent_session(ScriptedModel([]), MemoryStore(), [tools(PlainTool())])  # type: ignore[arg-type]  # deliberately agent-loop's shape
+
+
+# --- the read-only store every context offers ------------------------------------------------
+
+
+def kinds(entries: Sequence[SessionEntry]) -> list[str]:
+    """Each entry as `session`, its message's role, or `<type>: <content>` for a custom message."""
+    return [
+        "session"
+        if isinstance(entry, SessionStart)
+        else entry.message.role
+        if isinstance(entry, MessageEntry)
+        else f"{entry.custom_type}: {entry.content}"
+        for entry in entries
+    ]
+
+
+async def test_a_tool_reads_what_the_session_recorded_including_what_the_model_never_sees() -> None:
+    async def read(context: RunContext) -> str:
+        return ", ".join(kinds(await context.store.entries()))
+
+    model = ScriptedModel([calls(("c1", "entries", {})), answer("Listed.")])
+    agent = await agent_session(
+        model, MemoryStore(), [formats(note=lambda content: ""), tools(ContextTool("entries", read))]
+    )
+    agent.add_custom_message("note", "green")
+    await agent.prompt("What is recorded?")
+    await agent.wait_for_idle()
+
+    assert model.seen[0] == [user("What is recorded?")]  # the note is hidden from the model
+    assert model.seen[1][-1] == result("c1", "session, note: green, user, assistant")
+
+
+async def test_hook_handlers_and_commands_read_the_same_entries_as_the_host() -> None:
+    seen: list[list[str]] = []
+
+    async def before_run(context: HookContext, payload: Payload) -> None:
+        seen.append(kinds(await context.store.entries()))
+
+    async def read(context: ExtensionCommandContext) -> list[str]:
+        return kinds(await context.agent.store.entries())
+
+    store = MemoryStore()
+    agent = await agent_session(
+        ScriptedModel([answer("Hi."), answer("Again.")]),
+        store,
+        [on_hooks(before_run, "before_run"), commands(read=read)],
+    )
+    await agent.prompt("Hello")
+    await agent.wait_for_idle()
+    await agent.prompt("Again")
+    await agent.wait_for_idle()
+
+    assert seen == [["session"], ["session", "user", "assistant"]]  # the prompt being decided on isn't in yet
+    assert await agent.command("read") == kinds(store.kept)
+    assert kinds(await agent.store.entries()) == kinds(store.kept)
+
+
+async def test_an_extension_reads_the_entries_at_setup_so_its_state_comes_back_on_resume() -> None:
+    seen: list[list[str]] = []
+
+    async def counts(api: ExtensionContext) -> None:
+        entries = await api.store.entries()
+        seen.append(kinds(entries))
+        count = sum(isinstance(entry, CustomMessageEntry) and entry.custom_type == "reminder" for entry in entries)
+        api.append_system_message(f"Reminders so far: {count}.")
+
+    store = MemoryStore()
+    model = ScriptedModel([answer("OK."), answer("Two.")])
+    first = await agent_session(model, store, [formats(reminder=reminder), counts], system_message="Be brief.")
+    first.add_custom_message("reminder", "buy milk")
+    first.add_custom_message("reminder", "call mum")
+    await first.prompt("Remember these.")
+    await first.wait_for_idle()
+
+    second = await agent_session(model, store, [formats(reminder=reminder), counts], system_message="Be brief.")
+    await second.prompt("How many?")
+    await second.wait_for_idle()
+
+    assert seen == [["session"], ["session", "reminder: buy milk", "reminder: call mum", "user", "assistant"]]
+    assert model.system_messages == ["Be brief.\n\nReminders so far: 0.", "Be brief.\n\nReminders so far: 2."]
+
+
+async def test_setup_sees_a_new_sessions_start_which_is_written_once_setup_succeeds() -> None:
+    seen: list[SessionEntry] = []
+    store = MemoryStore()
+
+    async def reads(api: ExtensionContext) -> None:
+        seen.extend(await api.store.entries())
+        assert store.kept == []  # not written yet
+
+    await agent_session(ScriptedModel([]), store, [reads])
+
+    assert seen == store.kept
+    assert isinstance(store.kept[0], SessionStart)
+
+
+async def test_the_store_extensions_are_given_only_reads() -> None:
+    async def appends(api: ExtensionContext) -> None:
+        await api.store.append(SessionStart(started=datetime.now(UTC)))  # type: ignore[attr-defined]  # deliberately: read-only
+
+    store = MemoryStore()
+    with pytest.raises(
+        AgentSessionError, match=r"extensions\[0\] \(appends\) failed: AttributeError: .* has no attribute 'append'"
+    ):
+        await agent_session(ScriptedModel([]), store, [appends])
+    assert store.kept == []

@@ -89,6 +89,7 @@ from otter_agent_session.interfaces import (
     Formatter,
     ExtensionTool,
     HookHandler,
+    ReadOnlySessionStore,
     SessionStore,
 )
 from otter_core.errors import OtterError
@@ -111,18 +112,41 @@ class AgentSessionError(OtterError):
     """The session can't be built: its store or its entries are not what they should be."""
 
 
+class _ReadOnlyStore:
+    """A session store seen through `entries` alone, so `append` can't be reached from it.
+    `start`, while the session start isn't written yet (during setup of a new session), is shown
+    as the store's one entry."""
+
+    def __init__(self, store: ReadOnlySessionStore, start: SessionStart | None = None) -> None:
+        self._store = store
+        self._start = start
+
+    async def entries(self) -> list[SessionEntry]:
+        entries = await self._store.entries()
+        if not entries and self._start is not None:
+            return [self._start]
+        return entries
+
+
 class AgentSession:
     """An agent-core agent whose conversation is recorded in a session store."""
 
     def __init__(
         self,
         core: AgentCore,
+        store: ReadOnlySessionStore,
         commands: dict[str, tuple[CommandHandler, str]] | None = None,
         formatters: Mapping[str, Formatter] | None = None,
     ) -> None:
         self._core = core
+        self._store = _ReadOnlyStore(store)
         self._commands = dict(commands or {})  # name: (handler, the extension that registered it)
         self._formatters = dict(formatters or {})
+
+    @property
+    def store(self) -> ReadOnlySessionStore:
+        """The session's entries, read-only."""
+        return self._store
 
     async def prompt(self, text: Annotated[str, Field(description="What the user says.")]) -> None:
         """Queue `text` and return at once: it runs, continuing the conversation, after the
@@ -240,6 +264,10 @@ class _CommandAgent:
     def commands(self) -> list[str]:
         return self._session.commands()
 
+    @property
+    def store(self) -> ReadOnlySessionStore:
+        return self._session.store
+
     def add_custom_message(self, custom_type: str, content: str) -> None:
         self._session._add_custom_message(
             custom_type, content, by=self._extension, source=f"the {self._command} command"
@@ -292,9 +320,14 @@ class _Registry:
 class _ExtensionContext:
     """One extension's view of the registry: what it registers is attributed to it."""
 
-    def __init__(self, registry: _Registry, extension: str) -> None:
+    def __init__(self, registry: _Registry, extension: str, store: ReadOnlySessionStore) -> None:
         self._registry = registry
         self._extension = extension
+        self._store = store
+
+    @property
+    def store(self) -> ReadOnlySessionStore:
+        return self._store
 
     def register_tool(self, tool: ExtensionTool) -> None:
         self._check_open()
@@ -401,7 +434,7 @@ class _ExtensionContext:
             )
 
 
-async def _set_up(extensions: Sequence[Extension]) -> _Registry:
+async def _set_up(extensions: Sequence[Extension], store: ReadOnlySessionStore) -> _Registry:
     """Call each extension in order on its own context; the registry is closed afterwards."""
     registry = _Registry()
     for position, extension in enumerate(extensions):
@@ -411,7 +444,7 @@ async def _set_up(extensions: Sequence[Extension]) -> _Registry:
         name = getattr(given, "__name__", None) or type(given).__name__
         label = f"extensions[{position}] ({name})"
         try:
-            pending: object = extension(_ExtensionContext(registry, label))
+            pending: object = extension(_ExtensionContext(registry, label, store))
             if not inspect.isawaitable(pending):
                 raise AgentSessionError(f"{label}: an extension must be async; calling it returned {type(pending).__name__}")
             await pending
@@ -546,6 +579,10 @@ class _RunContext:
     def messages(self) -> list[ConversationItem]:
         return self._session._core.messages()
 
+    @property
+    def store(self) -> ReadOnlySessionStore:
+        return self._session.store
+
     def abort(self) -> None:
         logger.info("%s aborted the run from %s", self._extension, self._source)
         self._session.abort()
@@ -657,10 +694,12 @@ async def agent_session(
     given: object = store  # the runtime guard: a component may be anything
     if not (callable(getattr(given, "entries", None)) and callable(getattr(given, "append", None))):
         raise AgentSessionError(f"the store must have entries and append methods, not {type(given).__name__}")
-    registry = await _set_up(extensions)
     entries = await store.entries()
-    if not entries:
-        start = SessionStart(started=datetime.now(UTC))
+    start = None if entries else SessionStart(started=datetime.now(UTC))
+    # Setup sees a new session's start, which is only written once setup has succeeded: a session
+    # that fails to build leaves its store as it was.
+    registry = await _set_up(extensions, _ReadOnlyStore(store, start))
+    if start is not None:
         await store.append(start)
         entries = [start]
     formatters = {custom_type: formatter for custom_type, (formatter, _) in registry.formatters.items()}
@@ -673,6 +712,6 @@ async def agent_session(
         messages=rebuild(entries, formatters),
         listeners=[_recorder(store), *listeners],
     )
-    session = AgentSession(core, registry.commands, formatters)
+    session = AgentSession(core, store, registry.commands, formatters)
     registry.session = session
     return session
