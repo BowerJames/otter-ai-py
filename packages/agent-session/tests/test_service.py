@@ -800,9 +800,8 @@ async def test_a_custom_message_is_stored_as_added_and_the_model_sees_it_formatt
     async def listener(event: BaseModel) -> None:
         events.append(event)
 
-    extension = formats(reminder=reminder)
-    agent = await agent_session(model, store, [extension], listeners=[listener])
-    context_of(extension).add_custom_message("reminder", "buy milk")
+    agent = await agent_session(model, store, [formats(reminder=reminder)], listeners=[listener])
+    agent.add_custom_message("reminder", "buy milk")
     await agent.wait_for_idle()
     assert model.seen == []  # adding never calls the model
 
@@ -832,15 +831,23 @@ async def test_the_host_and_command_handlers_can_add_custom_messages() -> None:
 
 
 async def test_any_extension_can_add_any_registered_type(caplog: pytest.LogCaptureFixture) -> None:
-    adder = formats("adder")  # registers no type of its own
+    async def remind(context: ExtensionCommandContext, text: str) -> None:
+        context.agent.add_custom_message("reminder", text)
+
     with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
-        agent = await agent_session(ScriptedModel([]), MemoryStore(), [formats("reminders", reminder=reminder), adder])
-        context_of(adder).add_custom_message("reminder", "buy milk")
+        agent = await agent_session(
+            ScriptedModel([]), MemoryStore(), [formats("reminders", reminder=reminder), commands(remind=remind)]
+        )
+        await agent.command("remind", "buy milk")  # commands registers no type of its own
+        agent.add_custom_message("reminder", "buy eggs")
         await agent.wait_for_idle()
 
     assert [record.getMessage() for record in caplog.records] == [
         "extensions[0] (reminders) registered a formatter for reminder",
-        "extensions[1] (adder) added a reminder custom message",
+        "extensions[1] (commands) registered command remind",
+        "running command remind('buy milk') from extensions[1] (commands)",
+        "extensions[1] (commands) added a reminder custom message from the remind command",
+        "added a reminder custom message",  # the host's own
     ]
 
 
@@ -851,7 +858,7 @@ async def test_a_custom_message_added_mid_run_enters_once_the_run_is_over() -> N
         api.register_formatter("reminder", reminder)
 
         async def note(context: HookContext, payload: Any) -> None:
-            api.add_custom_message("reminder", f"the tool returned {payload['output']}")  # returns at once
+            context.add_custom_message("reminder", f"the tool returned {payload['output']}")  # returns at once
 
         api.on("tool_result", note)
 
@@ -996,13 +1003,14 @@ def test_a_custom_message_ends_an_unfinished_turn_before_it() -> None:
     assert rebuild(entries, {"reminder": reminder}) == [user("Add"), user("Reminder: buy milk")]
 
 
-async def test_adding_a_custom_message_during_setup_is_refused() -> None:
+async def test_the_extension_context_only_registers() -> None:
     async def early(api: ExtensionContext) -> None:
         api.register_formatter("greeting", lambda content: content)
-        api.add_custom_message("greeting", "Hello")
+        api.add_custom_message("greeting", "Hello")  # type: ignore[attr-defined]  # deliberately: it has none
 
     with pytest.raises(
-        AgentSessionError, match=r"extensions\[0\] \(early\): custom messages can only be added once the session is set up"
+        AgentSessionError,
+        match=r"extensions\[0\] \(early\) failed: AttributeError: .* has no attribute 'add_custom_message'",
     ):
         await agent_session(ScriptedModel([]), MemoryStore(), [early])
 
@@ -1154,7 +1162,7 @@ async def test_a_handler_can_add_a_custom_message_through_its_context(caplog: py
         await agent.wait_for_idle()
 
     assert model.seen[2][-2:] == [user("Reminder: the tool returned 11"), user("What did it return?")]
-    assert "extensions[2] (notes) added a reminder custom message" in caplog.messages
+    assert "extensions[2] (notes) added a reminder custom message from a tool_result handler" in caplog.messages
 
 
 async def test_a_handler_that_takes_only_the_payload_is_refused() -> None:
@@ -1251,7 +1259,7 @@ async def test_a_tool_can_add_a_custom_message(caplog: pytest.LogCaptureFixture)
         await agent.wait_for_idle()
 
     assert model.seen[2][-2:] == [user("Reminder: buy milk"), user("What should I remember?")]
-    assert "extensions[1] (tools) added a reminder custom message" in caplog.messages
+    assert "extensions[1] (tools) added a reminder custom message from the remember tool" in caplog.messages
 
 
 async def test_a_tool_that_takes_only_the_arguments_is_refused() -> None:

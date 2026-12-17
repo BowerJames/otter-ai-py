@@ -225,9 +225,11 @@ packages/
                also names its hook), then the arguments or payload,
                `register_command(name, handler)`, `register_formatter(custom_type, formatter)`,
                `append_system_message(text)`, fixed for the session's life, so a prompt cache
-               keeps it); `session.command(name, *args, **kwargs)` runs a command's handler at once
-               with an ExtensionCommandContext (its `agent` is the session); once set up, the
-               context or the session can `add_custom_message(custom_type, content)`: the store
+               keeps it); the ExtensionContext only registers, during setup: acting at runtime
+               goes through each primitive's own context; `session.command(name, *args, **kwargs)`
+               runs a command's handler at once with an ExtensionCommandContext (its `agent` is
+               the session); a command's agent, a tool's or hook's run context, or the session can
+               `add_custom_message(custom_type, content)`: the store
                keeps id, type and content, and the type's formatter (synchronous, pure) makes it
                what the model sees, as text or CustomUserText, CustomAssistantText and
                CustomToolCall parts (tool call ids come from the custom message's id), each time

@@ -25,10 +25,14 @@ The system message is the session's own (agent_session's `system_message`), then
 the order it was made, a blank line between each. It never changes while the session runs, so a
 prompt cache keeps it, and no extension can see or change another's text.
 
+The ExtensionContext only registers, and only during setup. Acting at runtime goes through the
+context each primitive is given: a command handler's `context.agent`, a tool's or hook handler's
+run context.
+
 A custom message is a type and a string of content, kept in the session. An extension registers
-a formatter for a type at setup (one per type), and anything holding the context (a command, a
-hook handler, a tool) adds custom messages of any registered type once the session is set up:
-`context.add_custom_message(custom_type, content)`; the host can call the session's own. Adding
+a formatter for a type at setup (one per type); a command (through its context's agent), a tool or
+a hook handler (through its run context) adds custom messages of any registered type with
+`add_custom_message(custom_type, content)`, and so can the host, on the session. Adding
 returns at once: the message queues behind any running or queued prompts, then enters the
 conversation without a model call. The formatter decides what the model sees of it: a string
 (user text), a part, or a sequence of parts (CustomUserText, CustomAssistantText, CustomToolCall);
@@ -218,7 +222,8 @@ CommandHandler = Callable[..., Awaitable[Any]]
 
 
 class ExtensionContext(Protocol):
-    """What an extension registers its tools and hook handlers on."""
+    """What an extension registers what it brings on, during setup: tools, hook handlers, commands,
+    custom message formatters and additions to the system message."""
 
     def register_tool(self, tool: ExtensionTool) -> None:
         """Offer `tool` to the model. Its name must not be taken."""
@@ -239,10 +244,6 @@ class ExtensionContext(Protocol):
 
     def register_formatter(self, custom_type: str, formatter: Formatter) -> None:
         """Make `formatter` what the model sees of custom messages of `custom_type`. One per type."""
-        ...
-
-    def add_custom_message(self, custom_type: str, content: str) -> None:
-        """Once the session is set up: queue a custom message of any registered type; returns at once."""
         ...
 
 

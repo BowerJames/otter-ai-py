@@ -29,18 +29,18 @@ passes it on to agent-loop. Each handler is called with a HookContext and the pa
 tool with a RunContext and the arguments (the session wraps it into agent-loop's Tool, a call on
 the arguments alone). The context's `messages` are the agent's conversation so far, the run in
 progress included; its `abort`, `prompt` and `add_custom_message` act on the session, and are
-logged at INFO naming the extension and the tool or hook. A tool or handler that doesn't take a
+logged at INFO naming the extension and the tool or hook. A command handler's `context.agent` is
+the session, except that a custom message it adds is logged naming the extension and the command. A tool or handler that doesn't take a
 context first is refused when it is registered.
 
-Custom messages: an extension registers one formatter per type at setup; then any extension's
-context, or the session itself, can `add_custom_message(custom_type, content)`. Adding formats the
+Custom messages: an extension registers one formatter per type at setup; then a command's agent,
+a tool's or hook handler's run context, or the session itself can `add_custom_message(custom_type,
+content)` (the ExtensionContext only registers, so it has none). Adding formats the
 content at once (so a formatter's error, an unknown type or output that isn't text or custom
 parts is an AgentSessionError for the caller, and nothing is queued), gives the custom message a
 new id, and queues it on the agent: it enters the conversation after what is queued before it,
 with no model call. Each CustomToolCall part becomes an assistant message with one tool call, id
-`custom-<custom message id>-<n>`, and the tool message answering it. Adding during setup is
-refused: setup runs every time the session is built, so it would be added again on each resume.
-The store keeps the custom message (id, type, content), never its messages: rebuilding formats it
+`custom-<custom message id>-<n>`, and the tool message answering it. The store keeps the custom message (id, type, content), never its messages: rebuilding formats it
 again with the formatters registered now, and skips it with a warning if its type has no
 formatter, or its formatter raises or returns something else.
 
@@ -158,7 +158,9 @@ class AgentSession:
         call, after what is queued before it."""
         self._add_custom_message(custom_type, content, by=None)
 
-    def _add_custom_message(self, custom_type: str, content: str, *, by: str | None) -> None:
+    def _add_custom_message(self, custom_type: str, content: str, *, by: str | None, source: str = "") -> None:
+        """Add on behalf of `by` (an extension's label; None for the host), acting from `source`
+        ("the remember tool"), which only the log names."""
         prefix = f"{by}: " if by else ""
         given_type: object = custom_type
         given_content: object = content
@@ -177,7 +179,7 @@ class AgentSession:
         except _FormatError as exc:
             raise AgentSessionError(f"{prefix}{exc}") from exc.__cause__
         self._core.add_custom_message(custom_id, custom_type, content, messages)
-        logger.info("%sadded a %s custom message", f"{by} " if by else "", custom_type)
+        logger.info("%sadded a %s custom message%s", f"{by} " if by else "", custom_type, f" from {source}" if source else "")
 
     async def command(self, command: str, /, *args: Any, **kwargs: Any) -> Any:
         """Run the command named `command` with these arguments, at once, and return what its
@@ -185,7 +187,7 @@ class AgentSession:
         if command not in self._commands:
             raise AgentSessionError(f"no command named {command!r}; {_listing(self.commands(), 'no commands')}")
         handler, owner = self._commands[command]
-        context = _CommandContext(agent=self)
+        context = _CommandContext(agent=_CommandAgent(self, owner, command))
         call = f"{command}({', '.join([*map(repr, args), *(f'{key}={value!r}' for key, value in kwargs.items())])})"
         try:
             signature: inspect.Signature | None = inspect.signature(handler)
@@ -208,11 +210,47 @@ class AgentSession:
         return await pending
 
 
+class _CommandAgent:
+    """The session as a command handler sees it: the session itself, except that the custom
+    messages it adds are logged naming the extension and the command."""
+
+    def __init__(self, session: AgentSession, extension: str, command: str) -> None:
+        self._session = session
+        self._extension = extension
+        self._command = command
+
+    async def prompt(self, text: str) -> None:
+        await self._session.prompt(text)
+
+    def is_idle(self) -> bool:
+        return self._session.is_idle()
+
+    async def wait_for_idle(self) -> None:
+        await self._session.wait_for_idle()
+
+    def abort(self) -> None:
+        self._session.abort()
+
+    def add_listener(self, listener: Listener) -> Callable[[], None]:
+        return self._session.add_listener(listener)
+
+    async def command(self, command: str, /, *args: Any, **kwargs: Any) -> Any:
+        return await self._session.command(command, *args, **kwargs)
+
+    def commands(self) -> list[str]:
+        return self._session.commands()
+
+    def add_custom_message(self, custom_type: str, content: str) -> None:
+        self._session._add_custom_message(
+            custom_type, content, by=self._extension, source=f"the {self._command} command"
+        )
+
+
 @dataclass(frozen=True)
 class _CommandContext:
     """What a command handler is given first: the session it was called on."""
 
-    agent: AgentSession
+    agent: _CommandAgent
 
 
 def _listing(names: list[str], nothing: str) -> str:
@@ -355,11 +393,6 @@ class _ExtensionContext:
             )
         self._registry.formatters[custom_type] = (formatter, self._extension)
         logger.info("%s registered a formatter for %s", self._extension, custom_type)
-
-    def add_custom_message(self, custom_type: str, content: str) -> None:
-        if self._registry.open or self._registry.session is None:
-            raise AgentSessionError(f"{self._extension}: custom messages can only be added once the session is set up")
-        self._registry.session._add_custom_message(custom_type, content, by=self._extension)
 
     def _check_open(self) -> None:
         if not self._registry.open:
@@ -522,7 +555,7 @@ class _RunContext:
         await self._session.prompt(text)
 
     def add_custom_message(self, custom_type: str, content: str) -> None:
-        self._session._add_custom_message(custom_type, content, by=self._extension)
+        self._session._add_custom_message(custom_type, content, by=self._extension, source=self._source)
 
 
 class _HookContext(_RunContext):
