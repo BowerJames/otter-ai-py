@@ -67,6 +67,7 @@ def session(*messages: ConversationMessage) -> list[SessionEntry]:
 class ScriptedModel:
     turns: list[list[StreamEvent]]
     seen: list[list[ConversationMessage]] = field(default_factory=list)
+    system_messages: list[str | None] = field(default_factory=list)
 
     async def __call__(
         self,
@@ -76,6 +77,7 @@ class ScriptedModel:
         tools: Sequence[ToolDefinition] = (),
     ) -> AsyncGenerator[StreamEvent]:
         self.seen.append(list(messages))
+        self.system_messages.append(system_message)
         for event in self.turns[len(self.seen) - 1]:
             yield event
 
@@ -589,3 +591,130 @@ async def test_registering_a_command_after_setup_is_refused() -> None:
     await agent_session(ScriptedModel([]), MemoryStore(), [keeper])
     with pytest.raises(AgentSessionError, match="only register while the session is being set up"):
         kept[0].register_command("add", add)
+
+
+# --- additions to the system message ----------------------------------------------------------
+
+
+def appends(*texts: str) -> Extension:
+    """An extension that appends these texts to the system message, in order."""
+
+    async def appends(api: ExtensionContext) -> None:
+        for text in texts:
+            api.append_system_message(text)
+
+    return appends
+
+
+async def test_additions_follow_the_sessions_system_message_in_registration_order() -> None:
+    model = ScriptedModel([answer("11")])
+    agent = await agent_session(
+        model,
+        MemoryStore(),
+        [appends("Always answer in French.", "Keep it short."), tools(AddTool()), appends("Sign off as Otter.")],
+        system_message="Answer briefly.",
+    )
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    assert model.system_messages == [
+        "Answer briefly.\n\nAlways answer in French.\n\nKeep it short.\n\nSign off as Otter."
+    ]
+
+
+async def test_without_a_system_message_the_additions_are_the_whole_of_it() -> None:
+    model = ScriptedModel([answer("11")])
+    agent = await agent_session(model, MemoryStore(), [appends("Always answer in French.")])
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    assert model.system_messages == ["Always answer in French."]
+
+
+async def test_without_either_there_is_no_system_message() -> None:
+    model = ScriptedModel([answer("11")])
+    agent = await agent_session(model, MemoryStore())
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    assert model.system_messages == [None]
+
+
+async def test_every_model_call_of_every_run_gets_the_same_system_message() -> None:
+    model = ScriptedModel([calls(("c1", "add", {"a": 5, "b": 6})), answer("11"), answer("21")])
+    store = MemoryStore()
+    agent = await agent_session(model, store, [appends("Always answer in French."), tools(AddTool())])
+    await agent.prompt("What is 5 + 6?")
+    await agent.prompt("Now add 10.")
+    await agent.wait_for_idle()
+
+    assert model.system_messages == ["Always answer in French."] * 3
+    assert all(entry.type == "message" for entry in store.kept[1:])  # nothing but messages is stored
+
+
+async def test_a_rebuilt_session_gets_the_additions_of_the_extensions_it_is_built_with() -> None:
+    store = MemoryStore()
+    first = await agent_session(ScriptedModel([answer("11")]), store, [appends("Always answer in French.")])
+    await first.prompt("What is 5 + 6?")
+    await first.wait_for_idle()
+
+    model = ScriptedModel([answer("21")])
+    again = await agent_session(model, store, [appends("Answer in German.")])
+    await again.prompt("Now add 10.")
+    await again.wait_for_idle()
+
+    assert model.system_messages == ["Answer in German."]
+
+
+async def test_each_addition_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        await agent_session(ScriptedModel([]), MemoryStore(), [appends("One.", "Two.")])
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "extensions[0] (appends) appended to the system message",
+        "extensions[0] (appends) appended to the system message",
+    ]
+
+
+@pytest.mark.parametrize("text", ["", "  \n"])
+async def test_an_empty_addition_adds_nothing(text: str, caplog: pytest.LogCaptureFixture) -> None:
+    model = ScriptedModel([answer("11")])
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(
+            model, MemoryStore(), [appends("Always answer in French."), appends(text)], system_message="Answer briefly."
+        )
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    assert model.system_messages == ["Answer briefly.\n\nAlways answer in French."]
+    assert caplog.records[-1].getMessage() == (
+        "extensions[1] (appends) appended nothing to the system message: the text was empty"
+    )
+
+
+async def test_only_empty_additions_leave_no_system_message() -> None:
+    model = ScriptedModel([answer("11")])
+    agent = await agent_session(model, MemoryStore(), [appends("")])
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    assert model.system_messages == [None]
+
+
+async def test_an_addition_that_isnt_text_is_refused() -> None:
+    store = MemoryStore()
+    with pytest.raises(AgentSessionError) as raised:
+        await agent_session(ScriptedModel([]), store, [appends("Fine."), appends(7)])  # type: ignore[arg-type]  # deliberately not text
+    assert str(raised.value) == "extensions[1] (appends): an addition to the system message must be text, not int"
+    assert store.kept == []
+
+
+async def test_appending_after_setup_is_refused() -> None:
+    kept: list[ExtensionContext] = []
+
+    async def keeper(api: ExtensionContext) -> None:
+        kept.append(api)
+
+    await agent_session(ScriptedModel([]), MemoryStore(), [keeper])
+    with pytest.raises(AgentSessionError, match="only register while the session is being set up"):
+        kept[0].append_system_message("Too late.")

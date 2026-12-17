@@ -8,9 +8,14 @@ An extension is an async callable that agent_session calls once, in order, with 
 ExtensionContext, before it builds the agent. It registers what it brings: tools the model may
 call, handlers for the hook points the session emits (agent-core's `before_run`, agent-loop's
 `before_tool_call` and `tool_result`; their payloads and decisions are described there), and
-commands. Handlers of a hook run in the order they were registered, and the first decision wins.
-Registering is only possible while extensions are being set up: once agent_session returns, the
-session's tools, handlers and commands are fixed.
+commands, and additions to the system message. Handlers of a hook run in the order they were
+registered, and the first decision wins. Registering is only possible while extensions are being
+set up: once agent_session returns, the session's tools, handlers, commands and system message are
+fixed.
+
+The system message is the session's own (agent_session's `system_message`), then each addition in
+the order it was made, a blank line between each. It never changes while the session runs, so a
+prompt cache keeps it, and no extension can see or change another's text.
 
 A command is a name and an async handler whose first argument is an ExtensionCommandContext,
 followed by the command's own arguments. `await session.command(name, *args, **kwargs)` calls
@@ -100,6 +105,11 @@ class ExtensionContext(Protocol):
 
     def register_command(self, name: str, handler: CommandHandler) -> None:
         """Make `name` a command that runs `handler`. The name must not be taken."""
+        ...
+
+    def append_system_message(self, text: str) -> None:
+        """Add `text` to the end of the session's system message, after a blank line. Empty or blank
+        text adds nothing."""
         ...
 
 

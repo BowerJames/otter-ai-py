@@ -15,11 +15,14 @@ tool calls don't all have results (a run that failed mid-turn), which agent-core
 model, extensions, system message and limits are not in the store: they are agent_session's
 arguments each time, so switching models is building agent_session again on the same store.
 
-Tools, hook handlers and commands come only from extensions (interfaces.py). Before it touches
-the store, agent_session calls each extension in order with a context to register them on, and
-logs each registration at INFO. An extension that raises, a tool or command name already taken,
-a hook point the session doesn't emit, or a registration once setup is over is an
-AgentSessionError naming the extension: `extensions[<position>] (<name>)`. The session's hook bus
+Tools, hook handlers, commands and additions to the system message come only from extensions
+(interfaces.py). Before it touches the store, agent_session calls each extension in order with a
+context to register them on, and logs each registration at INFO. An extension that raises, a tool
+or command name already taken, a hook point the session doesn't emit, or a registration once
+setup is over is an AgentSessionError naming the extension: `extensions[<position>] (<name>)`.
+The agent's system message is agent_session's `system_message` followed by the additions in
+order, a blank line between each; an empty (or blank) addition adds nothing. Like the model, it is
+not stored. The session's hook bus
 is otter-hooks' HookBus over the registered handlers; agent-core emits `before_run` on it and
 passes it on to agent-loop.
 
@@ -176,6 +179,7 @@ class _Registry:
         self.tools: dict[str, tuple[Tool, str]] = {}
         self.handlers: dict[str, list[Handler]] = {}
         self.commands: dict[str, tuple[CommandHandler, str]] = {}
+        self.system_message: list[str] = []
         self.open = True
 
 
@@ -236,6 +240,19 @@ class _ExtensionContext:
             pass  # a signature that can't be read: checked when the command is called
         self._registry.commands[name] = (handler, self._extension)
         logger.info("%s registered command %s", self._extension, name)
+
+    def append_system_message(self, text: str) -> None:
+        self._check_open()
+        given: object = text
+        if not isinstance(given, str):
+            raise AgentSessionError(
+                f"{self._extension}: an addition to the system message must be text, not {type(given).__name__}"
+            )
+        if not text.strip():  # nothing to add: no stray blank lines in the system message
+            logger.info("%s appended nothing to the system message: the text was empty", self._extension)
+            return
+        self._registry.system_message.append(text)
+        logger.info("%s appended to the system message", self._extension)
 
     def _check_open(self) -> None:
         if not self._registry.open:
@@ -316,16 +333,23 @@ async def agent_session(
     ],
     extensions: Annotated[
         list[Extension],
-        Field(description="Extension components, set up in this order: they register the tools and hook handlers."),
+        Field(
+            description="Extension components, set up in this order: they register the tools, hook handlers, "
+            "commands and additions to the system message."
+        ),
     ] = [],  # noqa: B006  # validated into a fresh list for each component
-    system_message: Annotated[str | None, Field(min_length=1, description="Instructions for the model.")] = None,
+    system_message: Annotated[
+        str | None,
+        Field(min_length=1, description="Instructions for the model; the extensions' additions follow it."),
+    ] = None,
     limits: Annotated[Limits, Field(description="What each run may use before it stops.")] = Limits(),
     listeners: Annotated[
         list[Listener], Field(description="Listener components: each receives every event, as it happens.")
     ] = [],  # noqa: B006  # validated into a fresh list for each component
 ) -> AgentSession:
     """An agent whose conversation is the store's session: rebuilt from its entries, and recorded
-    there as it grows. Its tools, hook handlers and commands are what the extensions register."""
+    there as it grows. Its tools, hook handlers and commands are what the extensions register, and
+    its system message is `system_message` with their additions after it."""
     given: object = store  # the runtime guard: a component may be anything
     if not (callable(getattr(given, "entries", None)) and callable(getattr(given, "append", None))):
         raise AgentSessionError(f"the store must have entries and append methods, not {type(given).__name__}")
@@ -338,7 +362,8 @@ async def agent_session(
     core = agent_core(
         model,
         [tool for tool, _ in registry.tools.values()],
-        system_message=system_message,
+        system_message="\n\n".join([*([system_message] if system_message else []), *registry.system_message])
+        or None,
         limits=limits,
         hooks=HookBus(registry.handlers) if registry.handlers else None,
         messages=rebuild(entries),

@@ -213,12 +213,13 @@ packages/
 └── agent-session/  otter-agent-session  an agent-core agent whose conversation lives in a
                session store: `agent_session` (async) rebuilds it from the store's append-only
                entries (SessionStore in interfaces.py) and appends each message as it is added;
-               its tools, hook handlers and commands come from extensions (async callables it
-               sets up in order on an ExtensionContext: `register_tool`, `on(hook, handler)`,
-               `register_command(name, handler)`); `session.command(name, *args, **kwargs)` runs a
-               command's handler at once with an ExtensionCommandContext (its `agent` is the
-               session); the model, extensions and system message are arguments each time, never
-               stored
+               its tools, hook handlers, commands and additions to the system message come from
+               extensions (async callables it sets up in order on an ExtensionContext:
+               `register_tool`, `on(hook, handler)`, `register_command(name, handler)`,
+               `append_system_message(text)`, fixed for the session's life, so a prompt cache
+               keeps it); `session.command(name, *args, **kwargs)` runs a command's handler at once
+               with an ExtensionCommandContext (its `agent` is the session); the model, extensions
+               and system message are arguments each time, never stored
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
