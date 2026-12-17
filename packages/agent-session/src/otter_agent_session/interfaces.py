@@ -11,11 +11,13 @@ call, handlers for the hook points the session emits (agent-core's `before_run`,
 commands, and additions to the system message. Handlers of a hook run in the order they were
 registered, and the first decision wins.
 
-A hook handler is `async (context: HookContext, payload) -> decision | None`. The run that emitted
-the hook waits for its handlers, so the context offers only what is safe meanwhile: which hook it
-is, the conversation so far (the run in progress included, up to the hook point), aborting the
-run, queuing a prompt (it runs after this run; never waited for) and adding a custom message. It
-can't wait for the agent or run commands: that would wait for the run, which waits for the handler. Registering is only possible while extensions are being
+A hook handler is `async (context: HookContext, payload) -> decision | None`, and an extension's
+tool is a `definition` and `async (context: RunContext, arguments) -> ToolOutput`. The run waits
+for both, so the context offers only what is safe meanwhile (RunContext): the conversation so far
+(the run in progress included), aborting the run, queuing a prompt (it runs after this run; never
+waited for) and adding a custom message; a HookContext also says which hook it is. Neither can
+wait for the agent or run commands: that would wait for the run, which waits for them. The session
+wraps each tool into agent-loop's Tool, a call on the arguments alone. Registering is only possible while extensions are being
 set up: once agent_session returns, the session's tools, handlers, commands and system message are
 fixed.
 
@@ -48,7 +50,7 @@ from typing import Any, Protocol
 from pydantic import Field, JsonValue
 
 from otter_agent_core.interfaces import Listener
-from otter_agent_loop.interfaces import Tool
+from otter_agent_loop.interfaces import ToolDefinition, ToolOutput
 from otter_agent_session.conversation import SessionEntry
 from otter_core.config import BaseConfig
 from otter_hooks.interfaces import Decision, Payload
@@ -64,10 +66,12 @@ __all__ = [
     "Extension",
     "ExtensionCommandContext",
     "ExtensionContext",
+    "ExtensionTool",
     "Formatter",
     "FormatterOutput",
     "HookContext",
     "HookHandler",
+    "RunContext",
     "SessionStore",
 ]
 
@@ -163,17 +167,12 @@ class ExtensionCommandContext(Protocol):
         ...
 
 
-class HookContext(Protocol):
-    """What a hook handler is given first: what it may do while the run waits for it."""
-
-    @property
-    def hook(self) -> str:
-        """The hook point this emit is (before_run, before_tool_call or tool_result)."""
-        ...
+class RunContext(Protocol):
+    """What a tool or hook handler is given first: what it may do while the run waits for it."""
 
     @property
     def messages(self) -> Sequence[Message]:
-        """The conversation so far, oldest first, including the run in progress up to the hook point."""
+        """The conversation so far, oldest first, including the run in progress up to this point."""
         ...
 
     def abort(self) -> None:
@@ -189,6 +188,25 @@ class HookContext(Protocol):
         ...
 
 
+class HookContext(RunContext, Protocol):
+    """What a hook handler is given first: a run context that also says which hook point it is."""
+
+    @property
+    def hook(self) -> str:
+        """The hook point this emit is (before_run, before_tool_call or tool_result)."""
+        ...
+
+
+class ExtensionTool(Protocol):
+    """A tool an extension registers: what the model sees, and a call on the run context and the
+    model's arguments. Failures the model can act on are an output with is_error, never an exception."""
+
+    @property
+    def definition(self) -> ToolDefinition: ...
+
+    async def __call__(self, context: RunContext, arguments: dict[str, JsonValue] | str, /) -> ToolOutput: ...
+
+
 class HookHandler(Protocol):
     """Handles a hook point: returns a decision, or None to make no change."""
 
@@ -202,7 +220,7 @@ CommandHandler = Callable[..., Awaitable[Any]]
 class ExtensionContext(Protocol):
     """What an extension registers its tools and hook handlers on."""
 
-    def register_tool(self, tool: Tool) -> None:
+    def register_tool(self, tool: ExtensionTool) -> None:
         """Offer `tool` to the model. Its name must not be taken."""
         ...
 

@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel, JsonValue
 
 from otter_agent_core.events import CustomMessageEvent, RunFailed
-from otter_agent_loop.interfaces import ConversationMessage, Tool, ToolDefinition, ToolOutput
+from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
 from otter_agent_session.conversation import CustomMessageEntry, MessageEntry, SessionEntry, SessionStart
 from otter_agent_session.interfaces import (
     CommandHandler,
@@ -19,8 +19,10 @@ from otter_agent_session.interfaces import (
     Extension,
     ExtensionCommandContext,
     ExtensionContext,
+    ExtensionTool,
     Formatter,
     HookContext,
+    RunContext,
 )
 from otter_agent_session.service import AgentSessionError, agent_session, rebuild
 from otter_hooks.interfaces import Decision, Payload
@@ -95,7 +97,7 @@ class ScriptedModel:
 class AddTool:
     definition = ToolDefinition(name="add", parameters={"type": "object"})
 
-    async def __call__(self, arguments: dict[str, JsonValue] | str) -> ToolOutput:
+    async def __call__(self, context: RunContext, arguments: dict[str, JsonValue] | str) -> ToolOutput:
         parsed: Any = json.loads(arguments) if isinstance(arguments, str) else arguments
         return ToolOutput(output=str(parsed["a"] + parsed["b"]))
 
@@ -103,11 +105,11 @@ class AddTool:
 class BrokenTool:
     definition = ToolDefinition(name="broken", parameters={"type": "object"})
 
-    async def __call__(self, arguments: dict[str, JsonValue] | str) -> ToolOutput:
+    async def __call__(self, context: RunContext, arguments: dict[str, JsonValue] | str) -> ToolOutput:
         raise RuntimeError("the tool broke")
 
 
-def tools(*given: Tool) -> Extension:
+def tools(*given: ExtensionTool) -> Extension:
     """An extension that registers these tools."""
 
     async def tools(context: ExtensionContext) -> None:
@@ -1166,3 +1168,100 @@ async def test_a_handler_that_takes_only_the_payload_is_refused() -> None:
         AgentSessionError, match=r"extensions\[0\] \(extension\): a before_run handler must take the hook context and the payload"
     ):
         await agent_session(ScriptedModel([]), MemoryStore(), [extension])
+
+
+# --- the run context tools are given ---------------------------------------------------------
+
+
+class ContextTool:
+    """A tool that hands its context to `act`, then returns what `act` returns."""
+
+    def __init__(self, name: str, act: Callable[[RunContext], Any]) -> None:
+        self.definition = ToolDefinition(name=name, parameters={"type": "object"})
+        self._act = act
+
+    async def __call__(self, context: RunContext, arguments: dict[str, JsonValue] | str) -> ToolOutput:
+        return ToolOutput(output=str(await self._act(context)))
+
+
+async def test_a_tool_sees_the_conversation_up_to_the_turn_calling_it() -> None:
+    async def describe(context: RunContext) -> str:
+        return ", ".join(message.role for message in context.messages)
+
+    model = ScriptedModel([calls(("c1", "history", {})), answer("Seen.")])
+    agent = await agent_session(model, MemoryStore(), [tools(ContextTool("history", describe))])
+    await agent.prompt("What have you seen?")
+    await agent.wait_for_idle()
+
+    assert model.seen[1][-1] == result("c1", "user, assistant")
+
+
+async def test_a_tool_can_abort_the_run(caplog: pytest.LogCaptureFixture) -> None:
+    async def stop(context: RunContext) -> str:
+        context.abort()
+        return "stopping"
+
+    events: list[BaseModel] = []
+
+    async def listener(event: BaseModel) -> None:
+        events.append(event)
+
+    model = ScriptedModel([calls(("c1", "stop", {}))])  # a second model call would fail
+    store = MemoryStore()
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(model, store, [tools(ContextTool("stop", stop))], listeners=[listener])
+        await agent.prompt("Stop.")
+        await agent.prompt("And then?")
+        await agent.wait_for_idle()
+
+    assert len(model.seen) == 1
+    assert messages(store)[-1] == result("c1", "stopping")  # its result still goes in
+    assert [type(event).__name__ for event in events[-2:]] == ["Done", "PromptsDropped"]
+    assert "extensions[0] (tools) aborted the run from the stop tool" in caplog.messages
+
+
+async def test_a_tool_can_queue_a_prompt_that_runs_after_the_run(caplog: pytest.LogCaptureFixture) -> None:
+    async def schedule(context: RunContext) -> str:
+        await context.prompt("Summarise.")
+        return "scheduled"
+
+    model = ScriptedModel([calls(("c1", "schedule", {})), answer("Scheduled."), answer("Summary.")])
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(model, MemoryStore(), [tools(ContextTool("schedule", schedule))])
+        await agent.prompt("Schedule a summary.")
+        await agent.wait_for_idle()
+
+    assert model.seen[2][-2:] == [reply("Scheduled."), user("Summarise.")]
+    assert "extensions[0] (tools) queued a prompt from the schedule tool" in caplog.messages
+
+
+async def test_a_tool_can_add_a_custom_message(caplog: pytest.LogCaptureFixture) -> None:
+    async def remember(context: RunContext) -> str:
+        context.add_custom_message("reminder", "buy milk")
+        return "noted"
+
+    model = ScriptedModel([calls(("c1", "remember", {})), answer("Noted."), answer("Milk.")])
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(
+            model, MemoryStore(), [formats(reminder=reminder), tools(ContextTool("remember", remember))]
+        )
+        await agent.prompt("Remember to buy milk.")
+        await agent.wait_for_idle()
+        await agent.prompt("What should I remember?")
+        await agent.wait_for_idle()
+
+    assert model.seen[2][-2:] == [user("Reminder: buy milk"), user("What should I remember?")]
+    assert "extensions[1] (tools) added a reminder custom message" in caplog.messages
+
+
+async def test_a_tool_that_takes_only_the_arguments_is_refused() -> None:
+    class PlainTool:
+        definition = ToolDefinition(name="plain", parameters={"type": "object"})
+
+        async def __call__(self, arguments: dict[str, JsonValue] | str) -> ToolOutput:
+            return ToolOutput(output="never")
+
+    with pytest.raises(
+        AgentSessionError, match=r"extensions\[0\] \(tools\): tool 'plain' must take the run context and the arguments"
+    ):
+        await agent_session(ScriptedModel([]), MemoryStore(), [tools(PlainTool())])  # type: ignore[arg-type]  # deliberately agent-loop's shape

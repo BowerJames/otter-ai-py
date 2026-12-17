@@ -219,9 +219,10 @@ packages/
                entries (SessionStore in interfaces.py) and appends each message as it is added;
                its tools, hook handlers, commands, custom message formatters and additions to the
                system message come from extensions (async callables it sets up in order on an
-               ExtensionContext: `register_tool`, `on(hook, handler)` (the handler takes a
-               HookContext, then the payload: its hook, the conversation so far, `abort`, `prompt`
-               and `add_custom_message`; nothing that waits, as the run waits for the handler),
+               ExtensionContext: `register_tool` and `on(hook, handler)`, whose tools and handlers
+               take a run context first (RunContext: the conversation so far, `abort`, `prompt` and
+               `add_custom_message`, nothing that waits, as the run waits for them; a HookContext
+               also names its hook), then the arguments or payload,
                `register_command(name, handler)`, `register_formatter(custom_type, formatter)`,
                `append_system_message(text)`, fixed for the session's life, so a prompt cache
                keeps it); `session.command(name, *args, **kwargs)` runs a command's handler at once
@@ -236,7 +237,9 @@ tests/         workspace contracts (tests/test_contracts.py)
 ```
 
 A tool is what agent-loop's `Tool` protocol describes: a `definition` for the model and
-`await tool(arguments)` returning a `ToolOutput`. Failures the model can act on are an output with
+`await tool(arguments)` returning a `ToolOutput`. An extension's tool (agent-session's
+`ExtensionTool`) also takes a RunContext first, `await tool(context, arguments)`; the session wraps
+it into agent-loop's shape. Failures the model can act on are an output with
 `is_error=True`, never an exception. Tools refuse anything a model should never reach.
 
 A component that offers hook points takes an optional hook bus and emits on it:
