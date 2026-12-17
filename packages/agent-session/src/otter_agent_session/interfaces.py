@@ -9,7 +9,13 @@ ExtensionContext, before it builds the agent. It registers what it brings: tools
 call, handlers for the hook points the session emits (agent-core's `before_run`, agent-loop's
 `before_tool_call` and `tool_result`; their payloads and decisions are described there), and
 commands, and additions to the system message. Handlers of a hook run in the order they were
-registered, and the first decision wins. Registering is only possible while extensions are being
+registered, and the first decision wins.
+
+A hook handler is `async (context: HookContext, payload) -> decision | None`. The run that emitted
+the hook waits for its handlers, so the context offers only what is safe meanwhile: which hook it
+is, the conversation so far (the run in progress included, up to the hook point), aborting the
+run, queuing a prompt (it runs after this run; never waited for) and adding a custom message. It
+can't wait for the agent or run commands: that would wait for the run, which waits for the handler. Registering is only possible while extensions are being
 set up: once agent_session returns, the session's tools, handlers, commands and system message are
 fixed.
 
@@ -45,7 +51,8 @@ from otter_agent_core.interfaces import Listener
 from otter_agent_loop.interfaces import Tool
 from otter_agent_session.conversation import SessionEntry
 from otter_core.config import BaseConfig
-from otter_hooks.interfaces import Handler
+from otter_hooks.interfaces import Decision, Payload
+from otter_model_stream.conversation import Message
 
 __all__ = [
     "Agent",
@@ -59,6 +66,8 @@ __all__ = [
     "ExtensionContext",
     "Formatter",
     "FormatterOutput",
+    "HookContext",
+    "HookHandler",
     "SessionStore",
 ]
 
@@ -154,6 +163,38 @@ class ExtensionCommandContext(Protocol):
         ...
 
 
+class HookContext(Protocol):
+    """What a hook handler is given first: what it may do while the run waits for it."""
+
+    @property
+    def hook(self) -> str:
+        """The hook point this emit is (before_run, before_tool_call or tool_result)."""
+        ...
+
+    @property
+    def messages(self) -> Sequence[Message]:
+        """The conversation so far, oldest first, including the run in progress up to the hook point."""
+        ...
+
+    def abort(self) -> None:
+        """Stop the run before its next model call, and drop the queued prompts."""
+        ...
+
+    async def prompt(self, text: str) -> None:
+        """Queue `text`: it runs after this run and the prompts before it. Returns at once."""
+        ...
+
+    def add_custom_message(self, custom_type: str, content: str) -> None:
+        """Queue a custom message of a registered type; it enters once this run is over."""
+        ...
+
+
+class HookHandler(Protocol):
+    """Handles a hook point: returns a decision, or None to make no change."""
+
+    async def __call__(self, context: HookContext, payload: Payload, /) -> Decision | None: ...
+
+
 CommandHandler = Callable[..., Awaitable[Any]]
 """A command's handler: `async (context: ExtensionCommandContext, *args, **kwargs) -> result`."""
 
@@ -165,7 +206,7 @@ class ExtensionContext(Protocol):
         """Offer `tool` to the model. Its name must not be taken."""
         ...
 
-    def on(self, hook: str, handler: Handler) -> None:
+    def on(self, hook: str, handler: HookHandler) -> None:
         """Run `handler` on each emit of `hook`, after the handlers registered before it."""
         ...
 

@@ -15,6 +15,9 @@ background:
   the conversation without a model call, and listeners get a CustomMessageEvent. They must stand
   on their own: every tool call answered within them, every tool message answering one of them.
 - `is_idle()` is true when nothing is running or queued; `wait_for_idle()` returns once it is.
+- `messages()` is the conversation so far: what the agent keeps, then the run in progress's turn
+  whose tool calls are still being answered, with the results it has so far. A hook handler sees
+  the conversation as it stands at its hook point this way.
 - `abort()` stops the run in progress before its next model call (agent-loop's abort event) and
   drops the queued prompts. The run keeps the turns it finished. Queued custom messages are not
   dropped, here or after a failed run or a blocked prompt: they are context, not work.
@@ -140,6 +143,8 @@ class AgentCore:
         self.limits = limits or Limits()
         self.hooks = hooks
         self._conversation: list[ConversationMessage] = list(messages)
+        self._turn: AssistantMessage | None = None  # the run's reply with tool calls, waiting for their results
+        self._results: list[ToolMessage] = []
         self._subscriptions = [_Subscription(listener) for listener in listeners]
         self._queue: deque[str | _Custom] = deque()
         self._aborted: list[str] = []  # prompts abort() dropped, not yet reported
@@ -181,6 +186,12 @@ class AgentCore:
         self._idle.clear()
         if self._task is None:
             self._task = asyncio.create_task(self._work())
+
+    def messages(self) -> list[ConversationMessage]:
+        """The conversation so far, oldest first: every message kept, then the turn in progress
+        (an assistant message whose tool calls are running) and the results it has so far."""
+        in_progress: list[ConversationMessage] = [self._turn, *self._results] if self._turn is not None else []
+        return [*self._conversation, *in_progress]
 
     def is_idle(self) -> bool:
         """True when nothing is running and nothing is queued."""
@@ -231,8 +242,6 @@ class AgentCore:
             self._idle.set()
 
     async def _run(self, text: str, abort: asyncio.Event) -> None:
-        turn: AssistantMessage | None = None  # a reply with tool calls, waiting for their results
-        results: list[ToolMessage] = []
         try:
             decision = await self._before_run(text)
             if isinstance(decision, BlockPrompt) and decision.block:
@@ -258,19 +267,21 @@ class AgentCore:
                     if isinstance(event, AssistantMessageEvent) and event.message is not None:
                         reply = event.message
                         if reply.tool_calls():
-                            turn, results = reply, []
+                            self._turn, self._results = reply, []
                         else:
                             self._conversation.append(reply)
-                    elif isinstance(event, ToolMessageEvent) and turn is not None:
-                        results.append(event.message)
-                        if len(results) == len(turn.tool_calls()):  # the turn is complete: keep it
-                            self._conversation.extend([turn, *results])
-                            turn, results = None, []
+                    elif isinstance(event, ToolMessageEvent) and self._turn is not None:
+                        self._results.append(event.message)
+                        if len(self._results) == len(self._turn.tool_calls()):  # the turn is complete: keep it
+                            self._conversation.extend([self._turn, *self._results])
+                            self._turn, self._results = None, []
                     await self._emit(event)
         except Exception as exc:
             logger.exception("the run for prompt %r failed", text)
             await self._emit(RunFailed(prompt=text, error_type=type(exc).__name__, message=str(exc)))
             await self._drop_queue("failed")
+        finally:
+            self._turn, self._results = None, []  # an unfinished turn is dropped
 
     async def _drop_queue(self, reason: Literal["failed", "blocked"]) -> None:
         """Drop the queued prompts (not custom messages), and tell listeners if there were any."""

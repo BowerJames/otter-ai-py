@@ -206,7 +206,8 @@ packages/
 │              name, run in order, first decision wins)
 ├── agent-core/  otter-agent-core  a persistent agent over agent-loop: `agent_core` keeps a
 │              conversation and runs each prompt in the background (`prompt`, `is_idle`,
-│              `wait_for_idle`, `abort`, `add_listener`, `add_custom_message`: already-formatted
+│              `wait_for_idle`, `abort`, `add_listener`, `messages`: the conversation so far, the
+│              run in progress included, `add_custom_message`: already-formatted
 │              messages queued like a prompt that join the conversation without a model call, and
 │              survive the drops below); listeners receive a `user_message` as each prompt enters
 │              the conversation, a `custom_message` as each custom message does, every loop event,
@@ -218,8 +219,10 @@ packages/
                entries (SessionStore in interfaces.py) and appends each message as it is added;
                its tools, hook handlers, commands, custom message formatters and additions to the
                system message come from extensions (async callables it sets up in order on an
-               ExtensionContext: `register_tool`, `on(hook, handler)`, `register_command(name,
-               handler)`, `register_formatter(custom_type, formatter)`,
+               ExtensionContext: `register_tool`, `on(hook, handler)` (the handler takes a
+               HookContext, then the payload: its hook, the conversation so far, `abort`, `prompt`
+               and `add_custom_message`; nothing that waits, as the run waits for the handler),
+               `register_command(name, handler)`, `register_formatter(custom_type, formatter)`,
                `append_system_message(text)`, fixed for the session's life, so a prompt cache
                keeps it); `session.command(name, *args, **kwargs)` runs a command's handler at once
                with an ExtensionCommandContext (its `agent` is the session); once set up, the
@@ -242,7 +245,8 @@ emitter names its hook points and defines their payloads and decisions; it decla
 Protocol in its own `interfaces.py` and yields an event per emit so runs show them (agent-core:
 `before_run` may replace or block a prompt; agent-loop: `before_tool_call` may block a call,
 `tool_result` may replace the result). One bus can serve several emitters: agent-core passes its bus
-on to the loop. agent-session builds its bus from the handlers its extensions register.
+on to the loop. agent-session builds its bus from the handlers its extensions register, calling
+each with a HookContext before the payload.
 
 An event that adds a message to the conversation is named by the message's role and carries it
 as it was added, in `message`: `user_message` (agent-core), `assistant_message` (model-stream; it ends

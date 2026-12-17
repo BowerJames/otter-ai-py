@@ -20,6 +20,7 @@ from otter_agent_session.interfaces import (
     ExtensionCommandContext,
     ExtensionContext,
     Formatter,
+    HookContext,
 )
 from otter_agent_session.service import AgentSessionError, agent_session, rebuild
 from otter_hooks.interfaces import Decision, Payload
@@ -119,7 +120,7 @@ def tools(*given: Tool) -> Extension:
 def handler(hook: str, decide: Callable[[Payload], Decision | None], name: str = "handler") -> Extension:
     """An extension that registers one handler on `hook`, deciding with `decide`."""
 
-    async def handle(payload: Payload) -> Decision | None:
+    async def handle(context: HookContext, payload: Payload) -> Decision | None:
         return decide(payload)
 
     async def extension(context: ExtensionContext) -> None:
@@ -847,7 +848,7 @@ async def test_a_custom_message_added_mid_run_enters_once_the_run_is_over() -> N
     async def notes(api: ExtensionContext) -> None:
         api.register_formatter("reminder", reminder)
 
-        async def note(payload: Any) -> None:
+        async def note(context: HookContext, payload: Any) -> None:
             api.add_custom_message("reminder", f"the tool returned {payload['output']}")  # returns at once
 
         api.on("tool_result", note)
@@ -1062,3 +1063,106 @@ async def test_registering_a_formatter_after_setup_is_refused() -> None:
     await agent_session(ScriptedModel([]), MemoryStore(), [extension])
     with pytest.raises(AgentSessionError, match="only register while"):
         context_of(extension).register_formatter("late", reminder)
+
+
+# --- the hook context -------------------------------------------------------------------------
+
+
+def on_hooks(handle: Callable[[HookContext, Payload], Any], *hooks: str, name: str = "watch") -> Extension:
+    """An extension that registers `handle` (returning no decision) on each of `hooks`."""
+
+    async def handler(context: HookContext, payload: Payload) -> Decision | None:
+        await handle(context, payload)
+        return None
+
+    async def extension(api: ExtensionContext) -> None:
+        for hook in hooks:
+            api.on(hook, handler)
+
+    extension.__name__ = name
+    return extension
+
+
+async def test_a_handler_sees_its_hook_and_the_conversation_so_far() -> None:
+    seen: list[tuple[str, list[ConversationMessage]]] = []
+
+    async def watch(context: HookContext, payload: Payload) -> None:
+        seen.append((context.hook, list(context.messages)))
+
+    model = ScriptedModel([calls(("c1", "add", {"a": 5, "b": 6})), answer("11.")])
+    agent = await agent_session(
+        model, MemoryStore(), [tools(AddTool()), on_hooks(watch, "before_run", "before_tool_call", "tool_result")]
+    )
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    asked = [user("What is 5 + 6?"), calling(("c1", "add", {"a": 5, "b": 6}))]
+    assert seen == [("before_run", []), ("before_tool_call", asked), ("tool_result", asked)]
+
+
+async def test_a_handler_can_abort_the_run(caplog: pytest.LogCaptureFixture) -> None:
+    events: list[BaseModel] = []
+
+    async def listener(event: BaseModel) -> None:
+        events.append(event)
+
+    async def stop(context: HookContext, payload: Payload) -> None:
+        context.abort()
+
+    model = ScriptedModel([calls(("c1", "add", {"a": 5, "b": 6}))])  # a second model call would fail
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(
+            model, MemoryStore(), [tools(AddTool()), on_hooks(stop, "tool_result", name="stop")], listeners=[listener]
+        )
+        await agent.prompt("What is 5 + 6?")
+        await agent.prompt("And again?")
+        await agent.wait_for_idle()
+
+    assert len(model.seen) == 1
+    assert [type(event).__name__ for event in events[-2:]] == ["Done", "PromptsDropped"]
+    assert "extensions[1] (stop) aborted the run from a tool_result handler" in caplog.messages
+
+
+async def test_a_handler_can_queue_a_prompt_that_runs_after_the_run(caplog: pytest.LogCaptureFixture) -> None:
+    async def follow_up(context: HookContext, payload: Payload) -> None:
+        await context.prompt("Check it.")
+
+    model = ScriptedModel([calls(("c1", "add", {"a": 5, "b": 6})), answer("11."), answer("Checked.")])
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(model, MemoryStore(), [tools(AddTool()), on_hooks(follow_up, "tool_result", name="checks")])
+        await agent.prompt("What is 5 + 6?")
+        await agent.wait_for_idle()
+
+    assert model.seen[2][-2:] == [reply("11."), user("Check it.")]
+    assert "extensions[1] (checks) queued a prompt from a tool_result handler" in caplog.messages
+
+
+async def test_a_handler_can_add_a_custom_message_through_its_context(caplog: pytest.LogCaptureFixture) -> None:
+    async def note(context: HookContext, payload: Payload) -> None:
+        context.add_custom_message("reminder", f"the tool returned {payload['output']}")
+
+    model = ScriptedModel([calls(("c1", "add", {"a": 5, "b": 6})), answer("11."), answer("Noted.")])
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(
+            model, MemoryStore(), [tools(AddTool()), formats(reminder=reminder), on_hooks(note, "tool_result", name="notes")]
+        )
+        await agent.prompt("What is 5 + 6?")
+        await agent.wait_for_idle()
+        await agent.prompt("What did it return?")
+        await agent.wait_for_idle()
+
+    assert model.seen[2][-2:] == [user("Reminder: the tool returned 11"), user("What did it return?")]
+    assert "extensions[2] (notes) added a reminder custom message" in caplog.messages
+
+
+async def test_a_handler_that_takes_only_the_payload_is_refused() -> None:
+    async def old(payload: Payload) -> None:
+        return None
+
+    async def extension(api: ExtensionContext) -> None:
+        api.on("before_run", old)  # type: ignore[arg-type]  # deliberately the old shape
+
+    with pytest.raises(
+        AgentSessionError, match=r"extensions\[0\] \(extension\): a before_run handler must take the hook context and the payload"
+    ):
+        await agent_session(ScriptedModel([]), MemoryStore(), [extension])

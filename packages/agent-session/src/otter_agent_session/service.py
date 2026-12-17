@@ -25,7 +25,11 @@ order, a blank line between each; an empty (or blank) addition adds nothing. Wit
 `system_message` is sent exactly as given, an empty string included. Like the model, it is not
 stored. The session's hook bus
 is otter-hooks' HookBus over the registered handlers; agent-core emits `before_run` on it and
-passes it on to agent-loop.
+passes it on to agent-loop. Each handler is called with a HookContext and the payload: the
+context's `messages` are the agent's conversation so far, the run in progress included; its
+`abort`, `prompt` and `add_custom_message` act on the session, and are logged at INFO naming the
+extension and the hook. A handler that doesn't take a context and a payload is refused when it is
+registered.
 
 Custom messages: an extension registers one formatter per type at setup; then any extension's
 context, or the session itself, can `add_custom_message(custom_type, content)`. Adding formats the
@@ -82,10 +86,11 @@ from otter_agent_session.interfaces import (
     CustomUserText,
     Extension,
     Formatter,
+    HookHandler,
     SessionStore,
 )
 from otter_core.errors import OtterError
-from otter_hooks.interfaces import Handler
+from otter_hooks.interfaces import Decision, Handler, Payload
 from otter_hooks.service import HookBus
 from otter_model_stream.config import check_conversation
 from otter_model_stream.conversation import AssistantMessage, ToolCallBlock, ToolMessage, UserMessage
@@ -236,7 +241,7 @@ class _Registry:
 
     def __init__(self) -> None:
         self.tools: dict[str, tuple[Tool, str]] = {}
-        self.handlers: dict[str, list[Handler]] = {}
+        self.handlers: dict[str, list[tuple[HookHandler, str]]] = {}  # hook: [(handler, its extension)]
         self.commands: dict[str, tuple[CommandHandler, str]] = {}
         self.system_message: list[str] = []
         self.formatters: dict[str, tuple[Formatter, str]] = {}
@@ -265,7 +270,7 @@ class _ExtensionContext:
         self._registry.tools[name] = (tool, self._extension)
         logger.info("%s registered tool %s", self._extension, name)
 
-    def on(self, hook: str, handler: Handler) -> None:
+    def on(self, hook: str, handler: HookHandler) -> None:
         self._check_open()
         if hook not in HOOKS:
             raise AgentSessionError(
@@ -275,7 +280,15 @@ class _ExtensionContext:
         given: object = handler
         if not callable(given):
             raise AgentSessionError(f"{self._extension}: a {hook} handler must be callable, not {type(given).__name__}")
-        self._registry.handlers.setdefault(hook, []).append(handler)
+        try:
+            inspect.signature(handler).bind(None, None)
+        except TypeError:
+            raise AgentSessionError(
+                f"{self._extension}: a {hook} handler must take the hook context and the payload"
+            ) from None
+        except ValueError:
+            pass  # a signature that can't be read: it is called as (context, payload) all the same
+        self._registry.handlers.setdefault(hook, []).append((handler, self._extension))
         logger.info("%s registered a %s handler", self._extension, hook)
 
     def register_command(self, name: str, handler: CommandHandler) -> None:
@@ -479,6 +492,53 @@ def rebuild(
     return conversation
 
 
+class _HookContext:
+    """What one emit's handler is given: the session, seen as safe while the run waits."""
+
+    def __init__(self, session: AgentSession, hook: str, extension: str) -> None:
+        self._session = session
+        self._hook = hook
+        self._extension = extension
+
+    @property
+    def hook(self) -> str:
+        return self._hook
+
+    @property
+    def messages(self) -> list[ConversationItem]:
+        return self._session._core.messages()
+
+    def abort(self) -> None:
+        logger.info("%s aborted the run from a %s handler", self._extension, self._hook)
+        self._session.abort()
+
+    async def prompt(self, text: str) -> None:
+        logger.info("%s queued a prompt from a %s handler", self._extension, self._hook)
+        await self._session.prompt(text)
+
+    def add_custom_message(self, custom_type: str, content: str) -> None:
+        self._session._add_custom_message(custom_type, content, by=self._extension)
+
+
+def _bus(registry: _Registry) -> HookBus | None:
+    """otter-hooks' bus over the registered handlers, each called with a context for its emit."""
+    if not registry.handlers:
+        return None
+
+    def bound(hook: str, handler: HookHandler, extension: str) -> Handler:
+        async def call(payload: Payload) -> Decision | None:
+            session = registry.session
+            if session is None:  # the bus only runs once the session is built
+                raise AgentSessionError(f"{extension}: a {hook} handler ran before the session was built")
+            return await handler(_HookContext(session, hook, extension), payload)
+
+        return call
+
+    return HookBus(
+        {hook: [bound(hook, handler, extension) for handler, extension in handlers] for hook, handlers in registry.handlers.items()}
+    )
+
+
 def _recorder(store: SessionStore) -> Listener:
     async def record(event: BaseModel) -> None:
         if isinstance(event, UserMessageEvent | ToolMessageEvent):
@@ -542,7 +602,7 @@ async def agent_session(
         [tool for tool, _ in registry.tools.values()],
         system_message=_system_message(system_message, registry.system_message),
         limits=limits,
-        hooks=HookBus(registry.handlers) if registry.handlers else None,
+        hooks=_bus(registry),
         messages=rebuild(entries, formatters),
         listeners=[_recorder(store), *listeners],
     )

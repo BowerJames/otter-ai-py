@@ -712,3 +712,38 @@ def test_a_custom_message_s_messages_must_stand_on_their_own(messages: list[Conv
     with pytest.raises(AgentCoreError, match=problem):
         assistant.add_custom_message("m1", "skill", "pdf", messages)
     assert assistant.is_idle()  # nothing was queued
+
+
+# --- the conversation so far ------------------------------------------------------------------
+
+
+async def test_messages_include_the_turn_in_progress() -> None:
+    gate = asyncio.Event()
+    model = ScriptedModel([calls(ADD), answer("11.")])
+    seen: list[list[ConversationMessage]] = []
+
+    class SlowAdd(AddTool):
+        async def __call__(self, arguments: dict[str, JsonValue] | str) -> ToolOutput:
+            seen.append(assistant.messages())  # while the tool runs: the call is in, its result isn't
+            await gate.wait()
+            return await super().__call__(arguments)
+
+    assistant = agent_core(model, [SlowAdd()])
+    assert assistant.messages() == []
+    await assistant.prompt("What is 5 + 6?")
+    while not seen:
+        await asyncio.sleep(0)
+    gate.set()
+    await assistant.wait_for_idle()
+
+    assert seen == [[user("What is 5 + 6?"), called(*ADD)]]
+    assert assistant.messages() == [user("What is 5 + 6?"), called(*ADD), result("c1", "11"), said("11.")]
+
+
+async def test_messages_drop_an_unfinished_turn_when_a_run_fails() -> None:
+    model = ScriptedModel([calls(("c2", "broken", {}))])
+    assistant = agent_core(model, [BrokenTool()])
+    await assistant.prompt("Break.")
+    await assistant.wait_for_idle()
+
+    assert assistant.messages() == [user("Break.")]
