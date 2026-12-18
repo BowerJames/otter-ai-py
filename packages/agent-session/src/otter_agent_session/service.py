@@ -65,7 +65,11 @@ A component:
 import inspect
 import logging
 import uuid
+import warnings
+import weakref
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
+from types import TracebackType
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, TypeVar, cast
@@ -82,6 +86,7 @@ from otter_agent_session.conversation import CustomMessageEntry, MessageEntry, S
 from otter_agent_session.interfaces import (
     AfterSetup,
     Key,
+    OnClose,
     CommandHandler,
     CustomAssistantText,
     CustomPart,
@@ -132,6 +137,33 @@ def _provided(provided: Mapping[str, tuple[object, str]], key: Key[T], by: str =
     return cast(T, value), owner
 
 
+async def _close(closers: Sequence[tuple[OnClose, str]]) -> list[str]:
+    """Run each release, last registered first, whatever the others do. Returns each failure as
+    `<extension>: <error>`, having logged it."""
+    failures: list[str] = []
+    for callback, owner in reversed(closers):
+        try:
+            called: object = callback()
+            if not inspect.isawaitable(called):
+                raise TypeError(f"a close callback must be async; calling it returned {type(called).__name__}")
+            await called
+        except Exception as exc:
+            failure = f"{owner}: {type(exc).__name__}: {exc}"
+            logger.error("closing: %s", failure)
+            failures.append(failure)
+        else:
+            logger.info("released %s", owner)
+    return failures
+
+
+def _warn_unclosed(owners: list[str]) -> None:
+    warnings.warn(
+        f"agent session garbage collected without aclose(); never released: {', '.join(owners)}",
+        ResourceWarning,
+        stacklevel=2,
+    )
+
+
 class _ReadOnlyStore:
     """A session store seen through `entries` alone, so `append` can't be reached from it.
     `start`, while the session start isn't written yet (during setup of a new session), is shown
@@ -158,12 +190,49 @@ class AgentSession:
         commands: dict[str, tuple[CommandHandler, str]] | None = None,
         formatters: Mapping[str, Formatter] | None = None,
         provided: Mapping[str, tuple[object, str]] | None = None,
+        closers: Sequence[tuple[OnClose, str]] = (),
     ) -> None:
         self._core = core
         self._store = _ReadOnlyStore(store)
         self._commands = dict(commands or {})  # name: (handler, the extension that registered it)
         self._formatters = dict(formatters or {})
         self._provided = dict(provided or {})  # key name: (value, the extension that provided it)
+        self._closers = list(closers)  # (release, the extension that registered it), in order
+        self._closed = False
+        # Garbage collection can't await the releases, so an unclosed session only warns. The
+        # finalizer must not hold the session: it gets the owners' names alone.
+        owners = list(dict.fromkeys(owner for _, owner in self._closers))
+        self._finalizer = weakref.finalize(self, _warn_unclosed, owners) if owners else None
+
+    async def aclose(self) -> None:
+        """Close the session: abort the run in progress and drop the queued prompts, wait for it to
+        stop, then release what the extensions acquired, last registered first. A release that
+        fails doesn't stop the others; once all have run, an AgentSessionError names each failure.
+        Closing again does nothing, and a closed session refuses prompts, commands and custom
+        messages."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._finalizer is not None:
+            self._finalizer.detach()
+        logger.info("closing the session")
+        self._core.abort()
+        await self._core.wait_for_idle()
+        failures = await _close(self._closers)
+        if failures:
+            raise AgentSessionError(f"closing the session failed: {'; '.join(failures)}")
+
+    async def __aenter__(self) -> "AgentSession":
+        return self
+
+    async def __aexit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
+    ) -> None:
+        await self.aclose()
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise AgentSessionError("the session is closed")
 
     def get(self, key: Key[T]) -> T:
         """What an extension provided under `key`."""
@@ -177,6 +246,7 @@ class AgentSession:
     async def prompt(self, text: Annotated[str, Field(description="What the user says.")]) -> None:
         """Queue `text` and return at once: it runs, continuing the conversation, after the
         prompts before it."""
+        self._check_open()
         await self._core.prompt(text)
 
     def is_idle(self) -> bool:
@@ -209,6 +279,7 @@ class AgentSession:
         self._add_custom_message(custom_type, content, by=None)
 
     def _add_custom_message(self, custom_type: str, content: str, *, by: str | None, source: str = "") -> None:
+        self._check_open()
         """Add on behalf of `by` (an extension's label; None for the host), acting from `source`
         ("the remember tool"), which only the log names."""
         prefix = f"{by}: " if by else ""
@@ -234,6 +305,7 @@ class AgentSession:
     async def command(self, command: str, /, *args: Any, **kwargs: Any) -> Any:
         """Run the command named `command` with these arguments, at once, and return what its
         handler returns."""
+        self._check_open()
         if command not in self._commands:
             raise AgentSessionError(f"no command named {command!r}; {_listing(self.commands(), 'no commands')}")
         handler, owner = self._commands[command]
@@ -344,6 +416,7 @@ class _Registry:
         self.formatters: dict[str, tuple[Formatter, str]] = {}
         self.provided: dict[str, tuple[object, str]] = {}  # key name: (value, its extension)
         self.after_setup: list[tuple[AfterSetup, str]] = []
+        self.closers: list[tuple[OnClose, str]] = []  # releases, in the order registered
         self.session: AgentSession | None = None  # once built: where custom messages go
         self.open = True
 
@@ -482,6 +555,28 @@ class _ExtensionContext:
             raise AgentSessionError(f"{self._extension}: an after_setup callback must be callable, not {type(given).__name__}")
         self._registry.after_setup.append((callback, self._extension))
 
+    def on_close(self, callback: OnClose) -> None:
+        self._check_open()
+        given: object = callback
+        if not callable(given):
+            raise AgentSessionError(f"{self._extension}: a close callback must be callable, not {type(given).__name__}")
+        self._registry.closers.append((callback, self._extension))
+        logger.info("%s registered a close callback", self._extension)
+
+    async def enter(self, context: AbstractAsyncContextManager[T]) -> T:
+        self._check_open()
+        given: object = context
+        if not (hasattr(given, "__aenter__") and hasattr(given, "__aexit__")):
+            raise AgentSessionError(f"{self._extension}: enter takes an async context manager, not {type(given).__name__}")
+        value = await context.__aenter__()
+
+        async def exit() -> None:
+            await context.__aexit__(None, None, None)
+
+        self._registry.closers.append((exit, self._extension))
+        logger.info("%s entered a context to exit on close", self._extension)
+        return value
+
     def _check_open(self) -> None:
         if not self._registry.open:
             raise AgentSessionError(
@@ -490,8 +585,18 @@ class _ExtensionContext:
 
 
 async def _set_up(extensions: Sequence[Extension], store: ReadOnlySessionStore) -> _Registry:
-    """Call each extension in order on its own context; the registry is closed afterwards."""
+    """Call each extension in order on its own context; the registry is closed afterwards. If
+    setup fails, what was registered for release is released before the error is raised."""
     registry = _Registry()
+    try:
+        await _set_up_into(registry, extensions, store)
+    except BaseException:
+        await _close(registry.closers)  # failures are logged; the setup error is the one raised
+        raise
+    return registry
+
+
+async def _set_up_into(registry: _Registry, extensions: Sequence[Extension], store: ReadOnlySessionStore) -> None:
     for position, extension in enumerate(extensions):
         given: object = extension  # the runtime guard: a component may be anything
         if not callable(given):
@@ -520,7 +625,6 @@ async def _set_up(extensions: Sequence[Extension], store: ReadOnlySessionStore) 
             raise
         except Exception as exc:
             raise AgentSessionError(f"{owner}: its after_setup callback failed: {type(exc).__name__}: {exc}") from exc
-    return registry
 
 
 class _FormatError(Exception):
@@ -769,19 +873,23 @@ async def agent_session(
     # Setup sees a new session's start, which is only written once setup has succeeded: a session
     # that fails to build leaves its store as it was.
     registry = await _set_up(extensions, _ReadOnlyStore(store, start))
-    if start is not None:
-        await store.append(start)
-        entries = [start]
-    formatters = {custom_type: formatter for custom_type, (formatter, _) in registry.formatters.items()}
-    core = agent_core(
-        model,
-        [_BoundTool(registry, tool, extension) for tool, extension in registry.tools.values()],
-        system_message=_system_message(system_message, registry.system_message),
-        limits=limits,
-        hooks=_bus(registry),
-        messages=rebuild(entries, formatters),
-        listeners=[_recorder(store), *listeners],
-    )
-    session = AgentSession(core, store, registry.commands, formatters, registry.provided)
+    try:
+        if start is not None:
+            await store.append(start)
+            entries = [start]
+        formatters = {custom_type: formatter for custom_type, (formatter, _) in registry.formatters.items()}
+        core = agent_core(
+            model,
+            [_BoundTool(registry, tool, extension) for tool, extension in registry.tools.values()],
+            system_message=_system_message(system_message, registry.system_message),
+            limits=limits,
+            hooks=_bus(registry),
+            messages=rebuild(entries, formatters),
+            listeners=[_recorder(store), *listeners],
+        )
+    except BaseException:  # the session won't be built: release what the extensions acquired
+        await _close(registry.closers)
+        raise
+    session = AgentSession(core, store, registry.commands, formatters, registry.provided, registry.closers)
     registry.session = session
     return session

@@ -56,9 +56,20 @@ registered: a provider can fix what was added there. Tools, hook handlers and co
 provided object at runtime too (`context.get(KEY)`, `context.agent.get(KEY)`), as can the host
 (`session.get(KEY)`). What is provided lives as long as the session built: each build sets
 extensions up again.
+
+What an extension acquires at setup and must release (a subprocess, a watcher, a temporary
+directory) it registers a release for: `api.on_close(callback)`, or `await api.enter(cm)` for an
+async context manager, which enters it and exits it on close. `await session.aclose()` (or leaving
+`async with session:`) aborts any run in progress, waits for it to stop, then runs every release
+in reverse order of registration; one that fails doesn't stop the others. A session that fails to
+build releases what was registered before raising. Garbage collection can't release anything
+(it can't await): a session with releases that is collected unclosed only warns
+(ResourceWarning). What doesn't belong to the session, such as a client built as a component and
+passed in, stays its host's to close.
 """
 
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from typing import Any, Generic, Protocol, TypeVar
 
 from pydantic import Field, JsonValue
@@ -87,6 +98,7 @@ __all__ = [
     "HookContext",
     "HookHandler",
     "Key",
+    "OnClose",
     "ReadOnlySessionStore",
     "RunContext",
     "SessionStore",
@@ -115,6 +127,9 @@ class Key(Generic[T]):
 
 AfterSetup = Callable[[], Awaitable[None]]
 """Called once every extension is set up: `async () -> None`."""
+
+OnClose = Callable[[], Awaitable[None]]
+"""Called when the session closes, to release something: `async () -> None`."""
 
 
 class ReadOnlySessionStore(Protocol):
@@ -324,6 +339,15 @@ class ExtensionContext(Protocol):
 
     def after_setup(self, callback: AfterSetup) -> None:
         """Call `callback` once every extension is set up, after those registered before it."""
+        ...
+
+    def on_close(self, callback: OnClose) -> None:
+        """Call `callback` when the session closes (or fails to build), before those registered
+        before it."""
+        ...
+
+    async def enter(self, context: AbstractAsyncContextManager[T]) -> T:
+        """Enter `context` now and exit it when the session closes; returns what entering gave."""
         ...
 
 

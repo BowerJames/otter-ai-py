@@ -1,6 +1,9 @@
+import asyncio
+import gc
 import json
 import logging
-from collections.abc import AsyncGenerator, Callable, Sequence
+from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +29,7 @@ from otter_agent_session.interfaces import (
     RunContext,
 )
 from otter_agent_session.service import AgentSessionError, agent_session, rebuild
+from otter_core.errors import OtterError
 from otter_hooks.interfaces import Decision, Payload
 from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
 from otter_model_stream.events import AssistantMessageEvent, StreamEvent, TextDelta
@@ -1513,3 +1517,164 @@ async def test_tools_and_commands_get_what_was_provided_at_runtime() -> None:
     assert await agent.command("names") == ["x"]
     with pytest.raises(AgentSessionError, match=r"nothing provides 'other'; provided: names"):
         agent.get(Key[int]("other"))
+
+
+# --- releasing what extensions acquire ----------------------------------------------------------
+
+
+def acquires(log: list[str], name: str, *, enter: bool = False, fail: bool = False) -> Extension:
+    """Acquires `name` at setup, released through on_close (or enter); records both in `log`."""
+
+    @asynccontextmanager
+    async def held() -> AsyncIterator[str]:
+        log.append(f"open {name}")
+        yield name
+        log.append(f"close {name}")
+
+    async def extension(api: ExtensionContext) -> None:
+        if enter:
+            assert await api.enter(held()) == name
+            return
+        log.append(f"open {name}")
+
+        async def release() -> None:
+            if fail:
+                raise RuntimeError(f"can't close {name}")
+            log.append(f"close {name}")
+
+        api.on_close(release)
+
+    extension.__name__ = name
+    return extension
+
+
+async def test_aclose_releases_in_reverse_order_and_only_once() -> None:
+    log: list[str] = []
+    agent = await agent_session(
+        ScriptedModel([]), MemoryStore(), [acquires(log, "a"), acquires(log, "b", enter=True), acquires(log, "c")]
+    )
+    await agent.aclose()
+    await agent.aclose()
+
+    assert log == ["open a", "open b", "open c", "close c", "close b", "close a"]
+
+
+async def test_aclose_stops_the_run_before_releasing() -> None:
+    log: list[str] = []
+    started = asyncio.Event()
+
+    async def slow(context: RunContext) -> str:
+        started.set()
+        await asyncio.sleep(0.05)
+        log.append("tool done")
+        return "done"
+
+    model = ScriptedModel([calls(("c1", "slow", {}))])  # a second model call would fail
+    agent = await agent_session(model, MemoryStore(), [acquires(log, "a"), tools(ContextTool("slow", slow))])
+    await agent.prompt("Go.")
+    await agent.prompt("And then?")
+    await started.wait()
+    await agent.aclose()
+
+    assert log == ["open a", "tool done", "close a"]
+    assert len(model.seen) == 1
+
+
+async def test_a_failed_release_doesnt_stop_the_others() -> None:
+    log: list[str] = []
+    agent = await agent_session(
+        ScriptedModel([]), MemoryStore(), [acquires(log, "a"), acquires(log, "b", fail=True), acquires(log, "c")]
+    )
+    with pytest.raises(AgentSessionError, match=r"closing the session failed: extensions\[1\] \(b\): RuntimeError: can't close b"):
+        await agent.aclose()
+    assert log == ["open a", "open b", "open c", "close c", "close a"]
+
+
+async def test_a_session_that_fails_to_build_releases_what_was_acquired() -> None:
+    log: list[str] = []
+
+    async def fails(api: ExtensionContext) -> None:
+        raise RuntimeError("no")
+
+    async def fails_after(api: ExtensionContext) -> None:
+        async def check() -> None:
+            raise RuntimeError("no")
+
+        api.after_setup(check)
+
+    for last in (fails, fails_after):
+        log.clear()
+        with pytest.raises(AgentSessionError):
+            await agent_session(ScriptedModel([]), MemoryStore(), [acquires(log, "a"), acquires(log, "b", enter=True), last])
+        assert log == ["open a", "open b", "close b", "close a"]
+
+    log.clear()
+    with pytest.raises(OtterError):  # agent-core refuses a model that isn't callable, after setup
+        await agent_session(object(), MemoryStore(), [acquires(log, "a")])  # type: ignore[arg-type]  # deliberately wrong
+    assert log == ["open a", "close a"]
+
+
+async def test_a_closed_session_refuses_new_work() -> None:
+    async def noop(context: ExtensionCommandContext) -> None:
+        return None
+
+    agent = await agent_session(ScriptedModel([]), MemoryStore(), [formats(reminder=reminder), commands(noop=noop)])
+    await agent.aclose()
+
+    for attempt in (agent.prompt("Hi"), agent.command("noop")):
+        with pytest.raises(AgentSessionError, match="the session is closed"):
+            await attempt
+    with pytest.raises(AgentSessionError, match="the session is closed"):
+        agent.add_custom_message("reminder", "x")
+
+
+async def test_async_with_closes_the_session_even_when_the_block_raises() -> None:
+    log: list[str] = []
+    async with await agent_session(ScriptedModel([]), MemoryStore(), [acquires(log, "a")]):
+        pass
+    assert log == ["open a", "close a"]
+
+    log.clear()
+    with pytest.raises(ValueError, match="inside"):
+        async with await agent_session(ScriptedModel([]), MemoryStore(), [acquires(log, "a")]):
+            raise ValueError("inside")
+    assert log == ["open a", "close a"]
+
+
+async def test_an_unclosed_session_with_releases_warns_when_collected() -> None:
+    log: list[str] = []
+    agent = await agent_session(ScriptedModel([]), MemoryStore(), [acquires(log, "a"), acquires(log, "b")])
+    with pytest.warns(ResourceWarning, match=r"without aclose\(\); never released: extensions\[0\] \(a\), extensions\[1\] \(b\)"):
+        del agent
+        gc.collect()
+    assert log == ["open a", "open b"]  # garbage collection releases nothing
+
+
+async def test_a_closed_session_or_one_with_nothing_to_release_doesnt_warn() -> None:
+    import warnings
+
+    closed = await agent_session(ScriptedModel([]), MemoryStore(), [acquires([], "a")])
+    await closed.aclose()
+    plain = await agent_session(ScriptedModel([]), MemoryStore(), [])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ResourceWarning)
+        del closed, plain
+        gc.collect()
+
+
+async def test_closing_and_each_release_are_logged(caplog: pytest.LogCaptureFixture) -> None:
+    log: list[str] = []
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(
+            ScriptedModel([]), MemoryStore(), [acquires(log, "a"), acquires(log, "b", enter=True), acquires(log, "c", fail=True)]
+        )
+        with pytest.raises(AgentSessionError):
+            await agent.aclose()
+
+    assert [m for m in caplog.messages if "regist" not in m] == [
+        "extensions[1] (b) entered a context to exit on close",
+        "closing the session",
+        "closing: extensions[2] (c): RuntimeError: can't close c",
+        "released extensions[1] (b)",
+        "released extensions[0] (a)",
+    ]
