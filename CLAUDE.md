@@ -1,4 +1,4 @@
-# otter_ai
+# otter-ai-py
 
 A uv workspace of Python packages: models, tools and agents, each built by plain functions
 (factories) from typed arguments. We observe what they build with **otter-dev**, a separate tool

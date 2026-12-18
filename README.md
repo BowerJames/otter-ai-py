@@ -1,4 +1,4 @@
-# otter_ai
+# otter-ai-py
 
 A uv workspace of Python packages for building agents: models that stream a turn through any
 protocol, an agent loop that runs a model with tools, and persistent agents whose conversations
