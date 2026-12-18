@@ -2,6 +2,7 @@
 name = "otter-core"
 version = "0.1.0"
 description = "Shared foundations for otter packages: the config base class, config types and errors"
+license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "pydantic>=2.14",

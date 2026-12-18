@@ -2,6 +2,7 @@
 name = "otter-agent-session"
 version = "0.1.0"
 description = "A persistent agent whose conversation lives in a session store: append-only entries it is rebuilt from exactly"
+license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "otter-core",

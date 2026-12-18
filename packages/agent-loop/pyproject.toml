@@ -2,6 +2,7 @@
 name = "otter-agent-loop"
 version = "0.1.0"
 description = "Run a model in a loop: stream a turn, run its tool calls, send the results back, until it answers"
+license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "otter-core",

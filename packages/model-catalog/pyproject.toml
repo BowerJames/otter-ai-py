@@ -2,6 +2,7 @@
 name = "otter-model-catalog"
 version = "0.1.0"
 description = "Models chosen by provider, model, protocol and thinking level, from shipped provider data generated from models.dev"
+license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "otter-anthropic-messages",

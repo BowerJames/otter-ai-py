@@ -52,3 +52,7 @@ project root (gitignored) and run with `uv run --env-file .env ...`.
 
 `CLAUDE.md` describes the conventions in full: package anatomy, layers, factories, interfaces and
 how runs are written.
+
+## Licence
+
+MIT: see [LICENSE](LICENSE).

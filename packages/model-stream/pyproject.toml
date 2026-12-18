@@ -2,6 +2,7 @@
 name = "otter-model-stream"
 version = "0.1.0"
 description = "Stream one model turn through any supported protocol, with the conversation in one neutral shape"
+license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "otter-anthropic-messages",
