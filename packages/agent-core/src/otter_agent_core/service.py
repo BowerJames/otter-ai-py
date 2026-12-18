@@ -3,7 +3,7 @@
 The agent keeps a conversation and runs agent-loop's loop on it, one prompt at a time, in the
 background:
 
-    assistant = agent_core(model, tools, system_message=..., listeners=[listener])
+    assistant = agent_core(model, definitions, executor, system_message=..., listeners=[listener])
     await assistant.prompt("What is 5 + 6?")      # returns at once; the run goes on
     await assistant.prompt("Now add 10 to that.")  # queued: it runs once the first has finished
     await assistant.wait_for_idle()                # both have run
@@ -36,7 +36,9 @@ background:
 
 The agent builds its conversation from the same events listeners see: the `user_message` it emits
 as each prompt enters the conversation, and the loop's `assistant_message` and `tool_message`. An idle agent holds no task, so there is nothing to close: to stop, call
-`abort()` then `wait_for_idle()`. The model, tools and hook bus belong to whoever built them.
+`abort()` then `wait_for_idle()`. The model, tool executor and hook bus belong to whoever built
+them. The tool definitions are what the model is offered and the executor runs every call it
+makes; the agent passes both to the loop as they are, without checking that they agree.
 
 In a scenario:
 
@@ -46,7 +48,11 @@ In a scenario:
         factory: otter_agent_core:agent_core
         config:
           model: !ref model_catalog:model:glm-chat-low
-          tools: [!ref tools:add]
+          tool_definitions:
+            - name: add
+              description: Add two integers.
+              parameters: {type: object, properties: {a: {type: integer}, b: {type: integer}}}
+          tool_executor: !ref executors:arithmetic
           system_message: Use the add tool for arithmetic.
           listeners: [!id log]
     actions:
@@ -75,7 +81,7 @@ from otter_agent_core.events import (
 from otter_agent_core.interfaces import BEFORE_RUN, BlockPrompt, HookBus, Listener, ReplacePrompt
 from otter_agent_loop.config import Limits
 from otter_agent_loop.events import Hook, ToolMessageEvent
-from otter_agent_loop.interfaces import ConversationMessage, Model, Tool
+from otter_agent_loop.interfaces import ConversationMessage, Model, ToolDefinition, ToolExecutor
 from otter_agent_loop.service import run
 from otter_core.errors import OtterError
 from otter_model_stream.config import check_conversation
@@ -113,7 +119,8 @@ class AgentCore:
     def __init__(
         self,
         model: Model,
-        tools: Sequence[Tool],
+        tool_definitions: Sequence[ToolDefinition],
+        tool_executor: ToolExecutor,
         *,
         system_message: str | None = None,
         limits: Limits | None = None,
@@ -123,14 +130,8 @@ class AgentCore:
     ) -> None:
         if not callable(model):
             raise AgentCoreError(f"the model must be callable, not {type(model).__name__}")
-        names: set[str] = set()
-        for tool in tools:
-            given: object = tool  # the runtime guard: a component may be anything
-            if not (callable(given) and hasattr(given, "definition")):
-                raise AgentCoreError(f"a tool must be callable and have a definition, not {type(given).__name__}")
-            if tool.definition.name in names:
-                raise AgentCoreError(f"two tools are named {tool.definition.name!r}; tool names must be unique")
-            names.add(tool.definition.name)
+        if not callable(tool_executor):
+            raise AgentCoreError(f"the tool executor must be callable, not {type(tool_executor).__name__}")
         if hooks is not None and not callable(getattr(hooks, "emit", None)):
             raise AgentCoreError(f"the hooks must be a hook bus with an emit method, not {type(hooks).__name__}")
         for listener in listeners:
@@ -138,7 +139,8 @@ class AgentCore:
                 raise AgentCoreError(f"a listener must be callable, not {type(listener).__name__}")
         _check_start(list(messages))
         self.model = model
-        self.tools = list(tools)
+        self.tool_definitions = list(tool_definitions)
+        self.tool_executor = tool_executor
         self.system_message = system_message
         self.limits = limits or Limits()
         self.hooks = hooks
@@ -255,7 +257,8 @@ class AgentCore:
             async with aclosing(
                 run(
                     self.model,
-                    self.tools,
+                    tool_definitions=self.tool_definitions,
+                    tool_executor=self.tool_executor,
                     system_message=self.system_message,
                     messages=list(self._conversation),
                     limits=self.limits,
@@ -334,7 +337,13 @@ def _check_start(messages: list[ConversationMessage]) -> None:
 
 def agent_core(
     model: Annotated[Model, Field(description="A model component: anything that streams a turn when called.")],
-    tools: Annotated[list[Tool], Field(description="Tool components; their names must be unique.")] = [],  # noqa: B006  # validated into a fresh list for each component
+    tool_definitions: Annotated[
+        list[ToolDefinition], Field(description="The tools the model is offered; may be empty.")
+    ],
+    tool_executor: Annotated[
+        ToolExecutor,
+        Field(description="A tool executor component: runs every tool call the model makes, whatever its name."),
+    ],
     system_message: Annotated[
         str | None,
         Field(description="Instructions for the model, sent as given, even empty; None sends none."),
@@ -356,7 +365,8 @@ def agent_core(
     """A persistent agent: it keeps its conversation and runs each prompt in the background."""
     return AgentCore(
         model,
-        tools,
+        tool_definitions,
+        tool_executor,
         system_message=system_message,
         limits=limits,
         hooks=hooks,

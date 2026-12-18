@@ -26,8 +26,9 @@ order, a blank line between each; an empty (or blank) addition adds nothing. Wit
 stored. The session's hook bus
 is otter-hooks' HookBus over the registered handlers; agent-core emits `before_run` on it and
 passes it on to agent-loop. Each handler is called with a HookContext and the payload, and each
-tool with a RunContext and the arguments (the session wraps it into agent-loop's Tool, a call on
-the arguments alone). The context's `messages` are the agent's conversation so far, the run in
+tool with a RunContext and the arguments. The model is offered the registered tools' definitions,
+and the session is agent-loop's tool executor: it runs each call on the registered tool of that
+name, and answers a call to any other name with an error output naming the tools there are. The context's `messages` are the agent's conversation so far, the run in
 progress included; its `abort`, `prompt` and `add_custom_message` act on the session, and are
 logged at INFO naming the extension and the tool or hook. A command handler's `context.agent` is
 the session, except that a custom message it adds is logged naming the extension and the command. A tool or handler that doesn't take a
@@ -74,7 +75,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, TypeVar, cast
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field
 
 from otter_agent_core.events import CustomMessageEvent, UserMessageEvent
 from otter_agent_core.interfaces import BEFORE_RUN, Listener
@@ -781,21 +782,24 @@ class _HookContext(_RunContext):
         return self._hook
 
 
-class _BoundTool:
-    """An extension's tool as agent-loop calls it: on the arguments alone, with a run context added."""
+class _ToolExecutor:
+    """agent-loop's tool executor over the registered tools: each call runs on the tool of that
+    name with a run context; a call to any other name is an error output the model can act on."""
 
-    def __init__(self, registry: _Registry, tool: ExtensionTool, extension: str) -> None:
+    def __init__(self, registry: _Registry) -> None:
         self._registry = registry
-        self._tool = tool
-        self._extension = extension
-        self.definition = tool.definition
 
-    async def __call__(self, arguments: dict[str, JsonValue] | str) -> ToolOutput:
+    async def __call__(self, call: ToolCallBlock, /) -> ToolOutput:
+        registered = self._registry.tools.get(call.name)
+        if registered is None:
+            available = ", ".join(sorted(self._registry.tools)) or "none"
+            return ToolOutput(output=f"unknown tool {call.name!r}; available tools: {available}", is_error=True)
+        tool, extension = registered
         session = self._registry.session
         if session is None:  # tools only run once the session is built
-            raise AgentSessionError(f"{self._extension}: tool {self.definition.name!r} ran before the session was built")
-        context = _RunContext(session, self._extension, f"the {self.definition.name} tool")
-        return await self._tool(context, arguments)
+            raise AgentSessionError(f"{extension}: tool {call.name!r} ran before the session was built")
+        context = _RunContext(session, extension, f"the {call.name} tool")
+        return await tool(context, call.arguments)
 
 
 def _bus(registry: _Registry) -> HookBus | None:
@@ -880,7 +884,8 @@ async def agent_session(
         formatters = {custom_type: formatter for custom_type, (formatter, _) in registry.formatters.items()}
         core = agent_core(
             model,
-            [_BoundTool(registry, tool, extension) for tool, extension in registry.tools.values()],
+            [tool.definition for tool, _ in registry.tools.values()],
+            _ToolExecutor(registry),
             system_message=_system_message(system_message, registry.system_message),
             limits=limits,
             hooks=_bus(registry),

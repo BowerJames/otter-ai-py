@@ -1,12 +1,16 @@
-"""The agent loop's view of what it is given: a Model to stream turns, and Tools to call.
+"""The agent loop's view of what it is given: a Model to stream turns, tool definitions to offer
+it, and a ToolExecutor to run the calls it makes.
 
 These belong to the loop, not to whoever provides models and tools. A model provider needs
 nothing from here: anything callable with these arguments is a Model, such as an async
 generator function, a callable object (model-stream's `neutral_streamer(...)`) or a partial.
-The loop only calls it, so a model needs no object around it. A tool provider builds its tools
-however it likes, as closures over its own context, settings or clients, and only has to present
-them like this: a definition the model sees, and a call on the model's arguments that returns a
-ToolOutput.
+The loop only calls it, so a model needs no object around it.
+
+The definitions the model is offered and the executor that runs its calls are separate: the loop
+knows nothing about how they are coupled. Every call the model makes goes to the executor, whole
+(id, name and arguments as sent), including calls to a tool that was never offered or with
+arguments that don't parse: what those become is the executor's choice. Expected failures are a
+ToolOutput with `is_error=True`; an exception means a bug, and stops the run.
 
 A HookBus, if given, is where the loop emits its hook points (otter-hooks' `hook_bus` is one).
 The loop names them and decides what their payloads hold and which decisions it accepts:
@@ -14,7 +18,7 @@ The loop names them and decides what their payloads hold and which decisions it 
 - `before_tool_call`, before each tool call, with `id`, `name` and `arguments` (JSON text the
   model sent is parsed; text that isn't valid JSON stays a string). A BlockToolCall decision with
   `block: true` skips the tool: the model gets `reason` as an error output. None carries on.
-- `tool_result`, after each call that wasn't blocked (an unknown tool or a timeout included),
+- `tool_result`, after each call that wasn't blocked (a timeout included),
   with `id`, `name` and the ToolOutput's fields. A ToolOutput decision replaces the result
   whole; None keeps it.
 """
@@ -24,7 +28,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-from otter_model_stream.conversation import AssistantMessage, ToolMessage, UserMessage
+from otter_model_stream.conversation import AssistantMessage, ToolCallBlock, ToolMessage, UserMessage
 from otter_model_stream.config import Tool as ToolDefinition
 from otter_model_stream.events import StreamEvent
 
@@ -35,8 +39,9 @@ __all__ = [
     "ConversationMessage",
     "HookBus",
     "Model",
-    "Tool",
+    "ToolCallBlock",
     "ToolDefinition",
+    "ToolExecutor",
     "ToolOutput",
 ]
 
@@ -74,18 +79,15 @@ class ToolOutput(BaseModel):
     )
 
 
-class Tool(Protocol):
-    """A tool, as the loop uses it: a definition for the model, and a call on the model's arguments.
+class ToolExecutor(Protocol):
+    """Runs a tool call the model made, whatever its name: the loop sends every call here.
 
-    `arguments` arrive exactly as the model sent them: a mapping, or JSON text. Checking them is
-    the tool's job. Expected failures, bad arguments included, are a ToolOutput with
-    `is_error=True`; an exception means a bug, and stops the run.
+    The call arrives whole: its id, its name as the model wrote it, and its arguments exactly as
+    sent (a mapping, or JSON text). Expected failures, an unknown name or bad arguments included,
+    are a ToolOutput with `is_error=True`; an exception means a bug, and stops the run.
     """
 
-    @property
-    def definition(self) -> ToolDefinition: ...
-
-    async def __call__(self, arguments: dict[str, JsonValue] | str) -> ToolOutput: ...
+    async def __call__(self, call: ToolCallBlock, /) -> ToolOutput: ...
 
 
 class BlockToolCall(BaseModel):

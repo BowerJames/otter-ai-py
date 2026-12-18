@@ -1,19 +1,22 @@
 """Run a model in a loop until it answers. Async and CLI-free.
 
-    async with contextlib.aclosing(run(model, tools, system_message=..., messages=...)) as events:
+    async with contextlib.aclosing(
+        run(model, tool_definitions=..., tool_executor=..., system_message=..., messages=...)
+    ) as events:
         async for event in events:
             ...
 
-Each turn streams the model with the conversation so far and every tool's definition. If the
+Each turn streams the model with the conversation so far and the tool definitions. If the
 turn makes tool calls, they run once its assistant message is complete, concurrently (up to
 `limits.max_parallel_tools` tools at once), each with `limits.tool_timeout`. Each call's events
 are yielded as they happen, so tool messages come in the order the calls finish, and that is the
 order they are added to the conversation, after the assistant message. Then the next turn
 starts. A turn without tool calls ends the run.
 
-Tools fail by returning a ToolOutput with is_error=True; an unknown tool name or a timeout is
-reported to the model the same way. A tool that raises has a bug: the exception stops the run, and the turn's other calls are
-cancelled.
+Every call goes to the tool executor, whole; the loop doesn't look at names, so what a call to a
+tool never offered becomes is the executor's choice. Calls fail by the executor returning a
+ToolOutput with is_error=True; a timeout is reported to the model the same way. An executor that
+raises has a bug: the exception stops the run, and the turn's other calls are cancelled.
 
 Given an abort event, the loop checks it before each model call, the first included. Once it is
 set, the run ends there with `done`, reason `aborted`: every tool call made so far has its result,
@@ -47,7 +50,8 @@ from otter_agent_loop.interfaces import (
     ConversationMessage,
     HookBus,
     Model,
-    Tool,
+    ToolDefinition,
+    ToolExecutor,
     ToolOutput,
 )
 from otter_core.errors import OtterError
@@ -58,26 +62,27 @@ __all__ = ["AgentLoopError", "run"]
 
 
 class AgentLoopError(OtterError):
-    """The loop can't run as asked: tools with the same name, a model turn without a message, or a
-    hook decision of the wrong shape."""
+    """The loop can't run as asked: a model turn without a message, or a hook decision of the
+    wrong shape."""
 
 
 async def run(
     model: Model,
-    tools: Sequence[Tool],
     *,
+    tool_definitions: Sequence[ToolDefinition],
+    tool_executor: ToolExecutor,
     system_message: str | None,
     messages: Sequence[ConversationMessage],
     limits: Limits | None = None,
     hooks: HookBus | None = None,
     abort: asyncio.Event | None = None,
 ) -> AsyncGenerator[LoopEvent]:
-    """Run `model` with `tools` from `messages` until a turn makes no tool calls, `limits.max_turns`
+    """Run `model`, offered `tool_definitions`, from `messages`, sending every call it makes to
+    `tool_executor`, until a turn makes no tool calls, `limits.max_turns`
     is reached, or `abort` is found set before a model call, emitting tool hook points on `hooks`
     if given. Wrap the result in contextlib.aclosing."""
     limits = limits or Limits()
-    by_name = _by_name(tools)
-    definitions = [tool.definition for tool in tools]
+    definitions = list(tool_definitions)
     conversation = list(messages)
 
     for turn in range(1, limits.max_turns + 1):
@@ -104,7 +109,7 @@ async def run(
             yield Done(reason="answered")
             return
 
-        async with aclosing(_call_all(calls, by_name, limits, hooks)) as tool_events:
+        async with aclosing(_call_all(calls, tool_executor, limits, hooks)) as tool_events:
             async for tool_event in tool_events:
                 yield tool_event
                 if isinstance(tool_event, ToolMessageEvent):
@@ -112,16 +117,6 @@ async def run(
 
     yield Done(reason="max_turns")
 
-
-
-def _by_name(tools: Sequence[Tool]) -> dict[str, Tool]:
-    by_name: dict[str, Tool] = {}
-    for tool in tools:
-        name = tool.definition.name
-        if name in by_name:
-            raise AgentLoopError(f"two tools are named {name!r}; tool names must be unique")
-        by_name[name] = tool
-    return by_name
 
 
 ToolEvent = Hook | ToolStart | ToolMessageEvent
@@ -139,7 +134,7 @@ class _Finished:
 
 
 async def _call_all(
-    calls: Sequence[ToolCallBlock], tools: dict[str, Tool], limits: Limits, hooks: HookBus | None
+    calls: Sequence[ToolCallBlock], executor: ToolExecutor, limits: Limits, hooks: HookBus | None
 ) -> AsyncGenerator[ToolEvent]:
     """Run the calls concurrently and yield each one's events as they happen. A call that raises
     stops the others and is raised; so does closing this generator early."""
@@ -148,7 +143,7 @@ async def _call_all(
 
     async def call(block: ToolCallBlock) -> None:
         try:
-            await _call(block, tools, limits, hooks, slots, queue.put_nowait)
+            await _call(block, executor, limits, hooks, slots, queue.put_nowait)
         except Exception as exc:  # a tool's or handler's bug: surface it as itself
             queue.put_nowait(_Failed(exc))
         finally:
@@ -173,7 +168,7 @@ async def _call_all(
 
 async def _call(
     block: ToolCallBlock,
-    tools: dict[str, Tool],
+    executor: ToolExecutor,
     limits: Limits,
     hooks: HookBus | None,
     slots: asyncio.Semaphore,
@@ -194,7 +189,7 @@ async def _call(
         async with slots:
             emit(ToolStart(tool_call_id=block.id, name=block.name))
             started = time.monotonic()
-            output = await _run_tool(block, tools, limits)
+            output = await _run_tool(block, executor, limits)
             duration = time.monotonic() - started
         if hooks is not None:  # only calls that reached a tool have a result to inspect
             output = await _tool_result(hooks, block, output, emit)
@@ -218,17 +213,13 @@ async def _tool_result(
     return output if decision is None else _decision(ToolOutput, TOOL_RESULT, decision)
 
 
-async def _run_tool(block: ToolCallBlock, tools: dict[str, Tool], limits: Limits) -> ToolOutput:
-    tool = tools.get(block.name)
-    if tool is None:
-        available = ", ".join(sorted(tools)) or "none"
-        return ToolOutput(output=f"unknown tool {block.name!r}; available tools: {available}", is_error=True)
+async def _run_tool(block: ToolCallBlock, executor: ToolExecutor, limits: Limits) -> ToolOutput:
     try:
-        output = await asyncio.wait_for(tool(block.arguments), timeout=limits.tool_timeout)
+        output = await asyncio.wait_for(executor(block), timeout=limits.tool_timeout)
     except TimeoutError:
         return ToolOutput(output=f"the tool timed out after {limits.tool_timeout:g} seconds", is_error=True)
     if not isinstance(output, ToolOutput):
-        raise TypeError(f"tool {block.name!r} returned {type(output).__name__}, not a ToolOutput")
+        raise TypeError(f"the tool executor returned {type(output).__name__} for {block.name!r}, not a ToolOutput")
     return output
 
 

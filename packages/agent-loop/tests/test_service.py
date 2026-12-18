@@ -13,7 +13,14 @@ from pydantic import JsonValue
 
 from otter_agent_loop.config import Limits
 from otter_agent_loop.events import Done, Hook, LoopEvent, ToolMessageEvent, ToolStart, TurnStart
-from otter_agent_loop.interfaces import ConversationMessage, HookBus, Model, Tool, ToolDefinition, ToolOutput
+from otter_agent_loop.interfaces import (
+    ConversationMessage,
+    HookBus,
+    Model,
+    ToolDefinition,
+    ToolExecutor,
+    ToolOutput,
+)
 from otter_agent_loop.service import AgentLoopError, run
 from otter_anthropic_messages.config import RequestSettings as AnthropicSettings
 from otter_anthropic_messages.service import AnthropicMessagesStreamer
@@ -78,7 +85,8 @@ class ScriptedModel:
 
 @dataclass
 class FunctionTool:
-    """A tool from a definition and an async function: the simplest provider there is."""
+    """A test tool from a definition and an async function. The loop knows nothing of tools:
+    ByName couples a list of these into the executor it is given."""
 
     definition: ToolDefinition
     function: Any
@@ -105,15 +113,52 @@ def weather_tool(delays: dict[str, float] | None = None) -> FunctionTool:
     return FunctionTool(definition, get_weather)
 
 
+class ByName:
+    """A test executor: runs each call on the FunctionTool of that name."""
+
+    def __init__(self, tools: Sequence[FunctionTool]) -> None:
+        self.tools = {tool.definition.name: tool for tool in tools}
+
+    async def __call__(self, call: ToolCallBlock, /) -> ToolOutput:
+        tool = self.tools.get(call.name)
+        if tool is None:
+            return ToolOutput(output=f"no {call.name} here", is_error=True)
+        return await tool(call.arguments)
+
+
+@dataclass
+class RecordingExecutor:
+    """A test executor: records every call it gets, and answers each with `answer`."""
+
+    answer: ToolOutput = field(default_factory=lambda: ToolOutput(output="handled"))
+    calls: list[ToolCallBlock] = field(default_factory=list)
+
+    async def __call__(self, call: ToolCallBlock, /) -> ToolOutput:
+        self.calls.append(call)
+        return self.answer
+
+
 async def collect(
     model: Model,
-    tools: Sequence[Tool],
+    tools: Sequence[FunctionTool],
     limits: Limits | None = None,
     hooks: HookBus | None = None,
     abort: asyncio.Event | None = None,
+    *,
+    executor: ToolExecutor | None = None,
+    definitions: Sequence[ToolDefinition] | None = None,
 ) -> list[LoopEvent]:
     async with aclosing(
-        run(model, tools, system_message="Be brief.", messages=ASK, limits=limits, hooks=hooks, abort=abort)
+        run(
+            model,
+            tool_definitions=[tool.definition for tool in tools] if definitions is None else definitions,
+            tool_executor=ByName(tools) if executor is None else executor,
+            system_message="Be brief.",
+            messages=ASK,
+            limits=limits,
+            hooks=hooks,
+            abort=abort,
+        )
     ) as events:
         return [event async for event in events]
 
@@ -177,7 +222,7 @@ async def test_failures_go_back_to_the_model_as_errors() -> None:
 
     assert {r.message.tool_call_id: (r.message.content, r.message.is_error) for r in of(events, ToolMessageEvent)} == {
         "c1": ("no weather for Atlantis", True),
-        "c2": ("unknown tool 'lookup'; available tools: get_weather, slow", True),
+        "c2": ("no lookup here", True),
         "c3": ("the tool timed out after 0.05 seconds", True),
     }
     assert of(events, ToolMessageEvent)[-1].message.tool_call_id == "c3"  # the timeout finishes last
@@ -185,13 +230,34 @@ async def test_failures_go_back_to_the_model_as_errors() -> None:
     assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 2)
 
 
-async def test_a_call_to_a_name_no_tool_could_have_is_answered_with_an_error() -> None:
-    model = ScriptedModel([calls(("c1", "files.read", {"path": "x"})), answer("Sorry.")])
-    events = await collect(model, [weather_tool()])
+async def test_every_call_goes_to_the_executor_whole() -> None:
+    model = ScriptedModel([
+        calls(("c1", "files.read", {"path": "x"}), ("c2", "get_weather", '{"city": "Paris"')),
+        answer("Sorry."),
+    ])
+    executor = RecordingExecutor(ToolOutput(output="not here", is_error=True))
+    events = await collect(model, [weather_tool()], executor=executor)
 
-    [result] = of(events, ToolMessageEvent)
-    assert (result.message.content, result.message.is_error) == ("unknown tool 'files.read'; available tools: get_weather", True)
+    # A name never offered and JSON text that doesn't parse both reach the executor as sent.
+    assert sorted((c.id, c.name, c.arguments) for c in executor.calls) == [
+        ("c1", "files.read", {"path": "x"}),
+        ("c2", "get_weather", '{"city": "Paris"'),
+    ]
+    assert {(r.message.tool_call_id, r.message.content, r.message.is_error) for r in of(events, ToolMessageEvent)} == {
+        ("c1", "not here", True),
+        ("c2", "not here", True),
+    }
     assert (events[-1], len(of(events, TurnStart))) == (Done(reason="answered"), 2)  # the model got to correct itself
+
+
+async def test_the_model_is_offered_the_definitions_as_given() -> None:
+    model = ScriptedModel([calls(("c1", "lookup", {})), answer("ok")])
+    definitions = [ToolDefinition(name="get_weather"), ToolDefinition(name="get_weather"), ToolDefinition(name="b")]
+    events = await collect(model, [], executor=RecordingExecutor(), definitions=definitions)
+
+    # No checks: duplicates pass through, and the executor needn't know what was offered.
+    assert model.tools_seen == [["get_weather", "get_weather", "b"]] * 2
+    assert of(events, ToolMessageEvent)[0].message.content == "handled"
 
 
 async def test_a_turn_with_no_content_answers_and_adds_nothing() -> None:
@@ -293,8 +359,9 @@ async def test_each_calls_events_arrive_while_it_is_still_running() -> None:
     model = ScriptedModel([calls(("c1", "waits", {})), answer("ok")])
     seen: list[str] = []
     async with aclosing(
-        run(model, [FunctionTool(ToolDefinition(name="waits"), waits)], system_message=None, messages=ASK,
-            hooks=FakeBus({"before_tool_call": allow, "tool_result": allow}))
+        run(model, tool_definitions=[ToolDefinition(name="waits")],
+            tool_executor=ByName([FunctionTool(ToolDefinition(name="waits"), waits)]),
+            system_message=None, messages=ASK, hooks=FakeBus({"before_tool_call": allow, "tool_result": allow}))
     ) as events:
         async for event in events:
             seen.append(event.type if not isinstance(event, Hook) else event.hook)
@@ -319,12 +386,12 @@ async def test_a_blocked_call_never_starts() -> None:
     assert (result.message.content, result.duration) == ("not today", 0)
 
 
-async def test_a_tool_must_return_a_tool_output() -> None:
+async def test_the_executor_must_return_a_tool_output() -> None:
     async def wrong(arguments: dict[str, JsonValue] | str) -> Any:
         return "just text"
 
     model = ScriptedModel([calls(("c1", "wrong", {})), answer("never")])
-    with pytest.raises(TypeError, match="tool 'wrong' returned str, not a ToolOutput"):
+    with pytest.raises(TypeError, match="the tool executor returned str for 'wrong', not a ToolOutput"):
         await collect(model, [FunctionTool(ToolDefinition(name="wrong"), wrong)])
 
 
@@ -454,11 +521,6 @@ async def test_a_block_that_is_false_carries_on() -> None:
     assert of(events, ToolMessageEvent)[0].message.content == "Tokyo: 22 °C, clear"
 
 
-async def test_tool_names_must_be_unique() -> None:
-    with pytest.raises(AgentLoopError, match="two tools are named 'get_weather'"):
-        await collect(ScriptedModel([answer("x")]), [weather_tool(), weather_tool()])
-
-
 async def test_a_turn_must_end_with_a_message_event() -> None:
     model = ScriptedModel([[TextDelta(text="hi")]])
     with pytest.raises(AgentLoopError, match="turn 1: the model's stream ended without an assistant_message event"):
@@ -479,7 +541,9 @@ async def test_a_plain_async_function_is_a_model() -> None:
 
 async def test_stopping_early_closes_the_model_stream() -> None:
     model = ScriptedModel([answer("Tokyo.")])
-    async with aclosing(run(model, [], system_message=None, messages=ASK)) as events:
+    async with aclosing(
+        run(model, tool_definitions=[], tool_executor=RecordingExecutor(), system_message=None, messages=ASK)
+    ) as events:
         async for event in events:
             if isinstance(event, TextDelta):
                 break

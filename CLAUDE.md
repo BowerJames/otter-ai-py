@@ -137,7 +137,8 @@ of them. Explore with jq (a system tool, installed here; not managed by uv), e.g
 ```python
 def agent_core(
     model: Annotated[Model, Field(description="A model: anything that streams a turn when called.")],
-    tools: Annotated[list[Tool], Field(description="Tools.")] = [],
+    tool_definitions: Annotated[list[ToolDefinition], Field(description="The tools the model is offered.")],
+    tool_executor: Annotated[ToolExecutor, Field(description="Runs every tool call the model makes.")],
     limits: Annotated[Limits, Field(description="...")] = Limits(),
 ) -> AgentCore: ...
 ```
@@ -201,9 +202,10 @@ packages/
 ├── model-catalog/  otter-model-catalog  models chosen by provider, model, protocol and thinking
 │              level (`catalog`, `model`): a protocol streamer built from shipped provider data, made
 │              neutral; the reference for package data (providers/ by hand, models/ generated)
-├── agent-loop/  otter-agent-loop  runs a Model with Tools until it answers; owns the Model,
-│              Tool and HookBus interfaces (interfaces.py); no factory: `service.run` is the
-│              loop (`abort`: an asyncio.Event checked before each model call), used by agent-core
+├── agent-loop/  otter-agent-loop  runs a Model, offered tool definitions, until it answers,
+│              sending every call to a ToolExecutor; owns the Model, ToolExecutor and HookBus
+│              interfaces (interfaces.py); no factory: `service.run` is the loop (`abort`: an
+│              asyncio.Event checked before each model call), used by agent-core
 ├── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
 │              name, run in order, first decision wins)
 ├── agent-core/  otter-agent-core  a persistent agent over agent-loop: `agent_core` keeps a
@@ -250,11 +252,15 @@ packages/
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
-A tool is what agent-loop's `Tool` protocol describes: a `definition` for the model and
-`await tool(arguments)` returning a `ToolOutput`. An extension's tool (agent-session's
-`ExtensionTool`) also takes a RunContext first, `await tool(context, arguments)`; the session wraps
-it into agent-loop's shape. Failures the model can act on are an output with
-`is_error=True`, never an exception. Tools refuse anything a model should never reach.
+agent-loop has no notion of a tool. It takes the definitions the model is offered
+(`ToolDefinition`s) and a `ToolExecutor`, `await executor(call)` on the whole `ToolCallBlock`
+(id, name, arguments as sent) returning a `ToolOutput`. Every call goes to the executor, a name
+never offered or arguments that don't parse included: what those become is the executor's
+choice, and nothing checks that the two halves agree. Coupling a definition with a call is the
+caller's business: agent-session's `ExtensionTool` (a `definition` and `await tool(context,
+arguments)`) is one, and the session is the executor over the registered tools. Failures the
+model can act on are an output with `is_error=True`, never an exception. Tools refuse anything a
+model should never reach.
 
 A component that offers hook points takes an optional hook bus and emits on it:
 `await hooks.emit(name, payload)` returns a decision (a JSON object) or None for no change. The
@@ -303,7 +309,7 @@ needs go in `conversation.py` below them, which imports none of them (model-stre
 conversation, which its config takes and its events carry).
 
 An interface belongs to the package that consumes it, in `interfaces.py`: Protocols for what it
-is given (agent-loop's `Model`, a callable, and `Tool`, a callable with a `definition`) plus the
+is given (agent-loop's `Model` and `ToolExecutor`, both callables) plus the
 data types providers must use (`ToolOutput`). Keep an interface as small as its use: if the
 consumer only calls it, make it a callable Protocol, not an object with a method. Providers
 match the Protocols structurally and never import the consumer.

@@ -12,6 +12,7 @@ import pytest
 from pydantic import BaseModel, JsonValue
 
 from otter_agent_core.events import CustomMessageEvent, RunFailed
+from otter_agent_loop.config import Limits
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
 from otter_agent_session.conversation import CustomMessageEntry, MessageEntry, SessionEntry, SessionStart
 from otter_agent_session.interfaces import (
@@ -1678,3 +1679,32 @@ async def test_closing_and_each_release_are_logged(caplog: pytest.LogCaptureFixt
         "released extensions[1] (b)",
         "released extensions[0] (a)",
     ]
+
+
+async def test_a_call_to_a_tool_no_extension_registered_is_an_error_naming_the_tools() -> None:
+    store = MemoryStore()
+    model = ScriptedModel([calls(("c1", "mul", {"a": 2, "b": 3})), answer("Sorry.")])
+    agent = await agent_session(model, store, [tools(AddTool())])
+    await agent.prompt("What is 2 * 3?")
+    await agent.wait_for_idle()
+
+    error = ToolMessage(role="tool", tool_call_id="c1", content="unknown tool 'mul'; available tools: add", is_error=True)
+    assert messages(store)[2] == error
+    assert messages(store)[-1] == reply("Sorry.")  # the model got to answer after it
+
+
+async def test_the_tool_timeout_applies_to_session_tools() -> None:
+    async def slow(context: RunContext) -> str:
+        await asyncio.sleep(5)
+        return "late"
+
+    store = MemoryStore()
+    model = ScriptedModel([calls(("c1", "slow", {})), answer("Too slow.")])
+    agent = await agent_session(
+        model, store, [tools(ContextTool("slow", slow))], limits=Limits(tool_timeout=0.05)
+    )
+    await agent.prompt("Take your time.")
+    await agent.wait_for_idle()
+
+    error = ToolMessage(role="tool", tool_call_id="c1", content="the tool timed out after 0.05 seconds", is_error=True)
+    assert messages(store)[2] == error
