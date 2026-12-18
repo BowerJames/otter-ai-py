@@ -7,11 +7,17 @@ members = ["packages/*"]
 dev = [
     "import-linter>=2.17",
     "mypy>=2.4",
-    "otter-dev[ui]",
     "pytest>=9.2",
     "pytest-asyncio>=1.5",
     "types-pyyaml>=6",
 ]
+# otter-dev, the run tool, on its own: nothing in the packages or tests imports it. It is
+# installed by default, from a sibling checkout; without one, `uv sync --no-group otter-dev`, then
+# run with `uv run --no-sync` (or UV_NO_SYNC=1), so uv doesn't try to install it again.
+otter-dev = ["otter-dev[ui]"]
+
+[tool.uv]
+default-groups = ["dev", "otter-dev"]
 
 # otter-dev is developed alongside this repo: an editable install of the sibling checkout, so
 # changes there take effect here at once. Switch to a pinned git tag once it settles.

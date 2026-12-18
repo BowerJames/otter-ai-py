@@ -23,11 +23,11 @@ members = [
 dev = [
     { name = "import-linter", specifier = ">=2.17" },
     { name = "mypy", specifier = ">=2.4" },
-    { name = "otter-dev", extras = ["ui"], editable = "../otter-dev-py" },
     { name = "pytest", specifier = ">=9.2" },
     { name = "pytest-asyncio", specifier = ">=1.5" },
     { name = "types-pyyaml", specifier = ">=6" },
 ]
+otter-dev = [{ name = "otter-dev", extras = ["ui"], editable = "../otter-dev-py" }]
 
 [[package]]
 name = "annotated-doc"

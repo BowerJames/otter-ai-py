@@ -14,6 +14,8 @@ otter-dev's README is the reference for its commands and file formats.
 
 ```bash
 uv sync                                  # install/update everything (all packages, dev tools, otter-dev)
+uv sync --no-group otter-dev             # the same without otter-dev, when ../otter-dev-py isn't checked out;
+                                         # then UV_NO_SYNC=1 ./scripts/check.sh (uv run would reinstall it)
 ./scripts/check.sh                       # everything below, in order; run before declaring work done
 ./scripts/typecheck.sh                   # mypy --strict, once per package, then conftest.py and tests/
 uv run lint-imports                      # import boundary contracts
