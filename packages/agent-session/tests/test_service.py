@@ -12,6 +12,7 @@ from otter_agent_core.events import CustomMessageEvent, RunFailed
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
 from otter_agent_session.conversation import CustomMessageEntry, MessageEntry, SessionEntry, SessionStart
 from otter_agent_session.interfaces import (
+    Key,
     CommandHandler,
     CustomAssistantText,
     CustomToolCall,
@@ -1380,3 +1381,135 @@ async def test_the_store_extensions_are_given_only_reads() -> None:
     ):
         await agent_session(ScriptedModel([]), store, [appends])
     assert store.kept == []
+
+
+# --- extension points: what extensions provide each other --------------------------------------
+
+
+NAMES: Key[list[str]] = Key("names")
+
+
+def provides(value: list[str], name: str = "provider") -> Extension:
+    async def extension(api: ExtensionContext) -> None:
+        api.provide(NAMES, value)
+
+    extension.__name__ = name
+    return extension
+
+
+def adds(name: str, item: str) -> Extension:
+    async def extension(api: ExtensionContext) -> None:
+        api.get(NAMES).append(item)
+
+    extension.__name__ = name
+    return extension
+
+
+async def test_extensions_build_on_what_an_earlier_one_provides(caplog: pytest.LogCaptureFixture) -> None:
+    names: list[str] = []
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(ScriptedModel([]), MemoryStore(), [provides(names), adds("a", "x"), adds("b", "y")])
+
+    assert names == ["x", "y"]
+    assert agent.get(NAMES) is names
+    assert caplog.messages == [
+        "extensions[0] (provider) provided names",
+        "extensions[1] (a) got names from extensions[0] (provider)",
+        "extensions[2] (b) got names from extensions[0] (provider)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("extensions", "message"),
+    [
+        ([adds("a", "x")], r"extensions\[0\] \(a\): nothing provides 'names'; nothing is provided"),
+        ([adds("a", "x"), provides([])], r"extensions\[0\] \(a\): nothing provides 'names'; nothing is provided"),
+        (
+            [provides([]), provides([], "again")],
+            r"extensions\[1\] \(again\): 'names' is already provided by extensions\[0\] \(provider\)",
+        ),
+    ],
+    ids=["missing", "provider-after", "provided-twice"],
+)
+async def test_a_missing_or_repeated_extension_point_fails_the_build(extensions: list[Extension], message: str) -> None:
+    store = MemoryStore()
+    with pytest.raises(AgentSessionError, match=message):
+        await agent_session(ScriptedModel([]), store, extensions)
+    assert store.kept == []
+
+
+async def test_a_missing_key_lists_what_is_provided() -> None:
+    async def wants_other(api: ExtensionContext) -> None:
+        api.get(Key[int]("other"))
+
+    with pytest.raises(AgentSessionError, match=r"extensions\[1\] \(wants_other\): nothing provides 'other'; provided: names"):
+        await agent_session(ScriptedModel([]), MemoryStore(), [provides([]), wants_other])
+
+
+async def test_after_setup_runs_once_every_extension_is_set_up_in_the_order_registered() -> None:
+    order: list[str] = []
+
+    def fixing(name: str) -> Extension:
+        async def extension(api: ExtensionContext) -> None:
+            order.append(f"set up {name}")
+
+            async def done() -> None:
+                order.append(f"after {name}")
+
+            api.after_setup(done)
+
+        extension.__name__ = name
+        return extension
+
+    await agent_session(ScriptedModel([]), MemoryStore(), [fixing("a"), fixing("b")])
+    assert order == ["set up a", "set up b", "after a", "after b"]
+
+
+async def test_nothing_can_be_registered_after_setup() -> None:
+    async def late(api: ExtensionContext) -> None:
+        async def done() -> None:
+            api.register_tool(AddTool())
+
+        api.after_setup(done)
+
+    with pytest.raises(
+        AgentSessionError, match=r"extensions\[0\] \(late\): extensions can only register while the session is being set up"
+    ):
+        await agent_session(ScriptedModel([]), MemoryStore(), [late])
+
+
+async def test_a_failing_or_sync_after_setup_callback_fails_the_build() -> None:
+    async def fails(api: ExtensionContext) -> None:
+        async def done() -> None:
+            raise ValueError("nope")
+
+        api.after_setup(done)
+
+    async def sync(api: ExtensionContext) -> None:
+        api.after_setup(lambda: None)  # type: ignore[arg-type,return-value]  # deliberately not async
+
+    with pytest.raises(AgentSessionError, match=r"extensions\[0\] \(fails\): its after_setup callback failed: ValueError: nope"):
+        await agent_session(ScriptedModel([]), MemoryStore(), [fails])
+    with pytest.raises(AgentSessionError, match=r"extensions\[0\] \(sync\): an after_setup callback must be async"):
+        await agent_session(ScriptedModel([]), MemoryStore(), [sync])
+
+
+async def test_tools_and_commands_get_what_was_provided_at_runtime() -> None:
+    async def read(context: RunContext) -> str:
+        provided = context.get(NAMES)
+        return ", ".join(provided)
+
+    async def names(context: ExtensionCommandContext) -> list[str]:
+        return context.agent.get(NAMES)
+
+    model = ScriptedModel([calls(("c1", "names", {})), answer("Done.")])
+    agent = await agent_session(
+        model, MemoryStore(), [provides([]), adds("a", "x"), tools(ContextTool("names", read)), commands(names=names)]
+    )
+    await agent.prompt("Names?")
+    await agent.wait_for_idle()
+
+    assert model.seen[1][-1] == result("c1", "x")
+    assert await agent.command("names") == ["x"]
+    with pytest.raises(AgentSessionError, match=r"nothing provides 'other'; provided: names"):
+        agent.get(Key[int]("other"))

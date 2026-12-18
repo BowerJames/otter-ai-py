@@ -68,7 +68,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeVar, cast
 
 from pydantic import BaseModel, Field, JsonValue
 
@@ -80,6 +80,8 @@ from otter_agent_loop.events import ToolMessageEvent
 from otter_agent_loop.interfaces import BEFORE_TOOL_CALL, TOOL_RESULT, Model, ToolOutput
 from otter_agent_session.conversation import CustomMessageEntry, MessageEntry, SessionEntry, SessionStart
 from otter_agent_session.interfaces import (
+    AfterSetup,
+    Key,
     CommandHandler,
     CustomAssistantText,
     CustomPart,
@@ -112,6 +114,24 @@ class AgentSessionError(OtterError):
     """The session can't be built: its store or its entries are not what they should be."""
 
 
+T = TypeVar("T")
+
+
+def _provided(provided: Mapping[str, tuple[object, str]], key: Key[T], by: str = "") -> tuple[T, str]:
+    """What is provided under `key`, and who provided it; an AgentSessionError naming what is
+    provided otherwise."""
+    given: object = key
+    prefix = f"{by}: " if by else ""
+    if not isinstance(given, Key):
+        raise AgentSessionError(f"{prefix}a key must be a Key, not {type(given).__name__}")
+    if key.name not in provided:
+        names = list(provided)
+        listing = "nothing is provided" if not names else f"provided: {', '.join(names)}"
+        raise AgentSessionError(f"{prefix}nothing provides {key.name!r}; {listing}")
+    value, owner = provided[key.name]
+    return cast(T, value), owner
+
+
 class _ReadOnlyStore:
     """A session store seen through `entries` alone, so `append` can't be reached from it.
     `start`, while the session start isn't written yet (during setup of a new session), is shown
@@ -137,11 +157,17 @@ class AgentSession:
         store: ReadOnlySessionStore,
         commands: dict[str, tuple[CommandHandler, str]] | None = None,
         formatters: Mapping[str, Formatter] | None = None,
+        provided: Mapping[str, tuple[object, str]] | None = None,
     ) -> None:
         self._core = core
         self._store = _ReadOnlyStore(store)
         self._commands = dict(commands or {})  # name: (handler, the extension that registered it)
         self._formatters = dict(formatters or {})
+        self._provided = dict(provided or {})  # key name: (value, the extension that provided it)
+
+    def get(self, key: Key[T]) -> T:
+        """What an extension provided under `key`."""
+        return _provided(self._provided, key)[0]
 
     @property
     def store(self) -> ReadOnlySessionStore:
@@ -268,6 +294,9 @@ class _CommandAgent:
     def store(self) -> ReadOnlySessionStore:
         return self._session.store
 
+    def get(self, key: Key[T]) -> T:
+        return self._session.get(key)
+
     def add_custom_message(self, custom_type: str, content: str) -> None:
         self._session._add_custom_message(
             custom_type, content, by=self._extension, source=f"the {self._command} command"
@@ -313,6 +342,8 @@ class _Registry:
         self.commands: dict[str, tuple[CommandHandler, str]] = {}
         self.system_message: list[str] = []
         self.formatters: dict[str, tuple[Formatter, str]] = {}
+        self.provided: dict[str, tuple[object, str]] = {}  # key name: (value, its extension)
+        self.after_setup: list[tuple[AfterSetup, str]] = []
         self.session: AgentSession | None = None  # once built: where custom messages go
         self.open = True
 
@@ -427,6 +458,30 @@ class _ExtensionContext:
         self._registry.formatters[custom_type] = (formatter, self._extension)
         logger.info("%s registered a formatter for %s", self._extension, custom_type)
 
+    def provide(self, key: Key[T], value: T) -> None:
+        self._check_open()
+        given: object = key
+        if not isinstance(given, Key):
+            raise AgentSessionError(f"{self._extension}: a key must be a Key, not {type(given).__name__}")
+        if key.name in self._registry.provided:
+            owner = self._registry.provided[key.name][1]
+            raise AgentSessionError(f"{self._extension}: {key.name!r} is already provided by {owner}")
+        self._registry.provided[key.name] = (value, self._extension)
+        logger.info("%s provided %s", self._extension, key.name)
+
+    def get(self, key: Key[T]) -> T:
+        self._check_open()
+        value, owner = _provided(self._registry.provided, key, by=self._extension)
+        logger.info("%s got %s from %s", self._extension, key.name, owner)
+        return value
+
+    def after_setup(self, callback: AfterSetup) -> None:
+        self._check_open()
+        given: object = callback
+        if not callable(given):
+            raise AgentSessionError(f"{self._extension}: an after_setup callback must be callable, not {type(given).__name__}")
+        self._registry.after_setup.append((callback, self._extension))
+
     def _check_open(self) -> None:
         if not self._registry.open:
             raise AgentSessionError(
@@ -452,7 +507,19 @@ async def _set_up(extensions: Sequence[Extension], store: ReadOnlySessionStore) 
             raise
         except Exception as exc:
             raise AgentSessionError(f"{label} failed: {type(exc).__name__}: {exc}") from exc
-    registry.open = False
+    registry.open = False  # after_setup callbacks run once nothing more can be registered
+    for callback, owner in registry.after_setup:
+        try:
+            called: object = callback()
+            if not inspect.isawaitable(called):
+                raise AgentSessionError(
+                    f"{owner}: an after_setup callback must be async; calling it returned {type(called).__name__}"
+                )
+            await called
+        except AgentSessionError:
+            raise
+        except Exception as exc:
+            raise AgentSessionError(f"{owner}: its after_setup callback failed: {type(exc).__name__}: {exc}") from exc
     return registry
 
 
@@ -583,6 +650,9 @@ class _RunContext:
     def store(self) -> ReadOnlySessionStore:
         return self._session.store
 
+    def get(self, key: Key[T]) -> T:
+        return self._session.get(key)
+
     def abort(self) -> None:
         logger.info("%s aborted the run from %s", self._extension, self._source)
         self._session.abort()
@@ -712,6 +782,6 @@ async def agent_session(
         messages=rebuild(entries, formatters),
         listeners=[_recorder(store), *listeners],
     )
-    session = AgentSession(core, store, registry.commands, formatters)
+    session = AgentSession(core, store, registry.commands, formatters, registry.provided)
     registry.session = session
     return session

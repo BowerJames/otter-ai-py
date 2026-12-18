@@ -46,10 +46,20 @@ followed by the command's own arguments. `await session.command(name, *args, **k
 `handler(context, *args, **kwargs)` at once (it isn't queued like a prompt) and returns what the
 handler returns; the context's `agent` is the session, so a command can prompt it, wait for it or
 call other commands.
+
+Extensions build on each other through extension points. During setup an extension provides an
+object under a typed Key (`api.provide(KEY, value)`), and extensions after it get that object
+(`api.get(KEY)`, typed by the key) and add to it; the key and the object's Protocol belong in the
+provider's package. Extensions are set up in the order listed, so a provider comes before those
+that build on it. `api.after_setup(callback)` runs once every extension is set up, in the order
+registered: a provider can fix what was added there. Tools, hook handlers and commands can get a
+provided object at runtime too (`context.get(KEY)`, `context.agent.get(KEY)`), as can the host
+(`session.get(KEY)`). What is provided lives as long as the session built: each build sets
+extensions up again.
 """
 
 from collections.abc import Awaitable, Callable, Sequence
-from typing import Any, Protocol
+from typing import Any, Generic, Protocol, TypeVar
 
 from pydantic import Field, JsonValue
 
@@ -61,6 +71,7 @@ from otter_hooks.interfaces import Decision, Payload
 from otter_model_stream.conversation import Message
 
 __all__ = [
+    "AfterSetup",
     "Agent",
     "CommandHandler",
     "CustomAssistantText",
@@ -75,10 +86,35 @@ __all__ = [
     "FormatterOutput",
     "HookContext",
     "HookHandler",
+    "Key",
     "ReadOnlySessionStore",
     "RunContext",
     "SessionStore",
 ]
+
+
+T = TypeVar("T")
+
+
+class Key(Generic[T]):
+    """Names what an extension provides, and its type: `SHELL: Key[Shell] = Key("shell")`. Keys
+    are equal when their names are, so a name is provided once."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Key) and other.name == self.name
+
+    def __hash__(self) -> int:
+        return hash(self.name)
+
+    def __repr__(self) -> str:
+        return f"Key({self.name!r})"
+
+
+AfterSetup = Callable[[], Awaitable[None]]
+"""Called once every extension is set up: `async () -> None`."""
 
 
 class ReadOnlySessionStore(Protocol):
@@ -173,6 +209,10 @@ class Agent(Protocol):
         """The session's entries, read-only."""
         ...
 
+    def get(self, key: Key[T]) -> T:
+        """What an extension provided under `key`."""
+        ...
+
 
 class ExtensionCommandContext(Protocol):
     """What a command handler is given first."""
@@ -189,6 +229,10 @@ class RunContext(Protocol):
     @property
     def store(self) -> ReadOnlySessionStore:
         """The session's entries, read-only."""
+        ...
+
+    def get(self, key: Key[T]) -> T:
+        """What an extension provided under `key`."""
         ...
 
     @property
@@ -267,6 +311,19 @@ class ExtensionContext(Protocol):
 
     def register_formatter(self, custom_type: str, formatter: Formatter) -> None:
         """Make `formatter` what the model sees of custom messages of `custom_type`. One per type."""
+        ...
+
+    def provide(self, key: Key[T], value: T) -> None:
+        """Offer `value` to the extensions after this one, and at runtime, under `key`. A key is
+        provided once."""
+        ...
+
+    def get(self, key: Key[T]) -> T:
+        """What an extension before this one provided under `key`."""
+        ...
+
+    def after_setup(self, callback: AfterSetup) -> None:
+        """Call `callback` once every extension is set up, after those registered before it."""
         ...
 
 

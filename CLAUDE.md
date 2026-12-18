@@ -228,7 +228,12 @@ packages/
                keeps it); the ExtensionContext only registers, during setup: acting at runtime
                goes through each primitive's own context; every context (setup's, a run's, a
                command's agent) and the session have `store`, the session's entries read-only
-               (ReadOnlySessionStore), so state kept as custom messages comes back on resume; `session.command(name, *args, **kwargs)`
+               (ReadOnlySessionStore), so state kept as custom messages comes back on resume;
+               extensions build on each other through extension points: one provides an object
+               under a typed Key at setup (`api.provide(KEY, value)`), later ones `get(KEY)` it
+               and add to it, in list order, and `api.after_setup(callback)` runs once all are
+               set up (a provider fixes what was added there); tools, handlers, commands and the
+               session can `get(KEY)` at runtime; `session.command(name, *args, **kwargs)`
                runs a command's handler at once with an ExtensionCommandContext (its `agent` is
                the session); a command's agent, a tool's or hook's run context, or the session can
                `add_custom_message(custom_type, content)`: the store
