@@ -8,7 +8,14 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, JsonValue
 
-from otter_agent_core.events import CustomMessageEvent, PromptBlocked, PromptsDropped, RunFailed, UserMessageEvent
+from otter_agent_core.events import (
+    CustomMessageEvent,
+    ModelChanged,
+    PromptBlocked,
+    PromptsDropped,
+    RunFailed,
+    UserMessageEvent,
+)
 from otter_agent_core.service import AgentCoreError, agent_core
 from otter_agent_loop.events import Done, Hook, ToolMessageEvent, TurnStart
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolExecutor, ToolOutput
@@ -570,6 +577,61 @@ async def test_a_before_run_handler_that_raises_fails_the_run() -> None:
 
 
 # --- building ---------------------------------------------------------------------------------
+
+
+async def test_set_model_switches_the_model_from_the_next_run() -> None:
+    first, second = ScriptedModel([answer("From A.")]), ScriptedModel([answer("From B.")])
+    listener = Collector()
+    assistant = agent_core(first, *tooled(), listeners=[listener])
+
+    await assistant.prompt("Hello?")
+    await assistant.wait_for_idle()
+    await assistant.set_model(second)
+    await assistant.prompt("And now?")
+    await assistant.wait_for_idle()
+
+    assert assistant.model is second
+    assert first.seen == [[user("Hello?")]]
+    assert second.seen == [[user("Hello?"), said("From A."), user("And now?")]]  # the whole conversation
+    changed = listener.events.index(ModelChanged())
+    assert isinstance(listener.events[changed - 1], Done)  # between the two runs
+    assert isinstance(listener.events[changed + 1], UserMessageEvent)
+
+
+async def test_a_run_in_progress_keeps_its_model_and_the_queued_prompts_get_the_new_one() -> None:
+    gate = asyncio.Event()
+    first = ScriptedModel([calls(ADD), answer("Eleven.")], gates={1: gate})
+    second = ScriptedModel([answer("From B.")])
+    listener = Collector()
+    assistant = agent_core(first, *tooled(AddTool()), listeners=[listener])
+
+    await assistant.prompt("What is 5 + 6?")
+    await assistant.prompt("And now?")  # queued behind the run in progress
+    await first.started.wait()
+    await assistant.set_model(second)  # during turn 1
+    gate.set()
+    await assistant.wait_for_idle()
+
+    assert len(first.seen) == 2  # the run finished on the model it started with
+    assert second.seen == [
+        [user("What is 5 + 6?"), called(*ADD), result("c1", "11"), said("Eleven."), user("And now?")]
+    ]
+    assert listener.events.count(ModelChanged()) == 1
+
+
+async def test_set_model_refuses_what_isn_t_a_model_and_keeps_the_old_one() -> None:
+    model = ScriptedModel([answer("Still here.")])
+    listener = Collector()
+    assistant = agent_core(model, *tooled(), listeners=[listener])
+
+    with pytest.raises(AgentCoreError, match="the model must be callable, not str"):
+        await assistant.set_model("not a model")  # type: ignore[arg-type]  # the runtime guard
+    await assistant.prompt("Hello?")
+    await assistant.wait_for_idle()
+
+    assert assistant.model is model
+    assert len(model.seen) == 1
+    assert listener.of(ModelChanged) == []
 
 
 def test_building_checks_what_it_is_given() -> None:

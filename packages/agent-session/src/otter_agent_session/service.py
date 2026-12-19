@@ -37,7 +37,11 @@ and the session is agent-loop's tool executor: it runs each call on the register
 name, and answers a call to any other name with an error output naming the tools there are. The context's `messages` are the agent's conversation so far, the run in
 progress included; its `abort`, `prompt` and `add_custom_message` act on the session, and are
 logged at INFO naming the extension and the tool or hook. A command handler's `context.agent` is
-the session, except that a custom message it adds is logged naming the extension and the command. A tool or handler that doesn't take a
+the session, except that a custom message it adds is logged naming the extension and the command,
+and that it alone can `set_model(model)`: agent-core's, for every run that starts afterwards (a
+run in progress keeps its model), logged the same way. The session itself has no `set_model`, so
+the model changes only through a command an extension provides; the change isn't stored, so a
+session built again on the store gets the model its host gives. A tool or handler that doesn't take a
 context first is refused when it is registered.
 
 Custom messages: an extension registers one formatter per type at setup; then a command's agent,
@@ -293,6 +297,13 @@ class AgentSession:
         call, after what is queued before it."""
         self._add_custom_message(custom_type, content, by=None)
 
+    async def _set_model(self, model: Model, *, by: str, source: str) -> None:
+        """Switch agent-core's model on behalf of `by` (an extension's label), acting from `source`
+        ("the model command"), which only the log names."""
+        self._check_open()
+        await self._core.set_model(model)
+        logger.info("%s set the model from %s", by, source)
+
     def _add_custom_message(self, custom_type: str, content: str, *, by: str | None, source: str = "") -> None:
         self._check_open()
         """Add on behalf of `by` (an extension's label; None for the host), acting from `source`
@@ -349,7 +360,8 @@ class AgentSession:
 
 class _CommandAgent:
     """The session as a command handler sees it: the session itself, except that the custom
-    messages it adds are logged naming the extension and the command."""
+    messages it adds are logged naming the extension and the command, and that it can set the
+    model, logged the same way."""
 
     def __init__(self, session: AgentSession, extension: str, command: str) -> None:
         self._session = session
@@ -388,6 +400,9 @@ class _CommandAgent:
         self._session._add_custom_message(
             custom_type, content, by=self._extension, source=f"the {self._command} command"
         )
+
+    async def set_model(self, model: Model) -> None:
+        await self._session._set_model(model, by=self._extension, source=f"the {self._command} command")
 
 
 @dataclass(frozen=True)

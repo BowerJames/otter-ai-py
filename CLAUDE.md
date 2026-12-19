@@ -211,10 +211,11 @@ packages/
 │              `wait_for_idle`, `abort`, `add_listener`, `messages`: the conversation so far, the
 │              run in progress included, `add_custom_message`: already-formatted
 │              messages queued like a prompt that join the conversation without a model call, and
-│              survive the drops below); listeners receive a `user_message` as each prompt enters
+│              survive the drops below, `set_model`: the model for runs that start afterwards, a
+│              run in progress keeping its own); listeners receive a `user_message` as each prompt enters
 │              the conversation, a `custom_message` as each custom message does, every loop event,
-│              a RunFailed if a run raises, a PromptBlocked if `before_run` blocks a prompt, and a
-│              PromptsDropped for queued prompts that will never run (after an abort, a failure or
+│              a RunFailed if a run raises, a PromptBlocked if `before_run` blocks a prompt, a
+│              ModelChanged on `set_model`, and a PromptsDropped for queued prompts that will never run (after an abort, a failure or
 │              a block)
 └── agent-session/  otter-agent-session  an agent-core agent whose conversation lives in a
                session store: `agent_session` (async) rebuilds it from the store's append-only
@@ -242,7 +243,8 @@ packages/
                `session.aclose()` (or `async with`) once the run has stopped, and by a failed
                build; a session collected unclosed only warns (ResourceWarning); `session.command(name, *args, **kwargs)`
                runs a command's handler at once with an ExtensionCommandContext (its `agent` is
-               the session); a command's agent, a tool's or hook's run context, or the session can
+               the session, plus `set_model`, which the session itself lacks, so models change
+               only through a command an extension provides; the change isn't stored); a command's agent, a tool's or hook's run context, or the session can
                `add_custom_message(custom_type, content)`: the store
                keeps id, type and content, and the type's formatter (synchronous, pure) makes it
                what the model sees, as text or CustomUserText, CustomAssistantText and

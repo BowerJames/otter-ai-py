@@ -75,7 +75,7 @@ from typing import Any, Generic, Protocol, TypeVar
 from pydantic import Field, JsonValue
 
 from otter_agent_core.interfaces import Listener
-from otter_agent_loop.interfaces import ToolDefinition, ToolOutput
+from otter_agent_loop.interfaces import Model, ToolDefinition, ToolOutput
 from otter_core.config import BaseConfig
 from otter_hooks.interfaces import Decision, Payload
 from otter_model_stream.conversation import Message
@@ -194,7 +194,8 @@ class Formatter(Protocol):
 
 
 class Agent(Protocol):
-    """The session, as a command handler sees it."""
+    """The session, as a command handler sees it. It can also do one thing the session itself
+    can't: `set_model`, so a host switches models only through a command an extension provides."""
 
     async def prompt(self, text: str) -> None:
         """Queue `text`; it runs after the prompts before it."""
@@ -222,6 +223,11 @@ class Agent(Protocol):
 
     def add_custom_message(self, custom_type: str, content: str) -> None:
         """Queue a custom message of a registered type; returns at once."""
+        ...
+
+    async def set_model(self, model: Model) -> None:
+        """Use `model` for every run that starts from now on; a run in progress keeps its model.
+        Nothing is stored: a session built again on the store gets the model its host gives."""
         ...
 
     def commands(self) -> list[str]:

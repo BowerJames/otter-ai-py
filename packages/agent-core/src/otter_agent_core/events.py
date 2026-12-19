@@ -30,7 +30,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from otter_agent_loop.events import LoopEvent
 from otter_model_stream.conversation import UserMessage
 
-__all__ = ["AgentCoreEvent", "CustomMessageEvent", "PromptBlocked", "PromptsDropped", "RunFailed", "UserMessageEvent"]
+__all__ = [
+    "AgentCoreEvent",
+    "CustomMessageEvent",
+    "ModelChanged",
+    "PromptBlocked",
+    "PromptsDropped",
+    "RunFailed",
+    "UserMessageEvent",
+]
 
 
 class UserMessageEvent(BaseModel):
@@ -89,5 +97,16 @@ class PromptsDropped(BaseModel):
     prompts: list[str] = Field(min_length=1, description="The prompts, as sent, in the order they were sent.")
 
 
-AgentCoreEvent = UserMessageEvent | CustomMessageEvent | LoopEvent | RunFailed | PromptBlocked | PromptsDropped
+class ModelChanged(BaseModel):
+    """`set_model` replaced the model: runs that start from now on use the new one. A run in
+    progress keeps the model it started with."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    type: Literal["model_changed"] = "model_changed"
+
+
+AgentCoreEvent = (
+    UserMessageEvent | CustomMessageEvent | LoopEvent | RunFailed | PromptBlocked | PromptsDropped | ModelChanged
+)
 """Anything a listener receives."""

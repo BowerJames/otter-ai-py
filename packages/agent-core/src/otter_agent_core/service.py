@@ -28,6 +28,9 @@ background:
   may replace the prompt or block it (interfaces.py describes both). A blocked prompt never enters
   the conversation, drops the queued prompts, and listeners get a PromptBlocked. The same bus goes
   to the loop for its own hook points.
+- `set_model(model)` replaces the model for every run that starts afterwards, queued prompts'
+  runs included; a run in progress keeps the model it started with. It is checked as the model
+  given to the factory is, and listeners get a ModelChanged.
 - Whenever queued prompts are dropped, listeners get a PromptsDropped naming them and why, straight
   after the event that ended the run (after Done for an abort, or on its own if no run had started).
 - Listeners, given to the factory or added with `add_listener` (which returns a function that
@@ -73,6 +76,7 @@ from pydantic import Field, JsonValue, ValidationError
 from otter_agent_core.events import (
     AgentCoreEvent,
     CustomMessageEvent,
+    ModelChanged,
     PromptBlocked,
     PromptsDropped,
     RunFailed,
@@ -160,6 +164,16 @@ class AgentCore:
         prompts before it."""
         self._queue.append(text)
         self._start()
+
+    async def set_model(
+        self, model: Annotated[Model, Field(description="The model for the runs that start from now on.")]
+    ) -> None:
+        """Use `model` for every run that starts from now on; a run in progress keeps its model.
+        Listeners get a ModelChanged."""
+        if not callable(model):
+            raise AgentCoreError(f"the model must be callable, not {type(model).__name__}")
+        self.model = model
+        await self._emit(ModelChanged())
 
     def add_custom_message(
         self,

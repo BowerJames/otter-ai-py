@@ -11,7 +11,8 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, JsonValue
 
-from otter_agent_core.events import CustomMessageEvent, RunFailed
+from otter_agent_core.events import CustomMessageEvent, ModelChanged, RunFailed
+from otter_agent_core.service import AgentCoreError
 from otter_agent_loop.config import Limits
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
 from otter_agent_session.conversation import (
@@ -589,6 +590,61 @@ async def test_a_name_the_handler_doesnt_take_is_refused() -> None:
         "command trigger_intro(title='Captain') doesn't fit trigger_intro(name: str) from extensions[0] (commands): "
         "got an unexpected keyword argument 'title'"
     )
+
+
+def switches_to(model: Any) -> CommandHandler:
+    """A model command: switches the session to `model`."""
+
+    async def switch(context: ExtensionCommandContext) -> None:
+        await context.agent.set_model(model)
+
+    return switch
+
+
+async def test_a_command_switches_the_model_from_the_next_run(caplog: pytest.LogCaptureFixture) -> None:
+    store = MemoryStore()
+    first, second = ScriptedModel([answer("From A.")]), ScriptedModel([answer("From B.")])
+    events: list[BaseModel] = []
+
+    async def listener(event: BaseModel) -> None:
+        events.append(event)
+
+    agent = await agent_session(first, store, [commands(model=switches_to(second))], listeners=[listener])
+
+    await agent.prompt("Hello?")
+    await agent.wait_for_idle()
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        await agent.command("model")
+    await agent.prompt("And now?")
+    await agent.wait_for_idle()
+
+    assert first.seen == [[user("Hello?")]]
+    assert second.seen == [[user("Hello?"), reply("From A."), user("And now?")]]  # the whole conversation
+    assert events.count(ModelChanged()) == 1
+    assert [record.getMessage() for record in caplog.records] == [
+        "running command model() from extensions[0] (commands)",
+        "extensions[0] (commands) set the model from the model command",
+    ]
+    assert [entry.type for entry in store.kept] == [SESSION, MESSAGE, MESSAGE, MESSAGE, MESSAGE]  # the switch isn't stored
+    assert not hasattr(agent, "set_model")  # only a command's agent can switch
+
+
+async def test_a_command_s_model_that_isn_t_a_model_is_refused_and_the_old_one_kept() -> None:
+    model = ScriptedModel([answer("Still A.")])
+    events: list[BaseModel] = []
+
+    async def listener(event: BaseModel) -> None:
+        events.append(event)
+
+    agent = await agent_session(model, MemoryStore(), [commands(model=switches_to("not a model"))], listeners=[listener])
+
+    with pytest.raises(AgentCoreError, match="the model must be callable, not str"):
+        await agent.command("model")
+    await agent.prompt("Hello?")
+    await agent.wait_for_idle()
+
+    assert len(model.seen) == 1
+    assert ModelChanged() not in events
 
 
 async def test_a_session_without_commands_says_so() -> None:
