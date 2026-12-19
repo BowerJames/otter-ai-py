@@ -23,11 +23,11 @@ members = [
 dev = [
     { name = "import-linter", specifier = ">=2.17" },
     { name = "mypy", specifier = ">=2.4" },
+    { name = "otter-dev", extras = ["ui"], git = "https://github.com/BowerJames/otter-dev-py?tag=v0.1.0" },
     { name = "pytest", specifier = ">=9.2" },
     { name = "pytest-asyncio", specifier = ">=1.5" },
     { name = "types-pyyaml", specifier = ">=6" },
 ]
-otter-dev = [{ name = "otter-dev", extras = ["ui"], editable = "../otter-dev-py" }]
 
 [[package]]
 name = "annotated-doc"
@@ -741,7 +741,7 @@ requires-dist = [
 [[package]]
 name = "otter-dev"
 version = "0.1.0"
-source = { editable = "../otter-dev-py" }
+source = { git = "https://github.com/BowerJames/otter-dev-py?tag=v0.1.0#5f7e8db5dabfdc8ef4100986137df72d0315b99c" }
 dependencies = [
     { name = "cyclopts" },
     { name = "pydantic" },
@@ -752,26 +752,6 @@ dependencies = [
 ui = [
     { name = "fastapi" },
     { name = "uvicorn" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "cyclopts", specifier = ">=5.7" },
-    { name = "fastapi", marker = "extra == 'ui'", specifier = ">=0.115" },
-    { name = "pydantic", specifier = ">=2.11" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "uvicorn", marker = "extra == 'ui'", specifier = ">=0.34" },
-]
-provides-extras = ["ui"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "httpx2", specifier = ">=2.0" },
-    { name = "import-linter", specifier = ">=2.1" },
-    { name = "mypy", specifier = ">=1.18" },
-    { name = "otter-dev", extras = ["ui"] },
-    { name = "pytest", specifier = ">=8.4" },
-    { name = "types-pyyaml", specifier = ">=6.0" },
 ]
 
 [[package]]

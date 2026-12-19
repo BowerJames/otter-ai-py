@@ -2,8 +2,8 @@
 
 A uv workspace of Python packages: models, tools and agents, each built by plain functions
 (factories) from typed arguments. We observe what they build with **otter-dev**, a separate tool
-(github.com/BowerJames/otter-dev-py, checked out at `../otter-dev-py` and installed here
-editable): a **scenario** file names the components to build (each with an id, from a factory's
+(github.com/BowerJames/otter-dev-py, installed here from GitHub at a pinned release tag, in
+pyproject.toml's `[tool.uv.sources]`): a **scenario** file names the components to build (each with an id, from a factory's
 import path and its arguments), how they are wired together, and the actions to take on them in
 order; `otter-dev run SCENARIO` builds them, takes the actions and records everything in one run
 file. **Component** and **action** files keep large pieces out of scenarios.
@@ -14,8 +14,6 @@ otter-dev's README is the reference for its commands and file formats.
 
 ```bash
 uv sync                                  # install/update everything (all packages, dev tools, otter-dev)
-uv sync --no-group otter-dev             # the same without otter-dev, when ../otter-dev-py isn't checked out;
-                                         # then UV_NO_SYNC=1 ./scripts/check.sh (uv run would reinstall it)
 ./scripts/check.sh                       # everything below, in order; run before declaring work done
 ./scripts/typecheck.sh                   # mypy --strict, once per package, then conftest.py and tests/
 uv run lint-imports                      # import boundary contracts

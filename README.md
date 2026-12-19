@@ -30,8 +30,8 @@ Each package lives in `packages/<name>/` as distribution `otter-<name>` and modu
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.13.
 
 ```bash
-uv sync --no-group otter-dev     # the packages and the development tools
-UV_NO_SYNC=1 ./scripts/check.sh  # types (mypy --strict), import boundaries, tests
+uv sync              # the packages, the development tools and otter-dev
+./scripts/check.sh   # types (mypy --strict), import boundaries, tests
 ```
 
 The tests never touch the network: API behaviour is replayed from recorded fixtures.
@@ -39,9 +39,8 @@ The tests never touch the network: API behaviour is replayed from recorded fixtu
 ### otter-dev
 
 Components are observed with [otter-dev](https://github.com/BowerJames/otter-dev-py), a separate
-tool that builds components from files and records what they do. It is installed from a sibling
-checkout at `../otter-dev-py`; with it in place, a plain `uv sync` installs it too, and
-`./scripts/check.sh` runs without `UV_NO_SYNC`.
+tool that builds components from files and records what they do. `uv sync` installs it from
+GitHub at the release tag pinned in `pyproject.toml`.
 
 ## Secrets
 
