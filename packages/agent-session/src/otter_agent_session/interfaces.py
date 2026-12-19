@@ -76,7 +76,6 @@ from pydantic import Field, JsonValue
 
 from otter_agent_core.interfaces import Listener
 from otter_agent_loop.interfaces import ToolDefinition, ToolOutput
-from otter_agent_session.conversation import SessionEntry
 from otter_core.config import BaseConfig
 from otter_hooks.interfaces import Decision, Payload
 from otter_model_stream.conversation import Message
@@ -101,6 +100,7 @@ __all__ = [
     "OnClose",
     "ReadOnlySessionStore",
     "RunContext",
+    "SessionEntry",
     "SessionStore",
 ]
 
@@ -132,6 +132,15 @@ OnClose = Callable[[], Awaitable[None]]
 """Called when the session closes, to release something: `async () -> None`."""
 
 
+class SessionEntry(BaseConfig):
+    """One entry of a session, as a store keeps it: a type, and JSON data whose shape the type
+    names. A store knows nothing of what entries mean; whoever reads them narrows the types it
+    knows (agent-session's are in conversation.py) and skips the rest."""
+
+    type: str = Field(min_length=1, description="What kind of entry this is; it names the shape of `data`.")
+    data: JsonValue = Field(description="The entry's content, as JSON.")
+
+
 class ReadOnlySessionStore(Protocol):
     """One session's entries, to read. What the session records is more than the model sees: a
     hidden custom message is there, and so is a failed run's unfinished turn, which rebuilding
@@ -145,8 +154,8 @@ class ReadOnlySessionStore(Protocol):
 class SessionStore(ReadOnlySessionStore, Protocol):
     """One session's entries, append-only."""
 
-    async def append(self, entry: SessionEntry) -> None:
-        """Add `entry` at the end. Entries are never changed or removed."""
+    async def append(self, type: str, data: JsonValue) -> None:
+        """Add an entry of `type` with `data` at the end. Entries are never changed or removed."""
         ...
 
 

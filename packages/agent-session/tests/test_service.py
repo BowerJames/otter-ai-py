@@ -14,7 +14,14 @@ from pydantic import BaseModel, JsonValue
 from otter_agent_core.events import CustomMessageEvent, RunFailed
 from otter_agent_loop.config import Limits
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
-from otter_agent_session.conversation import CustomMessageEntry, MessageEntry, SessionEntry, SessionStart
+from otter_agent_session.conversation import (
+    CUSTOM_MESSAGE,
+    MESSAGE,
+    SESSION,
+    CustomMessageEntry,
+    MessageEntry,
+    SessionStart,
+)
 from otter_agent_session.interfaces import (
     Key,
     CommandHandler,
@@ -28,6 +35,7 @@ from otter_agent_session.interfaces import (
     Formatter,
     HookContext,
     RunContext,
+    SessionEntry,
 )
 from otter_agent_session.service import AgentSessionError, agent_session, rebuild
 from otter_core.errors import OtterError
@@ -45,8 +53,8 @@ class MemoryStore:
     async def entries(self) -> list[SessionEntry]:
         return list(self.kept)
 
-    async def append(self, entry: SessionEntry) -> None:
-        self.kept.append(entry)
+    async def append(self, type: str, data: JsonValue) -> None:
+        self.kept.append(SessionEntry(type=type, data=data))
 
 
 def reply(text: str) -> AssistantMessage:
@@ -74,11 +82,26 @@ def result(call_id: str, content: str) -> ToolMessage:
     return ToolMessage(role="tool", tool_call_id=call_id, content=content)
 
 
-START = SessionStart(started=datetime(2026, 12, 14, 10, tzinfo=UTC))
+def entry(type: str, shape: BaseModel) -> SessionEntry:
+    """An entry as a store keeps it: a type and the shape's fields as JSON."""
+    return SessionEntry(type=type, data=shape.model_dump(mode="json"))
+
+
+def msg(message: ConversationMessage) -> SessionEntry:
+    return entry(MESSAGE, MessageEntry(message=message))
+
+
+def custom(id: str, custom_type: str, content: str) -> SessionEntry:
+    return entry(CUSTOM_MESSAGE, CustomMessageEntry(id=id, custom_type=custom_type, content=content))
+
+
+START = entry(SESSION, SessionStart(started=datetime(2026, 12, 14, 10, tzinfo=UTC)))
+OTHER = SessionEntry(type="bookmark", data={"label": "someone else's"})
+"""An entry of a type agent-session doesn't know."""
 
 
 def session(*messages: ConversationMessage) -> list[SessionEntry]:
-    return [START, *(MessageEntry(message=message) for message in messages)]
+    return [START, *(msg(message) for message in messages)]
 
 
 @dataclass
@@ -139,7 +162,7 @@ def handler(hook: str, decide: Callable[[Payload], Decision | None], name: str =
 
 
 def messages(store: MemoryStore) -> list[ConversationMessage]:
-    return [entry.message for entry in store.kept if isinstance(entry, MessageEntry)]
+    return [MessageEntry.model_validate(e.data).message for e in store.kept if e.type == MESSAGE]
 
 
 # --- a new session ----------------------------------------------------------------------------
@@ -150,8 +173,10 @@ async def test_a_new_session_starts_with_its_session_entry() -> None:
     before = datetime.now(UTC)
     await agent_session(ScriptedModel([]), store)
 
-    [start] = store.kept
-    assert isinstance(start, SessionStart) and start.version == 1
+    [kept] = store.kept
+    assert kept.type == SESSION
+    start = SessionStart.model_validate(kept.data)
+    assert start.version == 1
     assert before <= start.started <= datetime.now(UTC)
 
 
@@ -282,9 +307,16 @@ def test_rebuild_drops_every_turn_whose_tool_calls_lack_results() -> None:
 @pytest.mark.parametrize(
     ("entries", "problem"),
     [
-        ([MessageEntry(message=user("Hi"))], "must start with its session entry"),
+        ([msg(user("Hi"))], "must start with its session entry"),
+        ([OTHER, START, msg(user("Hi"))], "must start with its session entry"),
         ([START, START], "entries[1]: a second session entry"),
-        ([START, MessageEntry(message=result("c1", "1"))], "entries[1]: a tool message that answers no tool call"),
+        (
+            [START, SessionEntry(type=MESSAGE, data={"message": {"role": "robot", "content": "beep"}})],
+            "entries[1]: a message entry's data doesn't fit: message:",
+        ),
+        ([START, SessionEntry(type=CUSTOM_MESSAGE, data={"id": "m1"})], "entries[1]: a custom_message entry's data doesn't fit: custom_type: Field required"),
+        ([SessionEntry(type=SESSION, data={"started": "later"})], "entries[0]: a session entry's data doesn't fit: started:"),
+        ([START, msg(result("c1", "1"))], "entries[1]: a tool message that answers no tool call"),
         (
             session(calling(("c1", "add", {})), result("c9", "1")),
             "does not answer a tool call",
@@ -795,7 +827,7 @@ def reminder(content: str) -> str:
 
 
 def custom_entries(store: MemoryStore) -> list[CustomMessageEntry]:
-    return [entry for entry in store.kept if isinstance(entry, CustomMessageEntry)]
+    return [CustomMessageEntry.model_validate(e.data) for e in store.kept if e.type == CUSTOM_MESSAGE]
 
 
 async def test_a_custom_message_is_stored_as_added_and_the_model_sees_it_formatted() -> None:
@@ -818,7 +850,7 @@ async def test_a_custom_message_is_stored_as_added_and_the_model_sees_it_formatt
     assert (entry.custom_type, entry.content) == ("reminder", "buy milk")  # the content, not the formatted text
     assert events[0] == CustomMessageEvent(id=entry.id, custom_type="reminder", content="buy milk")
     assert model.seen == [[user("Reminder: buy milk"), user("What should I remember?")]]
-    assert [type(e).__name__ for e in store.kept] == ["SessionStart", "CustomMessageEntry", "MessageEntry", "MessageEntry"]
+    assert [e.type for e in store.kept] == ["session", "custom_message", "message", "message"]
 
 
 async def test_the_host_and_command_handlers_can_add_custom_messages() -> None:
@@ -956,7 +988,7 @@ async def test_a_rebuilt_session_gets_the_same_messages_from_its_custom_messages
 
 
 async def test_a_rebuild_formats_custom_messages_with_the_formatters_registered_now() -> None:
-    store = MemoryStore([*session(), CustomMessageEntry(id="m1", custom_type="reminder", content="buy milk")])
+    store = MemoryStore([*session(), custom(id="m1", custom_type="reminder", content="buy milk")])
     model = ScriptedModel([answer("Milk.")])
     agent = await agent_session(model, store, [formats(reminder=lambda content: f"Remember: {content}")])
     await agent.prompt("What should I remember?")
@@ -988,7 +1020,7 @@ async def test_a_custom_message_a_rebuild_cant_format_is_left_out_with_a_warning
     extensions: list[Extension], warning: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     store = MemoryStore(
-        [START, CustomMessageEntry(id="m1", custom_type="reminder", content="buy milk"), *session(user("Hello"), reply("Hello!"))[1:]]
+        [START, custom(id="m1", custom_type="reminder", content="buy milk"), *session(user("Hello"), reply("Hello!"))[1:]]
     )
     model = ScriptedModel([answer("Milk.")])
     with caplog.at_level(logging.WARNING, logger="otter_agent_session.service"):
@@ -1004,7 +1036,7 @@ async def test_a_custom_message_a_rebuild_cant_format_is_left_out_with_a_warning
 def test_a_custom_message_ends_an_unfinished_turn_before_it() -> None:
     entries: list[SessionEntry] = [
         *session(user("Add"), calling(("c1", "add", {"a": 1, "b": 2}))),  # its run failed: no result
-        CustomMessageEntry(id="m1", custom_type="reminder", content="buy milk"),
+        custom(id="m1", custom_type="reminder", content="buy milk"),
     ]
     assert rebuild(entries, {"reminder": reminder}) == [user("Add"), user("Reminder: buy milk")]
 
@@ -1286,14 +1318,15 @@ async def test_a_tool_that_takes_only_the_arguments_is_refused() -> None:
 
 def kinds(entries: Sequence[SessionEntry]) -> list[str]:
     """Each entry as `session`, its message's role, or `<type>: <content>` for a custom message."""
-    return [
-        "session"
-        if isinstance(entry, SessionStart)
-        else entry.message.role
-        if isinstance(entry, MessageEntry)
-        else f"{entry.custom_type}: {entry.content}"
-        for entry in entries
-    ]
+    def kind(e: SessionEntry) -> str:
+        if e.type == MESSAGE:
+            return MessageEntry.model_validate(e.data).message.role
+        if e.type == CUSTOM_MESSAGE:
+            found = CustomMessageEntry.model_validate(e.data)
+            return f"{found.custom_type}: {found.content}"
+        return e.type
+
+    return [kind(e) for e in entries]
 
 
 async def test_a_tool_reads_what_the_session_recorded_including_what_the_model_never_sees() -> None:
@@ -1343,7 +1376,10 @@ async def test_an_extension_reads_the_entries_at_setup_so_its_state_comes_back_o
     async def counts(api: ExtensionContext) -> None:
         entries = await api.store.entries()
         seen.append(kinds(entries))
-        count = sum(isinstance(entry, CustomMessageEntry) and entry.custom_type == "reminder" for entry in entries)
+        count = sum(
+            e.type == CUSTOM_MESSAGE and CustomMessageEntry.model_validate(e.data).custom_type == "reminder"
+            for e in entries
+        )
         api.append_system_message(f"Reminders so far: {count}.")
 
     store = MemoryStore()
@@ -1373,12 +1409,12 @@ async def test_setup_sees_a_new_sessions_start_which_is_written_once_setup_succe
     await agent_session(ScriptedModel([]), store, [reads])
 
     assert seen == store.kept
-    assert isinstance(store.kept[0], SessionStart)
+    assert store.kept[0].type == SESSION
 
 
 async def test_the_store_extensions_are_given_only_reads() -> None:
     async def appends(api: ExtensionContext) -> None:
-        await api.store.append(SessionStart(started=datetime.now(UTC)))  # type: ignore[attr-defined]  # deliberately: read-only
+        await api.store.append(SESSION, {"started": "2026-12-18T09:00:00Z"})  # type: ignore[attr-defined]  # deliberately: read-only
 
     store = MemoryStore()
     with pytest.raises(
@@ -1708,3 +1744,39 @@ async def test_the_tool_timeout_applies_to_session_tools() -> None:
 
     error = ToolMessage(role="tool", tool_call_id="c1", content="the tool timed out after 0.05 seconds", is_error=True)
     assert messages(store)[2] == error
+
+
+async def test_entries_of_other_types_are_skipped_wherever_they_are(caplog: pytest.LogCaptureFixture) -> None:
+    entries = [
+        START,
+        OTHER,
+        msg(user("What is 5 + 6?")),
+        msg(calling(("c1", "add", {"a": 5, "b": 6}))),
+        SessionEntry(type="tool_audit", data=None),  # inside a turn: it doesn't break it up
+        msg(result("c1", "11")),
+        OTHER,
+        msg(reply("11.")),
+        OTHER,
+    ]
+    with caplog.at_level(logging.DEBUG, logger="otter_agent_session.service"):
+        conversation = rebuild(entries)
+
+    assert conversation == [user("What is 5 + 6?"), calling(("c1", "add", {"a": 5, "b": 6})), result("c1", "11"), reply("11.")]
+    assert [m for m in caplog.messages if "skipped" in m] == [
+        "entries[1]: skipped an entry of type 'bookmark'",
+        "entries[4]: skipped an entry of type 'tool_audit'",
+        "entries[6]: skipped an entry of type 'bookmark'",
+        "entries[8]: skipped an entry of type 'bookmark'",
+    ]
+
+
+async def test_a_resumed_session_keeps_other_entries_and_appends_after_them() -> None:
+    store = MemoryStore([*session(user("Hi"), reply("Hello!")), OTHER])
+    model = ScriptedModel([answer("Bye.")])
+    agent = await agent_session(model, store)
+    await agent.prompt("Bye")
+    await agent.wait_for_idle()
+
+    assert model.seen == [[user("Hi"), reply("Hello!"), user("Bye")]]
+    assert [e.type for e in store.kept] == ["session", "message", "message", "bookmark", "message", "message"]
+    assert store.kept[3] == OTHER

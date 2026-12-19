@@ -220,7 +220,9 @@ packages/
 │              a block)
 └── agent-session/  otter-agent-session  an agent-core agent whose conversation lives in a
                session store: `agent_session` (async) rebuilds it from the store's append-only
-               entries (SessionStore in interfaces.py) and appends each message as it is added;
+               entries (SessionStore in interfaces.py: each entry a `type` and JSON `data`, the store knowing
+               nothing of either) and appends each message as it is added; it reads only its own
+               three types (conversation.py) and skips the rest, so others' entries can sit among them;
                its tools, hook handlers, commands, custom message formatters and additions to the
                system message come from extensions (async callables it sets up in order on an
                ExtensionContext: `register_tool` and `on(hook, handler)`, whose tools and handlers

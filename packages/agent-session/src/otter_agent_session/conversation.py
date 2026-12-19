@@ -1,46 +1,55 @@
-"""A session's entries: what a session store keeps, and all a session is rebuilt from.
+"""What agent-session's own entries hold: the data of the three entry types it writes and reads.
 
-A session is an append-only list of entries, oldest first: one SessionStart, then a MessageEntry
-for each message added to the conversation, exactly as the agent's `user_message`,
-`assistant_message` or `tool_message` event carried it, and a CustomMessageEntry for each custom
-message as it entered (its id, type and content: what the model sees of it is formatted again each
-time the session is built). Nothing else is recorded: the model, system message, tools and limits
-come from agent_session's arguments each time it is built.
+A session store keeps entries without knowing what they mean: each is a type and JSON data
+(interfaces.py's SessionEntry). agent-session writes three types, and their data is one of these
+models' fields: one `session` entry first (SessionStart), then a `message` entry for each message
+added to the conversation, exactly as the agent's `user_message`, `assistant_message` or
+`tool_message` event carried it (MessageEntry), and a `custom_message` entry for each custom
+message as it entered (CustomMessageEntry: its id, type and content; what the model sees of it is
+formatted again each time the session is built).
+
+Anything reading a store narrows the entries it knows by type and validates their data with
+these models; entries of any other type are someone else's, and are skipped. Nothing else is
+recorded by agent-session: the model, system message, tools and limits come from agent_session's
+arguments each time it is built.
 """
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Literal
 
 from pydantic import Field
 
 from otter_core.config import BaseConfig
 from otter_model_stream.conversation import Message
 
-__all__ = ["CustomMessageEntry", "MessageEntry", "SessionEntry", "SessionStart"]
+__all__ = ["CUSTOM_MESSAGE", "MESSAGE", "SESSION", "CustomMessageEntry", "MessageEntry", "SessionStart"]
+
+SESSION = "session"
+"""The type of the entry a session starts with; its data is a SessionStart."""
+
+MESSAGE = "message"
+"""The type of a message's entry; its data is a MessageEntry."""
+
+CUSTOM_MESSAGE = "custom_message"
+"""The type of a custom message's entry; its data is a CustomMessageEntry."""
 
 
 class SessionStart(BaseConfig):
-    """The first entry, once: the session exists from here."""
+    """The data of the first entry, once: the session exists from here."""
 
-    type: Literal["session"] = "session"
     started: datetime = Field(description="When the session started.")
     version: Literal[1] = Field(default=1, description="The entry format's version.")
 
 
 class MessageEntry(BaseConfig):
-    """A message added to the conversation."""
+    """The data of a message added to the conversation."""
 
-    type: Literal["message"] = "message"
     message: Message = Field(description="The message, as the event that added it carried it.")
 
 
 class CustomMessageEntry(BaseConfig):
-    """A custom message that entered the conversation."""
+    """The data of a custom message that entered the conversation."""
 
-    type: Literal["custom_message"] = "custom_message"
     id: str = Field(min_length=1, description="The custom message's id; its tool calls' ids are made from it.")
     custom_type: str = Field(min_length=1, description="Its type: which formatter makes it messages.")
     content: str = Field(description="Its content, as it was added.")
-
-
-SessionEntry = Annotated[SessionStart | MessageEntry | CustomMessageEntry, Field(discriminator="type")]

@@ -5,10 +5,16 @@
     await session.wait_for_idle()
 
 agent_session reads the store's entries and rebuilds the conversation from them, then runs an
-agent-core agent on it; an empty store is a new session, which gets its SessionStart entry
-first. From then on, each message the agent adds to its conversation is appended to the store as
-it happens: the `message` of each `user_message`, `assistant_message` (unless null) and
-`tool_message` event, before any other listener sees the event.
+agent-core agent on it; an empty store is a new session, which gets its `session` entry first.
+From then on, each message the agent adds to its conversation is appended to the store as it
+happens: the `message` of each `user_message`, `assistant_message` (unless null) and
+`tool_message` event, before any other listener sees the event. A store keeps entries as a type
+and JSON data; conversation.py says what agent-session's three types hold.
+
+Rebuilding reads only those three types: an entry of any other type is someone else's and is
+skipped (logged at DEBUG), wherever it is, but one of agent-session's own whose data doesn't fit
+its shape fails the build, naming it, since the conversation can't be rebuilt correctly without
+it. The first entry must be the `session` entry.
 
 Rebuilding gives the conversation the agent kept: every message in order, except a turn whose
 tool calls don't all have results (a run that failed mid-turn), which agent-core drops too. The
@@ -75,7 +81,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, TypeVar, cast
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from otter_agent_core.events import CustomMessageEvent, UserMessageEvent
 from otter_agent_core.interfaces import BEFORE_RUN, Listener
@@ -83,7 +89,14 @@ from otter_agent_core.service import AgentCore, agent_core
 from otter_agent_loop.config import Limits
 from otter_agent_loop.events import ToolMessageEvent
 from otter_agent_loop.interfaces import BEFORE_TOOL_CALL, TOOL_RESULT, Model, ToolOutput
-from otter_agent_session.conversation import CustomMessageEntry, MessageEntry, SessionEntry, SessionStart
+from otter_agent_session.conversation import (
+    CUSTOM_MESSAGE,
+    MESSAGE,
+    SESSION,
+    CustomMessageEntry,
+    MessageEntry,
+    SessionStart,
+)
 from otter_agent_session.interfaces import (
     AfterSetup,
     Key,
@@ -98,6 +111,7 @@ from otter_agent_session.interfaces import (
     ExtensionTool,
     HookHandler,
     ReadOnlySessionStore,
+    SessionEntry,
     SessionStore,
 )
 from otter_core.errors import OtterError
@@ -170,7 +184,7 @@ class _ReadOnlyStore:
     `start`, while the session start isn't written yet (during setup of a new session), is shown
     as the store's one entry."""
 
-    def __init__(self, store: ReadOnlySessionStore, start: SessionStart | None = None) -> None:
+    def __init__(self, store: ReadOnlySessionStore, start: SessionEntry | None = None) -> None:
         self._store = store
         self._start = start
 
@@ -687,23 +701,41 @@ def _format(formatter: Formatter, custom_id: str, custom_type: str, content: str
     return messages
 
 
+Shape = TypeVar("Shape", SessionStart, MessageEntry, CustomMessageEntry)
+
+
+def _read(entry: SessionEntry, position: int, shape: type[Shape]) -> Shape:
+    """An entry of one of agent-session's types, as its shape; data that doesn't fit is an error."""
+    try:
+        return shape.model_validate(entry.data)
+    except ValidationError as exc:
+        problems = "; ".join(f"{'.'.join(str(part) for part in error['loc']) or 'data'}: {error['msg']}" for error in exc.errors())
+        raise AgentSessionError(f"entries[{position}]: a {entry.type} entry's data doesn't fit: {problems}") from None
+
+
 def rebuild(
     entries: Sequence[SessionEntry], formatters: Mapping[str, Formatter] | None = None
 ) -> list[ConversationItem]:
     """The conversation `entries` record, as agent-core kept it: every message in order, except a
     turn whose tool calls don't all have results, which is dropped. Each custom message is
     formatted with `formatters`; one that can't be (no formatter for its type, or the formatter
-    raises or returns something else) is left out, with a warning."""
+    raises or returns something else) is left out, with a warning. Entries of types other than
+    agent-session's three are skipped; one of its own whose data doesn't fit is an error."""
     formatters = formatters or {}
-    if not entries or not isinstance(entries[0], SessionStart):
+    if not entries or entries[0].type != SESSION:
         raise AgentSessionError("a session's entries must start with its session entry")
+    _read(entries[0], 0, SessionStart)
     conversation: list[ConversationItem] = []
     turn: AssistantMessage | None = None  # an assistant message whose tool calls await results
     results: list[ToolMessage] = []
-    for position, entry in enumerate(entries[1:], start=1):
-        if isinstance(entry, SessionStart):
+    for position, raw in enumerate(entries[1:], start=1):
+        if raw.type == SESSION:
             raise AgentSessionError(f"entries[{position}]: a second session entry")
-        if isinstance(entry, CustomMessageEntry):
+        if raw.type not in (MESSAGE, CUSTOM_MESSAGE):
+            logger.debug("entries[%d]: skipped an entry of type %r", position, raw.type)
+            continue  # someone else's entry: it doesn't break up a turn either
+        if raw.type == CUSTOM_MESSAGE:
+            entry = _read(raw, position, CustomMessageEntry)
             turn = None  # an unfinished turn before it: its run failed, as agent-core drops it
             if entry.custom_type not in formatters:
                 logger.warning(
@@ -717,7 +749,7 @@ def rebuild(
             except _FormatError as exc:
                 logger.warning("entries[%d]: %s; the model won't see it", position, exc)
             continue
-        message = entry.message
+        message = _read(raw, position, MessageEntry).message
         if isinstance(message, ToolMessage):
             if turn is None:
                 raise AgentSessionError(f"entries[{position}]: a tool message that answers no tool call")
@@ -824,11 +856,12 @@ def _bus(registry: _Registry) -> HookBus | None:
 def _recorder(store: SessionStore) -> Listener:
     async def record(event: BaseModel) -> None:
         if isinstance(event, UserMessageEvent | ToolMessageEvent):
-            await store.append(MessageEntry(message=event.message))
+            await store.append(MESSAGE, MessageEntry(message=event.message).model_dump(mode="json"))
         elif isinstance(event, AssistantMessageEvent) and event.message is not None:
-            await store.append(MessageEntry(message=event.message))
+            await store.append(MESSAGE, MessageEntry(message=event.message).model_dump(mode="json"))
         elif isinstance(event, CustomMessageEvent):
-            await store.append(CustomMessageEntry(id=event.id, custom_type=event.custom_type, content=event.content))
+            custom = CustomMessageEntry(id=event.id, custom_type=event.custom_type, content=event.content)
+            await store.append(CUSTOM_MESSAGE, custom.model_dump(mode="json"))
 
     return record
 
@@ -873,13 +906,15 @@ async def agent_session(
     if not (callable(getattr(given, "entries", None)) and callable(getattr(given, "append", None))):
         raise AgentSessionError(f"the store must have entries and append methods, not {type(given).__name__}")
     entries = await store.entries()
-    start = None if entries else SessionStart(started=datetime.now(UTC))
+    start = None
+    if not entries:
+        start = SessionEntry(type=SESSION, data=SessionStart(started=datetime.now(UTC)).model_dump(mode="json"))
     # Setup sees a new session's start, which is only written once setup has succeeded: a session
     # that fails to build leaves its store as it was.
     registry = await _set_up(extensions, _ReadOnlyStore(store, start))
     try:
         if start is not None:
-            await store.append(start)
+            await store.append(start.type, start.data)
             entries = [start]
         formatters = {custom_type: formatter for custom_type, (formatter, _) in registry.formatters.items()}
         core = agent_core(
