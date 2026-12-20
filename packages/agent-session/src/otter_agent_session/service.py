@@ -77,9 +77,17 @@ extensions before the ones given:
 
 Stacked, the preset nearest the function is set up first: with_extensions(c) over
 with_extensions(b) over agent_session gives [b, c, *given], so a preset that builds on another
-wraps it. The preset's extensions are made once and called for every session built from it, so an
-extension keeps its per-session state inside its setup call. The wrapped function keeps its
-signature (functools.wraps), so otter-dev reads a preset's parameters as agent_session's.
+wraps it. An extension in a preset is made once and called for every session built from it, so it
+must keep its per-session state inside its setup call. For one that doesn't, or whose making
+should happen per session, give `extension_factory(factory, *args, **kwargs)` instead: the preset
+calls the factory with those arguments each time a session is built, in preset order, so each
+session gets its own extension; the arguments are checked against the factory when the preset is
+made, and a factory that raises fails the build, naming the preset item:
+
+    coding_agent = with_extensions(alpha(), extension_factory(model_extension, api_keys=keys))(agent_session)
+
+The wrapped function keeps its signature (functools.wraps), so otter-dev reads a preset's
+parameters as the function's: agent_session's, or a decorated function's own.
 
 A component:
 
@@ -105,7 +113,7 @@ from contextlib import AbstractAsyncContextManager
 from types import TracebackType
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any, TypeVar, cast
+from typing import Annotated, Any, ParamSpec, TypeVar, cast
 
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 
@@ -149,7 +157,16 @@ from otter_model_stream.conversation import AssistantMessage, ToolCallBlock, Too
 from otter_model_stream.conversation import Message as ConversationItem
 from otter_model_stream.events import AssistantMessageEvent
 
-__all__ = ["HOOKS", "AgentSession", "AgentSessionError", "agent_session", "rebuild", "with_extensions"]
+__all__ = [
+    "HOOKS",
+    "AgentSession",
+    "AgentSessionError",
+    "ExtensionFactory",
+    "agent_session",
+    "extension_factory",
+    "rebuild",
+    "with_extensions",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -1028,21 +1045,80 @@ async def agent_session(
 
 
 SessionFactory = TypeVar("SessionFactory", bound=Callable[..., Awaitable[AgentSession]])
+P = ParamSpec("P")
 
 
-def with_extensions(*preset: Extension) -> Callable[[SessionFactory], SessionFactory]:
+def _name(callable_: object) -> str:
+    return str(getattr(callable_, "__name__", None) or type(callable_).__name__)
+
+
+class ExtensionFactory:
+    """A factory and its arguments, for a preset: called each time a session is built, so each
+    session gets its own extension. Made with extension_factory."""
+
+    def __init__(self, factory: Callable[..., Extension], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        self.factory = factory
+        self.args = args
+        self.kwargs = kwargs
+        self.name = _name(factory)
+
+    def make(self) -> Extension:
+        """A new extension: the factory called with its arguments."""
+        return self.factory(*self.args, **self.kwargs)
+
+    def __repr__(self) -> str:
+        return f"extension_factory({self.name})"
+
+
+def extension_factory(factory: Callable[P, Extension], /, *args: P.args, **kwargs: P.kwargs) -> ExtensionFactory:
+    """`factory` and these arguments, for a preset (with_extensions) to call for each session.
+
+    The arguments are checked against the factory's signature now, not when a session is built.
+    """
+    given: object = factory  # the runtime guard
+    if not callable(given):
+        raise AgentSessionError(f"extension_factory: the factory must be callable, not {type(given).__name__}")
+    try:
+        signature = inspect.signature(factory)
+    except (TypeError, ValueError):  # no signature to check against (some builtins): calling it will tell
+        signature = None
+    if signature is not None:
+        try:
+            signature.bind(*args, **kwargs)
+        except TypeError as exc:
+            raise AgentSessionError(f"extension_factory: {_name(factory)} can't take these arguments: {exc}") from None
+    return ExtensionFactory(factory, args, kwargs)
+
+
+def with_extensions(*preset: Extension | ExtensionFactory) -> Callable[[SessionFactory], SessionFactory]:
     """Wrap a function with agent_session's interface so its sessions get these extensions first.
 
     The result has the function's signature; it passes on every argument as given, except that
-    `extensions` becomes the preset's followed by the ones given. Stacked, the preset nearest the
-    function comes first.
+    `extensions` becomes the preset's followed by the ones given. An extension in the preset is
+    shared by every session; an extension_factory is called for each, in preset order. Stacked, the
+    preset nearest the function comes first.
     """
     for position, extension in enumerate(preset):
         given: object = extension  # the runtime guard: a preset may be built from anything
-        if not callable(given):
+        if not isinstance(given, ExtensionFactory) and not callable(given):
             raise AgentSessionError(
-                f"with_extensions: preset[{position}] must be an extension, not {type(given).__name__}"
+                f"with_extensions: preset[{position}] must be an extension or an extension_factory, "
+                f"not {type(given).__name__}"
             )
+
+    def make() -> list[Extension]:
+        made: list[Extension] = []
+        for position, item in enumerate(preset):
+            if not isinstance(item, ExtensionFactory):
+                made.append(item)
+                continue
+            try:
+                made.append(item.make())
+            except Exception as exc:
+                raise AgentSessionError(
+                    f"preset[{position}] ({item.name}): making the extension failed: {type(exc).__name__}: {exc}"
+                ) from exc
+        return made
 
     def decorate(factory: SessionFactory) -> SessionFactory:
         name = getattr(factory, "__name__", type(factory).__name__)
@@ -1060,7 +1136,7 @@ def with_extensions(*preset: Extension) -> Callable[[SessionFactory], SessionFac
             given = bound.arguments.get("extensions", [])
             if not isinstance(given, list | tuple):
                 raise AgentSessionError(f"extensions must be a list of extensions, not {type(given).__name__}")
-            bound.arguments["extensions"] = [*preset, *given]
+            bound.arguments["extensions"] = [*make(), *given]
             return await factory(*bound.args, **bound.kwargs)
 
         return cast(SessionFactory, with_preset)

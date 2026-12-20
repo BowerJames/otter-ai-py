@@ -393,6 +393,7 @@ class ExtensionContext(Protocol):
 class Extension(Protocol):
     """Registers what it brings on the context it is given. One extension may be called for many
     sessions (a preset's is: service.py's with_extensions), so it keeps per-session state inside
-    the call, never on itself."""
+    the call, never on itself; one that doesn't goes in a preset as an extension_factory, which
+    makes one for each session."""
 
     async def __call__(self, context: ExtensionContext, /) -> None: ...  # called by position: any name will do

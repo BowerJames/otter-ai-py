@@ -265,7 +265,9 @@ packages/
 │              whose sessions get the preset's extensions before the ones given (stacked, the
 │              innermost first), keeping its signature for otter-dev; a preset's extensions are
 │              called for every session built from it, so an extension keeps per-session state
-│              inside its setup call, never on itself
+│              inside its setup call, never on itself; one that doesn't goes in a preset as
+│              `extension_factory(factory, *args, **kwargs)`, called for each session built (in
+│              preset order), its arguments checked against the factory when the preset is made
 └── model-extension/  otter-model-extension  an extension: `model_extension(api_keys=None,
                source=None)` registers `model provider model [protocol] [thinking]`, which builds the
                model with model-catalog's catalog and the provider's key from an ApiKeys lookup

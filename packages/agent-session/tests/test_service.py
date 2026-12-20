@@ -40,7 +40,7 @@ from otter_agent_session.interfaces import (
     RunContext,
     SessionEntry,
 )
-from otter_agent_session.service import AgentSessionError, agent_session, rebuild, with_extensions
+from otter_agent_session.service import AgentSessionError, agent_session, extension_factory, rebuild, with_extensions
 from otter_core.errors import OtterError
 from otter_hooks.interfaces import Decision, Payload
 from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
@@ -2090,7 +2090,9 @@ async def test_an_extension_the_preset_already_has_is_refused() -> None:
 
 
 async def test_what_with_extensions_refuses() -> None:
-    with pytest.raises(AgentSessionError, match=r"^with_extensions: preset\[1\] must be an extension, not str$"):
+    with pytest.raises(
+        AgentSessionError, match=r"^with_extensions: preset\[1\] must be an extension or an extension_factory, not str$"
+    ):
         with_extensions(noting("a", []), "b")  # type: ignore[arg-type]  # the runtime guard
 
     def not_async(model: Any, store: Any, extensions: Any = ()) -> Any: ...
@@ -2109,3 +2111,95 @@ async def test_what_with_extensions_refuses() -> None:
     preset = with_extensions(noting("a", []))(agent_session)
     with pytest.raises(AgentSessionError, match="^extensions must be a list of extensions, not str$"):
         await preset(ScriptedModel([]), MemoryStore(), "calculator")  # type: ignore[arg-type]  # the runtime guard
+
+
+# --- presets: extension_factory --------------------------------------------------------------
+
+
+class Counting:
+    """An extension that keeps its count on itself: shared by sessions, the count carries over."""
+
+    def __init__(self, command: str = "count") -> None:
+        self.__name__ = command
+        self.command = command
+        self.count = 0
+
+    async def __call__(self, api: ExtensionContext) -> None:
+        async def count(context: ExtensionCommandContext) -> int:
+            self.count += 1
+            return self.count
+
+        api.register_command(self.command, count)
+
+
+async def test_an_extension_factory_is_called_for_each_session_in_preset_order() -> None:
+    made: list[str] = []
+    order: list[str] = []
+
+    def counting(command: str = "count") -> Counting:
+        made.append(command)
+        return Counting(command)
+
+    preset = with_extensions(noting("a", order), extension_factory(counting, command="b"))(agent_session)
+    assert made == []  # nothing is made with the preset
+
+    first = await preset(ScriptedModel([]), MemoryStore(), [noting("c", order)])
+    second = await preset(ScriptedModel([]), MemoryStore())
+    assert made == ["b", "b"]
+    assert first.commands() == ["a", "b", "c"]
+    assert [await first.command("b"), await first.command("b")] == [1, 2]
+    assert await second.command("b") == 1  # its own
+
+
+async def test_shared_an_extension_s_own_state_carries_over_between_sessions() -> None:
+    preset = with_extensions(Counting())(agent_session)
+    first = await preset(ScriptedModel([]), MemoryStore())
+    second = await preset(ScriptedModel([]), MemoryStore())
+    assert [await first.command("count"), await second.command("count")] == [1, 2]
+
+
+async def test_stacked_factories_are_made_outermost_first_and_set_up_innermost_first() -> None:
+    made: list[str] = []
+
+    def counting(command: str) -> Counting:
+        made.append(command)
+        return Counting(command)
+
+    inner = with_extensions(extension_factory(counting, "inner"))(agent_session)
+    outer = with_extensions(extension_factory(counting, "outer"))(inner)
+    session = await outer(ScriptedModel([]), MemoryStore())
+    assert made == ["outer", "inner"]
+    assert session.commands() == ["inner", "outer"]
+
+
+def test_an_extension_factory_s_arguments_are_checked_when_it_is_made() -> None:
+    def counting(command: str = "count") -> Counting:
+        return Counting(command)
+
+    with pytest.raises(
+        AgentSessionError,
+        match="^extension_factory: counting can't take these arguments: got an unexpected keyword argument 'colour'$",
+    ):
+        extension_factory(counting, colour="red")  # type: ignore[call-arg]  # the runtime check
+    with pytest.raises(AgentSessionError, match="^extension_factory: counting can't take these arguments: too many positional arguments$"):
+        extension_factory(counting, "a", "b")  # type: ignore[call-arg]  # the runtime check
+    with pytest.raises(AgentSessionError, match="^extension_factory: the factory must be callable, not str$"):
+        extension_factory("counting")  # type: ignore[arg-type]  # the runtime guard
+    assert repr(extension_factory(counting)) == "extension_factory(counting)"
+
+
+async def test_a_factory_that_fails_fails_the_build_naming_the_preset_item() -> None:
+    def broken() -> Extension:
+        raise RuntimeError("no settings")
+
+    preset = with_extensions(noting("a", []), extension_factory(broken))(agent_session)
+    with pytest.raises(AgentSessionError) as raised:
+        await preset(ScriptedModel([]), MemoryStore())
+    assert str(raised.value) == "preset[1] (broken): making the extension failed: RuntimeError: no settings"
+
+    def not_an_extension() -> Any:
+        return "calculator"
+
+    preset = with_extensions(extension_factory(not_an_extension))(agent_session)
+    with pytest.raises(AgentSessionError, match=r"^extensions\[0\]: an extension must be callable, not str$"):
+        await preset(ScriptedModel([]), MemoryStore())
