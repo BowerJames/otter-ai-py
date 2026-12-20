@@ -1,5 +1,6 @@
 import asyncio
 import gc
+import inspect
 import json
 import logging
 import re
@@ -39,7 +40,7 @@ from otter_agent_session.interfaces import (
     RunContext,
     SessionEntry,
 )
-from otter_agent_session.service import AgentSessionError, agent_session, rebuild
+from otter_agent_session.service import AgentSessionError, agent_session, rebuild, with_extensions
 from otter_core.errors import OtterError
 from otter_hooks.interfaces import Decision, Payload
 from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
@@ -1987,3 +1988,124 @@ async def test_the_starting_model_is_checked_and_only_set_during_setup() -> None
     await agent_session(ScriptedModel([]), MemoryStore(), [keeps])
     with pytest.raises(AgentSessionError, match="can only register while the session is being set up"):
         kept[0].set_model(ScriptedModel([]))
+
+
+# --- presets: with_extensions ----------------------------------------------------------------
+
+
+def noting(name: str, order: list[str]) -> Extension:
+    """An extension that notes its name in `order` when it is set up, and registers a command of it."""
+
+    async def extension(api: ExtensionContext) -> None:
+        order.append(name)
+
+        async def command(context: ExtensionCommandContext) -> str:
+            return name
+
+        api.register_command(name, command)
+
+    extension.__name__ = name
+    return extension
+
+
+async def test_a_preset_s_extensions_are_set_up_before_the_ones_given() -> None:
+    order: list[str] = []
+    preset = with_extensions(noting("a", order), noting("b", order))(agent_session)
+
+    session = await preset(ScriptedModel([]), MemoryStore(), [noting("c", order)])
+    assert order == ["a", "b", "c"]
+    assert session.commands() == ["a", "b", "c"]
+
+    order.clear()
+    await preset(ScriptedModel([]), MemoryStore(), extensions=[noting("d", order)])  # by keyword too
+    assert order == ["a", "b", "d"]
+
+    order.clear()
+    session = await preset(ScriptedModel([]), MemoryStore())  # none given: just the preset's
+    assert order == ["a", "b"]
+    assert await session.command("b") == "b"
+
+
+async def test_stacked_presets_set_up_the_innermost_first() -> None:
+    order: list[str] = []
+    inner = with_extensions(noting("inner", order))(agent_session)
+    outer = with_extensions(noting("outer", order))(inner)
+
+    await outer(ScriptedModel([]), MemoryStore(), [noting("given", order)])
+    assert order == ["inner", "outer", "given"]
+
+
+async def test_a_preset_passes_on_every_other_argument_as_given() -> None:
+    order: list[str] = []
+    events: list[Any] = []
+
+    async def listen(event: Any) -> None:
+        events.append(event)
+
+    model = ScriptedModel([answer("Hi.")])
+    preset = with_extensions(noting("a", order))(agent_session)
+    session = await preset(model, MemoryStore(), [], "Answer briefly.", Limits(max_turns=1), listeners=[listen])
+    await session.prompt("Hello")
+    await session.wait_for_idle()
+
+    assert model.system_messages == ["Answer briefly."]
+    assert "UserMessageEvent" in [type(event).__name__ for event in events]  # the listener was passed on
+
+
+async def test_sessions_from_one_preset_share_its_extensions_but_not_their_state() -> None:
+    def counter() -> Extension:
+        async def counter(api: ExtensionContext) -> None:
+            count = 0  # per session: inside the setup call
+
+            async def bump(context: ExtensionCommandContext) -> int:
+                nonlocal count
+                count += 1
+                return count
+
+            api.register_command("bump", bump)
+
+        return counter
+
+    preset = with_extensions(counter())(agent_session)
+    first = await preset(ScriptedModel([]), MemoryStore())
+    second = await preset(ScriptedModel([]), MemoryStore())
+
+    assert [await first.command("bump"), await first.command("bump")] == [1, 2]
+    assert await second.command("bump") == 1
+
+
+def test_a_preset_keeps_the_function_s_signature() -> None:
+    preset = with_extensions(noting("a", []))(agent_session)
+    assert inspect.signature(preset) == inspect.signature(agent_session)
+    assert preset.__wrapped__ is agent_session  # type: ignore[attr-defined]
+    assert preset.__doc__ == agent_session.__doc__
+
+
+async def test_an_extension_the_preset_already_has_is_refused() -> None:
+    order: list[str] = []
+    preset = with_extensions(noting("a", order))(agent_session)
+    with pytest.raises(AgentSessionError) as raised:
+        await preset(ScriptedModel([]), MemoryStore(), [noting("a", order)])
+    assert str(raised.value) == "extensions[1] (a): a command named 'a' is already registered by extensions[0] (a)"
+
+
+async def test_what_with_extensions_refuses() -> None:
+    with pytest.raises(AgentSessionError, match=r"^with_extensions: preset\[1\] must be an extension, not str$"):
+        with_extensions(noting("a", []), "b")  # type: ignore[arg-type]  # the runtime guard
+
+    def not_async(model: Any, store: Any, extensions: Any = ()) -> Any: ...
+
+    with pytest.raises(AgentSessionError, match="^with_extensions wraps an async function like agent_session; not_async isn't one$"):
+        with_extensions()(not_async)
+
+    async def no_extensions(model: Any, store: Any) -> Any: ...
+
+    with pytest.raises(
+        AgentSessionError,
+        match="^with_extensions wraps a function with an extensions parameter, like agent_session; no_extensions has none$",
+    ):
+        with_extensions()(no_extensions)
+
+    preset = with_extensions(noting("a", []))(agent_session)
+    with pytest.raises(AgentSessionError, match="^extensions must be a list of extensions, not str$"):
+        await preset(ScriptedModel([]), MemoryStore(), "calculator")  # type: ignore[arg-type]  # the runtime guard

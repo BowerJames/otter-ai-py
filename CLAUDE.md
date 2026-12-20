@@ -260,7 +260,12 @@ packages/
 │              time, never stored; tools, hook handlers and commands can `append_entry(type, data)`
 │              of their own types (agent-session's three are refused), appended in the order asked
 │              among the messages, and one extension may `api.set_model(model)` at setup to start
-│              the session on it instead of the host's model
+│              the session on it instead of the host's model; `with_extensions(*preset)` wraps a
+│              function with agent_session's interface (agent_session or another preset) into one
+│              whose sessions get the preset's extensions before the ones given (stacked, the
+│              innermost first), keeping its signature for otter-dev; a preset's extensions are
+│              called for every session built from it, so an extension keeps per-session state
+│              inside its setup call, never on itself
 └── model-extension/  otter-model-extension  an extension: `model_extension(api_keys=None,
                source=None)` registers `model provider model [protocol] [thinking]`, which builds the
                model with model-catalog's catalog and the provider's key from an ApiKeys lookup

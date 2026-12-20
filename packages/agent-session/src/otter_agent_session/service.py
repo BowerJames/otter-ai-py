@@ -68,6 +68,19 @@ AgentSessionError raised before the handler runs; what the handler raises reache
 unchanged. Each call is logged at INFO. Commands are not recorded in the store: only the messages
 they cause are.
 
+Presets: `with_extensions(*preset)` wraps a function with agent_session's interface (agent_session
+itself, or another preset) and returns one with the same interface whose sessions get the preset's
+extensions before the ones given:
+
+    coding_agent = with_extensions(model_extension())(agent_session)
+    session = await coding_agent(model, store, [calculator])   # set up: model_extension, calculator
+
+Stacked, the preset nearest the function is set up first: with_extensions(c) over
+with_extensions(b) over agent_session gives [b, c, *given], so a preset that builds on another
+wraps it. The preset's extensions are made once and called for every session built from it, so an
+extension keeps its per-session state inside its setup call. The wrapped function keeps its
+signature (functools.wraps), so otter-dev reads a preset's parameters as agent_session's.
+
 A component:
 
     session: !component
@@ -81,6 +94,7 @@ A component:
 """
 
 import asyncio
+import functools
 import inspect
 import logging
 import uuid
@@ -135,7 +149,7 @@ from otter_model_stream.conversation import AssistantMessage, ToolCallBlock, Too
 from otter_model_stream.conversation import Message as ConversationItem
 from otter_model_stream.events import AssistantMessageEvent
 
-__all__ = ["HOOKS", "AgentSession", "AgentSessionError", "agent_session", "rebuild"]
+__all__ = ["HOOKS", "AgentSession", "AgentSessionError", "agent_session", "rebuild", "with_extensions"]
 
 logger = logging.getLogger(__name__)
 
@@ -1011,3 +1025,44 @@ async def agent_session(
     session = AgentSession(core, store, registry.commands, formatters, registry.provided, registry.closers, append)
     registry.session = session
     return session
+
+
+SessionFactory = TypeVar("SessionFactory", bound=Callable[..., Awaitable[AgentSession]])
+
+
+def with_extensions(*preset: Extension) -> Callable[[SessionFactory], SessionFactory]:
+    """Wrap a function with agent_session's interface so its sessions get these extensions first.
+
+    The result has the function's signature; it passes on every argument as given, except that
+    `extensions` becomes the preset's followed by the ones given. Stacked, the preset nearest the
+    function comes first.
+    """
+    for position, extension in enumerate(preset):
+        given: object = extension  # the runtime guard: a preset may be built from anything
+        if not callable(given):
+            raise AgentSessionError(
+                f"with_extensions: preset[{position}] must be an extension, not {type(given).__name__}"
+            )
+
+    def decorate(factory: SessionFactory) -> SessionFactory:
+        name = getattr(factory, "__name__", type(factory).__name__)
+        if not inspect.iscoroutinefunction(factory):
+            raise AgentSessionError(f"with_extensions wraps an async function like agent_session; {name} isn't one")
+        signature = inspect.signature(factory)
+        if "extensions" not in signature.parameters:
+            raise AgentSessionError(
+                f"with_extensions wraps a function with an extensions parameter, like agent_session; {name} has none"
+            )
+
+        @functools.wraps(factory)
+        async def with_preset(*args: Any, **kwargs: Any) -> AgentSession:
+            bound = signature.bind(*args, **kwargs)
+            given = bound.arguments.get("extensions", [])
+            if not isinstance(given, list | tuple):
+                raise AgentSessionError(f"extensions must be a list of extensions, not {type(given).__name__}")
+            bound.arguments["extensions"] = [*preset, *given]
+            return await factory(*bound.args, **bound.kwargs)
+
+        return cast(SessionFactory, with_preset)
+
+    return decorate
