@@ -77,7 +77,7 @@ actions:                                        # in order; leave out to check o
 # local/components/model_catalog/catalog/zai.yaml
 factory: otter_model_catalog:catalog
 config:
-  api_keys: {zai-coding-plan: !secret ZAI_CODING_API_KEY}
+  api_keys: {zai-coding-plan: !secret ZAI_CODING_PLAN_API_KEY}
 ```
 ```yaml
 # local/actions/stream/ask.yaml: an action file never says what it acts on
@@ -147,7 +147,8 @@ def agent_core(
   model may be a parameter's type. They import nothing from otter-dev; the signature is the
   interface.
 - Everything a factory needs comes through its parameters (model-catalog's `catalog` takes API keys
-  as `api_keys: {provider: !secret NAME}`), never from the working folder or the environment.
+  as `api_keys: {provider: !secret NAME}`), never from the working folder or the environment. The
+  one exception is model-extension's default key lookup (see Secrets).
 - Check that what you are given fits your interface when you build (agent-core checks the model
   is callable), with an `OtterError` that says what was wrong.
 - A factory may be async. Instances may have `aclose()`/`close()`; otter-dev calls it at the end.
@@ -170,9 +171,15 @@ def chat_completions_streamer(
 ) -> ChatCompletionsStreamer: ...
 ```
 ```yaml
-api_key: !secret ZAI_CODING_API_KEY
+api_key: !secret ZAI_CODING_PLAN_API_KEY
 ```
 
+- One documented exception reads the environment itself: model-extension's
+  `environment_api_keys()`, its default, takes a provider's key from the variable
+  `api_key_variable(provider)` names (zai-coding-plan: `ZAI_CODING_PLAN_API_KEY`) when it builds a
+  model, keeps it as a `SecretStr`, and logs only the variable's name. Keys given in config
+  (`given_api_keys`, with `!secret`) come first when it is their fallback. Name variables in `.env`
+  by that rule.
 - otter-dev doesn't load `.env`; the variables must already be set when it runs
   (`uv run --env-file .env otter-dev run ...`).
 - A `SecretStr` prints as `**********`. Call `.get_secret_value()` only at the point of use
@@ -254,9 +261,11 @@ packages/
 │              of their own types (agent-session's three are refused), appended in the order asked
 │              among the messages, and one extension may `api.set_model(model)` at setup to start
 │              the session on it instead of the host's model
-└── model-extension/  otter-model-extension  an extension: `model_extension(source)` registers
-               `model provider model [protocol] [thinking]`, which builds the model through the
-               source (model-catalog's Catalog fits its ModelSource Protocol), switches to it and
+└── model-extension/  otter-model-extension  an extension: `model_extension(api_keys=None,
+               source=None)` registers `model provider model [protocol] [thinking]`, which builds the
+               model with model-catalog's catalog and the provider's key from an ApiKeys lookup
+               (`environment_api_keys()` by default; `given_api_keys(keys, fallback)` for keys in
+               config first), or through a whole `source` used as is, switches to it and
                keeps the arguments as a `model_change` entry; `model` alone returns the current
                switch (None: the host's model); at setup the last `model_change` is built again and
                the session starts on it, and one that can't be built fails the build

@@ -11,7 +11,7 @@ As components:
 
     factory: otter_model_catalog:catalog
     config:
-      api_keys: {zai-coding-plan: !secret ZAI_CODING_API_KEY}
+      api_keys: {zai-coding-plan: !secret ZAI_CODING_PLAN_API_KEY}
 
     factory: otter_model_catalog:model
     config:

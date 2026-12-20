@@ -13,7 +13,7 @@ As a component:
     factory: otter_chat_completions:chat_completions_streamer
     config:
       base_url: https://api.z.ai/api/coding/paas/v4
-      api_key: !secret ZAI_CODING_API_KEY
+      api_key: !secret ZAI_CODING_PLAN_API_KEY
       model: glm-5.4
 
 `aclosing` guarantees the HTTP stream is closed as soon as the caller stops iterating.

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, SecretStr
 
 from otter_agent_core.events import ModelChanged
 from otter_agent_loop.interfaces import ConversationMessage, Model, ToolDefinition
@@ -14,7 +14,13 @@ from otter_agent_session.service import AgentSessionError, agent_session
 from otter_model_catalog.service import catalog
 from otter_model_extension.config import MODEL_CHANGE
 from otter_model_extension.interfaces import ModelSource
-from otter_model_extension.service import ModelExtensionError, model_extension
+from otter_model_extension.service import (
+    ModelExtensionError,
+    api_key_variable,
+    environment_api_keys,
+    given_api_keys,
+    model_extension,
+)
 from otter_model_stream.conversation import AssistantMessage, TextBlock, UserMessage
 from otter_model_stream.events import AssistantMessageEvent, StreamEvent
 
@@ -91,7 +97,7 @@ async def test_the_command_switches_the_model_and_keeps_the_switch(caplog: pytes
     async def listener(event: BaseModel) -> None:
         events.append(event)
 
-    session = await agent_session(a, store, [model_extension(source)], listeners=[listener])
+    session = await agent_session(a, store, [model_extension(source=source)], listeners=[listener])
     await session.prompt("Hello?")
     await session.wait_for_idle()
     with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
@@ -116,7 +122,7 @@ async def test_the_command_switches_the_model_and_keeps_the_switch(caplog: pytes
 async def test_the_command_without_arguments_says_which_model_the_session_is_on() -> None:
     a, b = ScriptedModel(), ScriptedModel()
     source = Source(zai_a=a, zai_b=b)
-    session = await agent_session(a, MemoryStore(), [model_extension(source)])
+    session = await agent_session(a, MemoryStore(), [model_extension(source=source)])
 
     assert await session.command("model") is None  # the host's model, which it can't name
     await session.command("model", "zai", "b")
@@ -129,7 +135,7 @@ async def test_a_resumed_session_starts_on_its_last_switch() -> None:
     source = Source(zai_a=a, zai_b=b, zai_c=c)
     store = MemoryStore([*started(user("Hello?"), said("From A.")), change("b", "anthropic-messages", "low"), change("c")])
 
-    session = await agent_session(a, store, [model_extension(source)])
+    session = await agent_session(a, store, [model_extension(source=source)])
     await session.prompt("And now?")
     await session.wait_for_idle()
 
@@ -141,7 +147,7 @@ async def test_a_resumed_session_starts_on_its_last_switch() -> None:
 
 async def test_a_new_session_starts_on_the_host_s_model() -> None:
     a = ScriptedModel(["From A."])
-    session = await agent_session(a, MemoryStore(), [model_extension(Source())])
+    session = await agent_session(a, MemoryStore(), [model_extension(source=Source())])
     await session.prompt("Hello?")
     await session.wait_for_idle()
     assert a.seen == [[user("Hello?")]]
@@ -166,7 +172,7 @@ async def test_a_stored_switch_that_cant_be_rebuilt_fails_the_build(entry: Sessi
     a = ScriptedModel()
     store = MemoryStore([*started(user("Hello?"), said("From A.")), entry])
     with pytest.raises(AgentSessionError) as raised:
-        await agent_session(a, store, [model_extension(Source(zai_a=a))])
+        await agent_session(a, store, [model_extension(source=Source(zai_a=a))])
     assert str(raised.value) == problem
     assert len(store.kept) == 4  # nothing written
 
@@ -183,7 +189,7 @@ async def test_a_stored_switch_that_cant_be_rebuilt_fails_the_build(entry: Sessi
 async def test_a_switch_that_fails_changes_nothing(args: tuple[Any, ...], raised: type[Exception], problem: str) -> None:
     a, b = ScriptedModel(["From A."]), ScriptedModel()
     store = MemoryStore()
-    session = await agent_session(a, store, [model_extension(Source(zai_a=a, zai_b=b))])
+    session = await agent_session(a, store, [model_extension(source=Source(zai_a=a, zai_b=b))])
     with pytest.raises(raised, match=problem):
         await session.command("model", *args)
     await session.prompt("Hello?")
@@ -191,3 +197,153 @@ async def test_a_switch_that_fails_changes_nothing(args: tuple[Any, ...], raised
     assert len(a.seen) == 1
     assert await session.command("model") is None
     assert all(entry.type != MODEL_CHANGE for entry in store.kept)
+
+
+# --- API keys --------------------------------------------------------------------------------
+
+ZAI = "zai-coding-plan"
+VARIABLE = "ZAI_CODING_PLAN_API_KEY"
+
+
+@pytest.mark.parametrize(
+    ("provider", "variable"),
+    [("zai-coding-plan", VARIABLE), ("openrouter", "OPENROUTER_API_KEY"), ("x.ai v2", "X_AI_V2_API_KEY")],
+)
+def test_the_variable_follows_from_the_provider_id(provider: str, variable: str) -> None:
+    assert api_key_variable(provider) == variable
+
+
+class Recording:
+    """A lookup that keeps which providers it was asked for and answers from `keys`."""
+
+    def __init__(self, **keys: str) -> None:
+        self.keys = keys
+        self.asked: list[str] = []
+
+    async def __call__(self, provider: str, /) -> SecretStr | None:
+        self.asked.append(provider)
+        key = self.keys.get(provider.replace("-", "_"))
+        return SecretStr(key) if key is not None else None
+
+
+async def switch(extension: Any, *args: str) -> tuple[Any, MemoryStore]:
+    store = MemoryStore()
+    session = await agent_session(ScriptedModel(), store, [extension])
+    return await session.command("model", *args), store
+
+
+async def test_with_no_arguments_keys_come_from_the_environment_and_are_never_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(VARIABLE, "stand-in-env-key")
+    with caplog.at_level(logging.DEBUG):
+        returned, store = await switch(model_extension(), ZAI, "glm-5.4")  # the real catalog; nothing is called
+
+    assert returned == {"provider": ZAI, "model": "glm-5.4", "protocol": None, "thinking": None}
+    assert [entry.type for entry in store.kept] == [SESSION, MODEL_CHANGE]
+    assert f"API key for {ZAI} from {VARIABLE}" in caplog.messages
+    assert "stand-in-env-key" not in caplog.text
+
+
+@pytest.mark.parametrize("value", [None, ""])
+async def test_an_unset_or_empty_variable_is_no_key(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
+    if value is None:
+        monkeypatch.delenv(VARIABLE, raising=False)
+    else:
+        monkeypatch.setenv(VARIABLE, value)
+    with pytest.raises(ModelExtensionError, match=f"^no API key for {ZAI}: set {VARIABLE}$"):
+        await switch(model_extension(), ZAI, "glm-5.4")
+
+
+async def test_given_keys_come_first_then_the_fallback(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(VARIABLE, "stand-in-env-key")
+    fallback = Recording()
+    with caplog.at_level(logging.INFO):
+        await switch(model_extension(given_api_keys({ZAI: SecretStr("given")}, fallback)), ZAI, "glm-5.4")
+    assert fallback.asked == []  # never asked: the given key was there
+    assert f"API key for {ZAI} from the given keys" in caplog.messages
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        await switch(model_extension(given_api_keys({}, environment_api_keys())), ZAI, "glm-5.4")
+    assert f"API key for {ZAI} from {VARIABLE}" in caplog.messages
+
+    empty = Recording(zai_coding_plan="from-the-fallback")
+    await switch(model_extension(given_api_keys({ZAI: SecretStr("")}, empty)), ZAI, "glm-5.4")
+    assert empty.asked == [ZAI]  # an empty given key is no key
+
+
+@pytest.mark.parametrize(
+    ("fallback", "problem"),
+    [
+        (None, f"no API key for {ZAI}: give it in the given keys"),
+        (environment_api_keys(), f"no API key for {ZAI}: give it in the given keys or set {VARIABLE}"),
+        (Recording(), f"no API key for {ZAI}: give it in the given keys"),  # a lookup with no hint
+    ],
+)
+async def test_a_missing_key_says_how_to_give_one(
+    monkeypatch: pytest.MonkeyPatch, fallback: Any, problem: str
+) -> None:
+    monkeypatch.delenv(VARIABLE, raising=False)
+    store = MemoryStore()
+    session = await agent_session(ScriptedModel(), store, [model_extension(given_api_keys({}, fallback))])
+    with pytest.raises(ModelExtensionError) as raised:
+        await session.command("model", ZAI, "glm-5.4")
+    assert str(raised.value) == problem
+    assert await session.command("model") is None
+    assert [entry.type for entry in store.kept] == [SESSION]
+
+
+async def test_a_key_is_looked_up_only_for_the_provider_built_each_time_it_is_built() -> None:
+    keys = Recording(zai_coding_plan="k")
+    store = MemoryStore()
+    session = await agent_session(ScriptedModel(), store, [model_extension(keys)])
+    await session.command("model", ZAI, "glm-5.4")
+    await session.command("model")  # nothing built
+    await session.command("model", ZAI, "glm-5.3")
+    assert keys.asked == [ZAI, ZAI]
+
+
+async def test_a_lookup_that_fails_fails_the_switch() -> None:
+    class Vault:
+        async def __call__(self, provider: str, /) -> SecretStr | None:
+            raise RuntimeError("the vault can't be reached")
+
+    with pytest.raises(ModelExtensionError) as raised:
+        await switch(model_extension(Vault()), ZAI, "glm-5.4")
+    assert str(raised.value) == f"the API key lookup failed for {ZAI}: RuntimeError: the vault can't be reached"
+
+
+async def test_resuming_looks_up_the_stored_switch_s_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    entries = [*started(user("Hello?"), said("Hello.")), SessionEntry(type=MODEL_CHANGE, data={"provider": ZAI, "model": "glm-5.4", "protocol": "anthropic-messages", "thinking": "low"})]
+    host = ScriptedModel()
+
+    monkeypatch.setenv(VARIABLE, "stand-in-env-key")
+    session = await agent_session(host, MemoryStore(entries), [model_extension()])
+    assert (await session.command("model"))["model"] == "glm-5.4"
+
+    monkeypatch.delenv(VARIABLE)
+    with pytest.raises(AgentSessionError) as raised:
+        await agent_session(host, MemoryStore(entries), [model_extension()])
+    assert str(raised.value) == (
+        f"extensions[0] (model_extension) failed: ModelExtensionError: entries[3]: can't rebuild the model "
+        f"{ZAI}/glm-5.4: no API key for {ZAI}: set {VARIABLE}"
+    )
+
+
+async def test_a_source_is_used_as_is_and_looks_up_no_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(VARIABLE, raising=False)
+    b = ScriptedModel()
+    returned, _ = await switch(model_extension(source=Source(zai_b=b)), "zai", "b")
+    assert returned is not None
+
+
+def test_what_the_extension_can_t_be_made_with() -> None:
+    with pytest.raises(ModelExtensionError, match="^model_extension takes api_keys or a source, not both: a source builds models with its own keys$"):
+        model_extension(environment_api_keys(), Source())
+    with pytest.raises(ModelExtensionError, match="^api_keys must be an API key lookup, not str$"):
+        model_extension("ZAI_KEY")  # type: ignore[arg-type]  # the runtime guard
+    with pytest.raises(ModelExtensionError, match="^the fallback must be an API key lookup, not dict$"):
+        given_api_keys({}, {})  # type: ignore[arg-type]  # the runtime guard

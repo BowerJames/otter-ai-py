@@ -14,7 +14,7 @@ As a component:
     factory: otter_anthropic_messages:anthropic_messages_streamer
     config:
       base_url: https://api.z.ai/api/anthropic
-      api_key: !secret ZAI_CODING_API_KEY
+      api_key: !secret ZAI_CODING_PLAN_API_KEY
       model: glm-5.4
       max_tokens: 4096
 

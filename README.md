@@ -46,7 +46,10 @@ GitHub at the release tag pinned in `pyproject.toml`.
 ## Secrets
 
 API keys are read from the environment, never from files in the repo. Keep them in `.env` at the
-project root (gitignored) and run with `uv run --env-file .env ...`.
+project root (gitignored) and run with `uv run --env-file .env ...`. Name each provider's key by
+its id in capitals, with `_` for anything but letters and digits, then `_API_KEY`: the
+`zai-coding-plan` provider's is `ZAI_CODING_PLAN_API_KEY`. The model extension finds keys named
+that way on its own.
 
 ## Working on it
 
