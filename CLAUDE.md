@@ -268,14 +268,27 @@ packages/
 │              inside its setup call, never on itself; one that doesn't goes in a preset as
 │              `extension_factory(factory, *args, **kwargs)`, called for each session built (in
 │              preset order), its arguments checked against the factory when the preset is made
-└── model-extension/  otter-model-extension  an extension: `model_extension(api_keys=None,
-               source=None)` registers `model provider model [protocol] [thinking]`, which builds the
-               model with model-catalog's catalog and the provider's key from an ApiKeys lookup
-               (`environment_api_keys()` by default; `given_api_keys(keys, fallback)` for keys in
-               config first), or through a whole `source` used as is, switches to it and
-               keeps the arguments as a `model_change` entry; `model` alone returns the current
-               switch (None: the host's model); at setup the last `model_change` is built again and
-               the session starts on it, and one that can't be built fails the build
+├── model-extension/  otter-model-extension  an extension: `model_extension(api_keys=None,
+│              source=None)` registers `model provider model [protocol] [thinking]`, which builds the
+│              model with model-catalog's catalog and the provider's key from an ApiKeys lookup
+│              (`environment_api_keys()` by default; `given_api_keys(keys, fallback)` for keys in
+│              config first), or through a whole `source` used as is, switches to it and
+│              keeps the arguments as a `model_change` entry; `model` alone returns the current
+│              switch (None: the host's model); at setup the last `model_change` is built again and
+│              the session starts on it, and one that can't be built fails the build
+└── bash-extension/  otter-bash-extension  an extension: `bash_extension(cwd, timeout=120,
+               max_output=30_000, env={}, inherit_env=False)` registers a `bash` tool: each call
+               runs `bash -c` as its own process in `cwd` (nothing carries between calls), in its
+               own process group, killed with everything it started on a timeout (the call's
+               `timeout`, else the extension's) or when the call is cancelled; what it leaves
+               running in the background is killed when it ends; output (stdout and stderr
+               together, UTF-8) is capped at `max_output` characters, keeping head and tail, and
+               read in chunks so memory stays bounded; a non-zero exit is a result, not an error
+               (is_error only for a timeout, bash not starting, or arguments that don't fit);
+               commands get PATH, HOME, LANG and TERM only (so not the agent's API keys), or
+               the whole environment with `inherit_env`, `env` laid over either; logs the command,
+               exit code and duration, never the output; a tool per session; NOT a sandbox:
+               commands run as the agent's user, and approval belongs in a `before_tool_call` hook
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
