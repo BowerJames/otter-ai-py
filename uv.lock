@@ -14,6 +14,7 @@ members = [
     "otter-anthropic-messages",
     "otter-bash-extension",
     "otter-chat-completions",
+    "otter-coding-agent",
     "otter-core",
     "otter-hooks",
     "otter-model-catalog",
@@ -744,6 +745,31 @@ dependencies = [
 requires-dist = [
     { name = "openai", specifier = ">=3.66,<4" },
     { name = "otter-core", editable = "packages/core" },
+]
+
+[[package]]
+name = "otter-coding-agent"
+version = "0.1.0"
+source = { editable = "packages/coding-agent" }
+dependencies = [
+    { name = "otter-agent-core" },
+    { name = "otter-agent-loop" },
+    { name = "otter-agent-session" },
+    { name = "otter-bash-extension" },
+    { name = "otter-core" },
+    { name = "otter-model-extension" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-agent-core", editable = "packages/agent-core" },
+    { name = "otter-agent-loop", editable = "packages/agent-loop" },
+    { name = "otter-agent-session", editable = "packages/agent-session" },
+    { name = "otter-bash-extension", editable = "packages/bash-extension" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-extension", editable = "packages/model-extension" },
+    { name = "pydantic", specifier = ">=2.11" },
 ]
 
 [[package]]

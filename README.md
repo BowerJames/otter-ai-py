@@ -23,6 +23,7 @@ composed in code or described in files.
 | `agent-session` | An agent-core agent recorded in a session store, extended by extensions |
 | `model-extension` | An extension with a `model` command that switches models through the catalog and keeps the switch |
 | `bash-extension` | An extension with a `bash` tool: one process per call, in a working directory, with a timeout and capped output |
+| `coding-agent` | A coding agent: an agent session with model switching and a bash tool, each replaceable, and no prompt of its own |
 
 Each package lives in `packages/<name>/` as distribution `otter-<name>` and module
 `otter_<name>`.

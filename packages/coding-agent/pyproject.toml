@@ -1,0 +1,27 @@
+[project]
+name = "otter-coding-agent"
+version = "0.1.0"
+description = "A coding agent: an agent session with model switching and a bash tool, each replaceable"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "otter-core",
+    "otter-agent-core",
+    "otter-agent-loop",
+    "otter-agent-session",
+    "otter-bash-extension",
+    "otter-model-extension",
+    "pydantic>=2.11",
+]
+
+[tool.uv.sources]
+otter-core = { workspace = true }
+otter-agent-core = { workspace = true }
+otter-agent-loop = { workspace = true }
+otter-agent-session = { workspace = true }
+otter-bash-extension = { workspace = true }
+otter-model-extension = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"

@@ -1,0 +1,193 @@
+import inspect
+import logging
+from collections.abc import AsyncGenerator, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import JsonValue, ValidationError
+
+from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition
+from otter_agent_session.interfaces import Extension, ExtensionCommandContext, ExtensionContext, SessionEntry
+from otter_agent_session.service import AgentSessionError
+from otter_bash_extension.service import BashExtensionError, bash_extension
+from otter_coding_agent.config import CodingPreset
+from otter_coding_agent.service import CodingAgentError, coding_agent
+from otter_model_extension.service import model_extension
+from otter_model_stream.conversation import AssistantMessage, TextBlock, ToolCallBlock
+from otter_model_stream.events import AssistantMessageEvent, StreamEvent
+
+
+class MemoryStore:
+    def __init__(self) -> None:
+        self.kept: list[SessionEntry] = []
+
+    async def entries(self) -> list[SessionEntry]:
+        return list(self.kept)
+
+    async def append(self, type: str, data: JsonValue) -> None:
+        self.kept.append(SessionEntry(type=type, data=data))
+
+
+class ScriptedModel:
+    """Plays its turns in order, keeping what each call was sent."""
+
+    def __init__(self, *turns: AssistantMessageEvent) -> None:
+        self.turns = list(turns)
+        self.system_messages: list[str | None] = []
+        self.tools: list[list[str]] = []
+        self.seen: list[list[ConversationMessage]] = []
+
+    async def __call__(
+        self,
+        *,
+        system_message: str | None,
+        messages: Sequence[ConversationMessage],
+        tools: Sequence[ToolDefinition] = (),
+    ) -> AsyncGenerator[StreamEvent]:
+        self.system_messages.append(system_message)
+        self.tools.append([tool.name for tool in tools])
+        self.seen.append(list(messages))
+        yield self.turns[len(self.seen) - 1]
+
+
+def bash_call(command: str) -> AssistantMessageEvent:
+    block = ToolCallBlock(type="tool_call", id="call-1", name="bash", arguments={"command": command})
+    message = AssistantMessage(role="assistant", content=[block])
+    return AssistantMessageEvent(message=message, reason="tool_calls", provider_reason="tool_use")
+
+
+def done() -> AssistantMessageEvent:
+    message = AssistantMessage(role="assistant", content=[TextBlock(type="text", text="Done.")])
+    return AssistantMessageEvent(message=message, reason="stop", provider_reason="end_turn")
+
+
+def tool_result(model: ScriptedModel) -> str:
+    """What the model was sent back from its bash call."""
+    last = model.seen[-1][-1]
+    assert last.role == "tool"
+    return str(last.content)
+
+
+def commands(name: str) -> Extension:
+    async def extension(api: ExtensionContext) -> None:
+        async def command(context: ExtensionCommandContext) -> str:
+            return name
+
+        api.register_command(name, command)
+
+    extension.__name__ = name
+    return extension
+
+
+class Source:
+    """A model source with one stand-in model."""
+
+    def __init__(self) -> None:
+        self.model_b = ScriptedModel()
+
+    def model(self, provider: str, model: str, protocol: Any = None, thinking: Any = None) -> Any:
+        if (provider, model) != ("zai", "b"):
+            raise LookupError(f"no model {provider}/{model}")
+        return self.model_b
+
+
+# --- defaults ---------------------------------------------------------------------------------
+
+
+async def test_by_default_the_model_extension_and_bash_come_first_with_an_empty_system_message(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    model = ScriptedModel(done())
+    with caplog.at_level(logging.INFO, logger="otter_agent_session"):
+        session = await coding_agent(model, MemoryStore(), tmp_path)
+    assert session.commands() == ["model"]
+    assert [message for message in caplog.messages if "registered" in message] == [
+        "extensions[0] (model_extension) registered command model",
+        "extensions[1] (bash_extension) registered tool bash",
+    ]
+
+    await session.prompt("Hello")
+    await session.wait_for_idle()
+    assert model.system_messages == [""]  # sent, and empty: no prompt of the agent's own
+    assert model.tools == [["bash"]]
+
+
+def test_runs_may_take_50_turns_by_default() -> None:
+    assert inspect.signature(coding_agent).parameters["limits"].default.max_turns == 50
+
+
+async def test_bash_commands_start_in_cwd(tmp_path: Path) -> None:
+    (tmp_path / "notes.txt").write_text("hi\n")
+    model = ScriptedModel(bash_call("pwd && ls"), done())
+    session = await coding_agent(model, MemoryStore(), tmp_path)
+    await session.prompt("Go")
+    await session.wait_for_idle()
+    assert tool_result(model) == f"{tmp_path.resolve()}\nnotes.txt\n\n[exit code 0]"
+
+
+@pytest.mark.parametrize("given", ["Only answer in French.", None])
+async def test_a_system_message_given_is_sent_as_given(tmp_path: Path, given: str | None) -> None:
+    model = ScriptedModel(done())
+    session = await coding_agent(model, MemoryStore(), tmp_path, system_message=given)
+    await session.prompt("Hello")
+    await session.wait_for_idle()
+    assert model.system_messages == [given]
+
+
+# --- the preset and extensions given ----------------------------------------------------------
+
+
+async def test_preset_bash_extension_replaces_the_default_bash(tmp_path: Path) -> None:
+    model = ScriptedModel(bash_call("echo $GREETING"), done())
+    mine = bash_extension(tmp_path, env={"GREETING": "hi"})
+    session = await coding_agent(model, MemoryStore(), tmp_path, preset=CodingPreset(bash_extension=mine))
+    await session.prompt("Go")
+    await session.wait_for_idle()
+    assert tool_result(model) == "hi\n\n[exit code 0]"
+
+
+async def test_preset_model_extension_replaces_the_default_model_extension(tmp_path: Path) -> None:
+    source = Source()
+    preset = CodingPreset(model_extension=model_extension(source=source))
+    session = await coding_agent(ScriptedModel(), MemoryStore(), tmp_path, preset=preset)
+    assert await session.command("model", "zai", "b") == {"provider": "zai", "model": "b", "protocol": None, "thinking": None}
+
+
+async def test_extensions_given_come_after_the_preset_s(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="otter_agent_session"):
+        session = await coding_agent(ScriptedModel(), MemoryStore(), tmp_path, [commands("mine")])
+    assert session.commands() == ["model", "mine"]
+    assert "extensions[2] (mine) registered command mine" in caplog.messages
+
+
+async def test_a_second_bash_extension_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(AgentSessionError) as raised:
+        await coding_agent(ScriptedModel(), MemoryStore(), tmp_path, [bash_extension(tmp_path)])
+    assert str(raised.value) == (
+        "extensions[2] (bash_extension): a tool named 'bash' is already registered by extensions[1] (bash_extension)"
+    )
+
+
+# --- what it refuses --------------------------------------------------------------------------
+
+
+def test_an_unknown_preset_slot_is_refused() -> None:
+    with pytest.raises(ValidationError, match="bash_extention"):
+        CodingPreset.model_validate({"bash_extention": bash_extension})
+
+
+async def test_a_slot_that_isn_t_an_extension_is_refused(tmp_path: Path) -> None:
+    preset = CodingPreset.model_validate({"bash_extension": "not an extension"})  # the slots aren't validated
+    with pytest.raises(CodingAgentError, match="^preset.bash_extension must be an extension, not str$"):
+        await coding_agent(ScriptedModel(), MemoryStore(), tmp_path, preset=preset)
+
+
+async def test_a_preset_that_isn_t_a_coding_preset_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(CodingAgentError, match="^preset must be a CodingPreset, not dict$"):
+        await coding_agent(ScriptedModel(), MemoryStore(), tmp_path, preset={})  # type: ignore[arg-type]  # the runtime guard
+
+
+async def test_a_cwd_that_doesn_t_exist_is_refused_by_the_default_bash(tmp_path: Path) -> None:
+    with pytest.raises(BashExtensionError, match="^cwd must be an existing directory: .*missing isn't$"):
+        await coding_agent(ScriptedModel(), MemoryStore(), tmp_path / "missing")

@@ -276,19 +276,27 @@ packages/
 │              keeps the arguments as a `model_change` entry; `model` alone returns the current
 │              switch (None: the host's model); at setup the last `model_change` is built again and
 │              the session starts on it, and one that can't be built fails the build
-└── bash-extension/  otter-bash-extension  an extension: `bash_extension(cwd, timeout=120,
-               max_output=30_000, env={}, inherit_env=False)` registers a `bash` tool: each call
-               runs `bash -c` as its own process in `cwd` (nothing carries between calls), in its
-               own process group, killed with everything it started on a timeout (the call's
-               `timeout`, else the extension's) or when the call is cancelled; what it leaves
-               running in the background is killed when it ends; output (stdout and stderr
-               together, UTF-8) is capped at `max_output` characters, keeping head and tail, and
-               read in chunks so memory stays bounded; a non-zero exit is a result, not an error
-               (is_error only for a timeout, bash not starting, or arguments that don't fit);
-               commands get PATH, HOME, LANG and TERM only (so not the agent's API keys), or
-               the whole environment with `inherit_env`, `env` laid over either; logs the command,
-               exit code and duration, never the output; a tool per session; NOT a sandbox:
-               commands run as the agent's user, and approval belongs in a `before_tool_call` hook
+├── bash-extension/  otter-bash-extension  an extension: `bash_extension(cwd, timeout=120,
+│              max_output=30_000, env={}, inherit_env=False)` registers a `bash` tool: each call
+│              runs `bash -c` as its own process in `cwd` (nothing carries between calls), in its
+│              own process group, killed with everything it started on a timeout (the call's
+│              `timeout`, else the extension's) or when the call is cancelled; what it leaves
+│              running in the background is killed when it ends; output (stdout and stderr
+│              together, UTF-8) is capped at `max_output` characters, keeping head and tail, and
+│              read in chunks so memory stays bounded; a non-zero exit is a result, not an error
+│              (is_error only for a timeout, bash not starting, or arguments that don't fit);
+│              commands get PATH, HOME, LANG and TERM only (so not the agent's API keys), or
+│              the whole environment with `inherit_env`, `env` laid over either; logs the command,
+│              exit code and duration, never the output; a tool per session; NOT a sandbox:
+│              commands run as the agent's user, and approval belongs in a `before_tool_call` hook
+└── coding-agent/  otter-coding-agent  `coding_agent(model, store, cwd, extensions=[],
+               system_message="", limits=Limits(max_turns=50), listeners=[],
+               preset=CodingPreset())`: agent_session with the model extension and
+               `bash_extension(cwd)` set up first, then the extensions given; no prompt of its own
+               (the system message defaults to "", sent as is; None sends none); `preset`
+               (config.py's CodingPreset: `model_extension`, `bash_extension`) replaces either with
+               one built by the caller, in the default's place; unknown slots are refused by the
+               model, a slot that isn't an extension by coding_agent
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 

@@ -62,6 +62,7 @@ root_packages = [
     "otter_agent_session",
     "otter_model_extension",
     "otter_bash_extension",
+    "otter_coding_agent",
 ]
 
 [[tool.importlinter.contracts]]
@@ -79,6 +80,7 @@ forbidden_modules = [
     "otter_agent_session",
     "otter_model_extension",
     "otter_bash_extension",
+    "otter_coding_agent",
 ]
 
 [[tool.importlinter.contracts]]
@@ -95,5 +97,6 @@ containers = [
     "otter_agent_session",
     "otter_model_extension",
     "otter_bash_extension",
+    "otter_coding_agent",
 ]
 layers = ["service", "config | (events) | (interfaces)", "(conversation)"]

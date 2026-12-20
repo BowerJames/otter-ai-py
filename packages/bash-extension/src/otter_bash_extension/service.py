@@ -141,7 +141,7 @@ class BashTool:
                 "together) and exit code. Each call is a new process: cd and export don't carry to the next "
                 "call, so chain commands with &&. Processes left running in the background are killed when the "
                 f"command ends. Long output keeps its first and last {self.max_output // 2:,} characters. "
-                f"A command running longer than its timeout ({self.timeout:g} seconds unless the call gives "
+                f"A command running longer than its timeout ({_seconds(self.timeout)} unless the call gives "
                 "timeout) is killed."
             ),
             parameters={

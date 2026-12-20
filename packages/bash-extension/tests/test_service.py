@@ -224,7 +224,9 @@ async def test_the_definition_tells_the_model_how_calls_work(tmp_path: Path) -> 
     definition = (await tool_in(tmp_path, timeout=60)).definition
     assert definition.name == "bash"
     assert definition.parameters is not None and definition.parameters["required"] == ["command"]
-    assert definition.description is not None and "60 seconds" in definition.description
+    assert definition.description is not None and "(60 seconds unless" in definition.description
+    one = (await tool_in(tmp_path, timeout=1)).definition.description
+    assert one is not None and "(1 second unless" in one
 
 
 async def test_logs_name_the_command_and_how_it_ended_never_the_output(
