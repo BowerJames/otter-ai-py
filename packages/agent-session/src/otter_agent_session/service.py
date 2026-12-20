@@ -44,6 +44,13 @@ the model changes only through a command an extension provides; the change isn't
 session built again on the store gets the model its host gives. A tool or handler that doesn't take a
 context first is refused when it is registered.
 
+A tool's or hook handler's run context and a command's context can `append_entry(type, data)`: an
+entry of the extension's own, logged at INFO naming the extension and where it acts from. The
+session's own types (OWN_TYPES), an empty type and data that isn't JSON are refused. Every append,
+the session's and the extensions', goes to the store one at a time in the order asked, so an
+extension's entry lands among the messages around it; rebuilding skips it. At setup one extension
+may `set_model(model)`: the session starts on it instead of the host's model.
+
 Custom messages: an extension registers one formatter per type at setup; then a command's agent,
 a tool's or hook handler's run context, or the session itself can `add_custom_message(custom_type,
 content)` (the ExtensionContext only registers, so it has none). Adding formats the
@@ -73,19 +80,20 @@ A component:
         system_message: Answer briefly.
 """
 
+import asyncio
 import inspect
 import logging
 import uuid
 import warnings
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from types import TracebackType
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, TypeVar, cast
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 from otter_agent_core.events import CustomMessageEvent, UserMessageEvent
 from otter_agent_core.interfaces import BEFORE_RUN, Listener
@@ -96,6 +104,7 @@ from otter_agent_loop.interfaces import BEFORE_TOOL_CALL, TOOL_RESULT, Model, To
 from otter_agent_session.conversation import (
     CUSTOM_MESSAGE,
     MESSAGE,
+    OWN_TYPES,
     SESSION,
     CustomMessageEntry,
     MessageEntry,
@@ -210,8 +219,10 @@ class AgentSession:
         formatters: Mapping[str, Formatter] | None = None,
         provided: Mapping[str, tuple[object, str]] | None = None,
         closers: Sequence[tuple[OnClose, str]] = (),
+        append: Callable[[str, JsonValue], Awaitable[None]] | None = None,
     ) -> None:
         self._core = core
+        self._append = append  # the store's append, one at a time, shared with the recorder
         self._store = _ReadOnlyStore(store)
         self._commands = dict(commands or {})  # name: (handler, the extension that registered it)
         self._formatters = dict(formatters or {})
@@ -296,6 +307,24 @@ class AgentSession:
         """Queue a custom message and return at once: it enters the conversation, without a model
         call, after what is queued before it."""
         self._add_custom_message(custom_type, content, by=None)
+
+    async def _append_entry(self, type: str, data: JsonValue, *, by: str, source: str) -> None:
+        """Append an extension's entry on behalf of `by` (its label), acting from `source` ("the
+        note tool"), which the log and errors name. agent-session's own types are refused."""
+        self._check_open()
+        refused = f"{by} can't append {f'{_a(type)} entry' if type else 'an entry'} from {source}"
+        if not type:
+            raise AgentSessionError(f"{refused}: its type is empty")
+        if type in OWN_TYPES:
+            raise AgentSessionError(f"{refused}: {type} entries are agent-session's own")
+        try:
+            entry = SessionEntry(type=type, data=data)
+        except ValidationError as exc:
+            raise AgentSessionError(f"{refused}: its data isn't JSON: {exc.errors()[0]['msg']}") from None
+        if self._append is None:
+            raise AgentSessionError(f"{refused}: the session was built without a store to append to")
+        await self._append(entry.type, entry.data)
+        logger.info("%s appended %s entry from %s", by, _a(type), source)
 
     async def _set_model(self, model: Model, *, by: str, source: str) -> None:
         """Switch agent-core's model on behalf of `by` (an extension's label), acting from `source`
@@ -407,9 +436,14 @@ class _CommandAgent:
 
 @dataclass(frozen=True)
 class _CommandContext:
-    """What a command handler is given first: the session it was called on."""
+    """What a command handler is given first: the session it was called on, and a way to append
+    the extension's own entries, logged naming the extension and the command."""
 
     agent: _CommandAgent
+
+    async def append_entry(self, type: str, data: JsonValue) -> None:
+        agent = self.agent
+        await agent._session._append_entry(type, data, by=agent._extension, source=f"the {agent._command} command")
 
 
 def _listing(names: list[str], nothing: str) -> str:
@@ -447,6 +481,7 @@ class _Registry:
         self.provided: dict[str, tuple[object, str]] = {}  # key name: (value, its extension)
         self.after_setup: list[tuple[AfterSetup, str]] = []
         self.closers: list[tuple[OnClose, str]] = []  # releases, in the order registered
+        self.model: tuple[Model, str] | None = None  # the starting model an extension set, and who
         self.session: AgentSession | None = None  # once built: where custom messages go
         self.open = True
 
@@ -540,6 +575,17 @@ class _ExtensionContext:
             return
         self._registry.system_message.append(text)
         logger.info("%s appended to the system message", self._extension)
+
+    def set_model(self, model: Model) -> None:
+        self._check_open()
+        if not callable(model):
+            raise AgentSessionError(f"{self._extension}: the starting model must be callable, not {type(model).__name__}")
+        if self._registry.model is not None:
+            raise AgentSessionError(
+                f"{self._extension} can't set the starting model: {self._registry.model[1]} has set it"
+            )
+        self._registry.model = (model, self._extension)
+        logger.info("%s set the starting model", self._extension)
 
     def register_formatter(self, custom_type: str, formatter: Formatter) -> None:
         self._check_open()
@@ -816,6 +862,9 @@ class _RunContext:
     def add_custom_message(self, custom_type: str, content: str) -> None:
         self._session._add_custom_message(custom_type, content, by=self._extension, source=self._source)
 
+    async def append_entry(self, type: str, data: JsonValue) -> None:
+        await self._session._append_entry(type, data, by=self._extension, source=self._source)
+
 
 class _HookContext(_RunContext):
     """A run context for one emit of a hook point."""
@@ -868,15 +917,28 @@ def _bus(registry: _Registry) -> HookBus | None:
     )
 
 
-def _recorder(store: SessionStore) -> Listener:
+class _Appender:
+    """The store's append, one at a time and in the order asked, for the session's own entries and
+    the extensions' alike, so a store never sees two appends at once."""
+
+    def __init__(self, store: SessionStore) -> None:
+        self._store = store
+        self._lock = asyncio.Lock()  # waiters acquire it in the order they asked
+
+    async def __call__(self, type: str, data: JsonValue) -> None:
+        async with self._lock:
+            await self._store.append(type, data)
+
+
+def _recorder(append: _Appender) -> Listener:
     async def record(event: BaseModel) -> None:
         if isinstance(event, UserMessageEvent | ToolMessageEvent):
-            await store.append(MESSAGE, MessageEntry(message=event.message).model_dump(mode="json"))
+            await append(MESSAGE, MessageEntry(message=event.message).model_dump(mode="json"))
         elif isinstance(event, AssistantMessageEvent) and event.message is not None:
-            await store.append(MESSAGE, MessageEntry(message=event.message).model_dump(mode="json"))
+            await append(MESSAGE, MessageEntry(message=event.message).model_dump(mode="json"))
         elif isinstance(event, CustomMessageEvent):
             custom = CustomMessageEntry(id=event.id, custom_type=event.custom_type, content=event.content)
-            await store.append(CUSTOM_MESSAGE, custom.model_dump(mode="json"))
+            await append(CUSTOM_MESSAGE, custom.model_dump(mode="json"))
 
     return record
 
@@ -927,24 +989,25 @@ async def agent_session(
     # Setup sees a new session's start, which is only written once setup has succeeded: a session
     # that fails to build leaves its store as it was.
     registry = await _set_up(extensions, _ReadOnlyStore(store, start))
+    append = _Appender(store)
     try:
         if start is not None:
-            await store.append(start.type, start.data)
+            await append(start.type, start.data)
             entries = [start]
         formatters = {custom_type: formatter for custom_type, (formatter, _) in registry.formatters.items()}
         core = agent_core(
-            model,
+            registry.model[0] if registry.model is not None else model,
             [tool.definition for tool, _ in registry.tools.values()],
             _ToolExecutor(registry),
             system_message=_system_message(system_message, registry.system_message),
             limits=limits,
             hooks=_bus(registry),
             messages=rebuild(entries, formatters),
-            listeners=[_recorder(store), *listeners],
+            listeners=[_recorder(append), *listeners],
         )
     except BaseException:  # the session won't be built: release what the extensions acquired
         await _close(registry.closers)
         raise
-    session = AgentSession(core, store, registry.commands, formatters, registry.provided, registry.closers)
+    session = AgentSession(core, store, registry.commands, formatters, registry.provided, registry.closers, append)
     registry.session = session
     return session

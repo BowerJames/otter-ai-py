@@ -21,6 +21,7 @@ composed in code or described in files.
 | `hooks` | A hook bus components emit hook points on |
 | `agent-core` | A persistent agent that keeps a conversation and runs prompts in the background |
 | `agent-session` | An agent-core agent recorded in a session store, extended by extensions |
+| `model-extension` | An extension with a `model` command that switches models through the catalog and keeps the switch |
 
 Each package lives in `packages/<name>/` as distribution `otter-<name>` and module
 `otter_<name>`.

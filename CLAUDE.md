@@ -217,40 +217,49 @@ packages/
 │              a RunFailed if a run raises, a PromptBlocked if `before_run` blocks a prompt, a
 │              ModelChanged on `set_model`, and a PromptsDropped for queued prompts that will never run (after an abort, a failure or
 │              a block)
-└── agent-session/  otter-agent-session  an agent-core agent whose conversation lives in a
-               session store: `agent_session` (async) rebuilds it from the store's append-only
-               entries (SessionStore in interfaces.py: each entry a `type` and JSON `data`, the store knowing
-               nothing of either) and appends each message as it is added; it reads only its own
-               three types (conversation.py) and skips the rest, so others' entries can sit among them;
-               its tools, hook handlers, commands, custom message formatters and additions to the
-               system message come from extensions (async callables it sets up in order on an
-               ExtensionContext: `register_tool` and `on(hook, handler)`, whose tools and handlers
-               take a run context first (RunContext: the conversation so far, `abort`, `prompt` and
-               `add_custom_message`, nothing that waits, as the run waits for them; a HookContext
-               also names its hook), then the arguments or payload,
-               `register_command(name, handler)`, `register_formatter(custom_type, formatter)`,
-               `append_system_message(text)`, fixed for the session's life, so a prompt cache
-               keeps it); the ExtensionContext only registers, during setup: acting at runtime
-               goes through each primitive's own context; every context (setup's, a run's, a
-               command's agent) and the session have `store`, the session's entries read-only
-               (ReadOnlySessionStore), so state kept as custom messages comes back on resume;
-               extensions build on each other through extension points: one provides an object
-               under a typed Key at setup (`api.provide(KEY, value)`), later ones `get(KEY)` it
-               and add to it, in list order, and `api.after_setup(callback)` runs once all are
-               set up (a provider fixes what was added there); tools, handlers, commands and the
-               session can `get(KEY)` at runtime; what an extension acquires it releases through
-               `api.on_close(callback)` or `await api.enter(cm)`, run last first by
-               `session.aclose()` (or `async with`) once the run has stopped, and by a failed
-               build; a session collected unclosed only warns (ResourceWarning); `session.command(name, *args, **kwargs)`
-               runs a command's handler at once with an ExtensionCommandContext (its `agent` is
-               the session, plus `set_model`, which the session itself lacks, so models change
-               only through a command an extension provides; the change isn't stored); a command's agent, a tool's or hook's run context, or the session can
-               `add_custom_message(custom_type, content)`: the store
-               keeps id, type and content, and the type's formatter (synchronous, pure) makes it
-               what the model sees, as text or CustomUserText, CustomAssistantText and
-               CustomToolCall parts (tool call ids come from the custom message's id), each time
-               the session is built; the model, extensions and system message are arguments each
-               time, never stored
+├── agent-session/  otter-agent-session  an agent-core agent whose conversation lives in a
+│              session store: `agent_session` (async) rebuilds it from the store's append-only
+│              entries (SessionStore in interfaces.py: each entry a `type` and JSON `data`, the store knowing
+│              nothing of either) and appends each message as it is added; it reads only its own
+│              three types (conversation.py) and skips the rest, so others' entries can sit among them;
+│              its tools, hook handlers, commands, custom message formatters and additions to the
+│              system message come from extensions (async callables it sets up in order on an
+│              ExtensionContext: `register_tool` and `on(hook, handler)`, whose tools and handlers
+│              take a run context first (RunContext: the conversation so far, `abort`, `prompt` and
+│              `add_custom_message`, nothing that waits, as the run waits for them; a HookContext
+│              also names its hook), then the arguments or payload,
+│              `register_command(name, handler)`, `register_formatter(custom_type, formatter)`,
+│              `append_system_message(text)`, fixed for the session's life, so a prompt cache
+│              keeps it); the ExtensionContext only registers, during setup: acting at runtime
+│              goes through each primitive's own context; every context (setup's, a run's, a
+│              command's agent) and the session have `store`, the session's entries read-only
+│              (ReadOnlySessionStore), so state kept as custom messages comes back on resume;
+│              extensions build on each other through extension points: one provides an object
+│              under a typed Key at setup (`api.provide(KEY, value)`), later ones `get(KEY)` it
+│              and add to it, in list order, and `api.after_setup(callback)` runs once all are
+│              set up (a provider fixes what was added there); tools, handlers, commands and the
+│              session can `get(KEY)` at runtime; what an extension acquires it releases through
+│              `api.on_close(callback)` or `await api.enter(cm)`, run last first by
+│              `session.aclose()` (or `async with`) once the run has stopped, and by a failed
+│              build; a session collected unclosed only warns (ResourceWarning); `session.command(name, *args, **kwargs)`
+│              runs a command's handler at once with an ExtensionCommandContext (its `agent` is
+│              the session, plus `set_model`, which the session itself lacks, so models change
+│              only through a command an extension provides; the change isn't stored); a command's agent, a tool's or hook's run context, or the session can
+│              `add_custom_message(custom_type, content)`: the store
+│              keeps id, type and content, and the type's formatter (synchronous, pure) makes it
+│              what the model sees, as text or CustomUserText, CustomAssistantText and
+│              CustomToolCall parts (tool call ids come from the custom message's id), each time
+│              the session is built; the model, extensions and system message are arguments each
+│              time, never stored; tools, hook handlers and commands can `append_entry(type, data)`
+│              of their own types (agent-session's three are refused), appended in the order asked
+│              among the messages, and one extension may `api.set_model(model)` at setup to start
+│              the session on it instead of the host's model
+└── model-extension/  otter-model-extension  an extension: `model_extension(source)` registers
+               `model provider model [protocol] [thinking]`, which builds the model through the
+               source (model-catalog's Catalog fits its ModelSource Protocol), switches to it and
+               keeps the arguments as a `model_change` entry; `model` alone returns the current
+               switch (None: the host's model); at setup the last `model_change` is built again and
+               the session starts on it, and one that can't be built fails the build
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 

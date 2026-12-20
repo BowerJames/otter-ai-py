@@ -16,6 +16,7 @@ members = [
     "otter-core",
     "otter-hooks",
     "otter-model-catalog",
+    "otter-model-extension",
     "otter-model-stream",
 ]
 
@@ -786,6 +787,29 @@ requires-dist = [
     { name = "otter-anthropic-messages", editable = "packages/anthropic-messages" },
     { name = "otter-chat-completions", editable = "packages/chat-completions" },
     { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "pydantic", specifier = ">=2.11" },
+]
+
+[[package]]
+name = "otter-model-extension"
+version = "0.1.0"
+source = { editable = "packages/model-extension" }
+dependencies = [
+    { name = "otter-agent-loop" },
+    { name = "otter-agent-session" },
+    { name = "otter-core" },
+    { name = "otter-model-catalog" },
+    { name = "otter-model-stream" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-agent-loop", editable = "packages/agent-loop" },
+    { name = "otter-agent-session", editable = "packages/agent-session" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-catalog", editable = "packages/model-catalog" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
     { name = "pydantic", specifier = ">=2.11" },
 ]

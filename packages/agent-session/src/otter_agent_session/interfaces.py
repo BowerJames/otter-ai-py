@@ -41,6 +41,16 @@ tool call an id made from the custom message's id, so a formatter can't produce 
 conversation. Formatters are synchronous and pure: they run when a message is added and again
 each time the session is rebuilt, and should make the same messages each time.
 
+Tools, hook handlers and commands can write their own entries to the session's store with
+`await context.append_entry(type, data)`: any type but agent-session's own (session, message,
+custom_message), and JSON data. Appends go to the store one at a time, in the order they were
+made, among the messages the session records; rebuilding skips them, so they never reach the
+model. An extension reads them back through `store`, at setup or at runtime.
+
+An extension can set the session's starting model at setup with `api.set_model(model)`, in place
+of the model the host gave agent_session; only one extension may. Once the session runs, a
+command's `context.agent.set_model(model)` switches it for the runs that start afterwards.
+
 A command is a name and an async handler whose first argument is an ExtensionCommandContext,
 followed by the command's own arguments. `await session.command(name, *args, **kwargs)` calls
 `handler(context, *args, **kwargs)` at once (it isn't queued like a prompt) and returns what the
@@ -252,6 +262,11 @@ class ExtensionCommandContext(Protocol):
         """The session the command was called on."""
         ...
 
+    async def append_entry(self, type: str, data: JsonValue) -> None:
+        """Append an entry to the session's store: any type but agent-session's own (session,
+        message, custom_message), and JSON data."""
+        ...
+
 
 class RunContext(Protocol):
     """What a tool or hook handler is given first: what it may do while the run waits for it."""
@@ -280,6 +295,11 @@ class RunContext(Protocol):
 
     def add_custom_message(self, custom_type: str, content: str) -> None:
         """Queue a custom message of a registered type; it enters once this run is over."""
+        ...
+
+    async def append_entry(self, type: str, data: JsonValue) -> None:
+        """Append an entry to the session's store: any type but agent-session's own (session,
+        message, custom_message), and JSON data. It lands among the run's messages."""
         ...
 
 
@@ -337,6 +357,10 @@ class ExtensionContext(Protocol):
     def append_system_message(self, text: str) -> None:
         """Add `text` to the end of the session's system message, after a blank line. Empty or blank
         text adds nothing."""
+        ...
+
+    def set_model(self, model: Model) -> None:
+        """Start the session on `model` instead of the host's. Only one extension may set it."""
         ...
 
     def register_formatter(self, custom_type: str, formatter: Formatter) -> None:

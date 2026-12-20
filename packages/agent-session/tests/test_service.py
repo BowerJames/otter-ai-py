@@ -2,6 +2,7 @@ import asyncio
 import gc
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
@@ -1836,3 +1837,153 @@ async def test_a_resumed_session_keeps_other_entries_and_appends_after_them() ->
     assert model.seen == [[user("Hi"), reply("Hello!"), user("Bye")]]
     assert [e.type for e in store.kept] == ["session", "message", "message", "bookmark", "message", "message"]
     assert store.kept[3] == OTHER
+
+
+# --- Extensions' own entries, and the starting model --------------------------------------------
+
+
+class NoteTool:
+    definition = ToolDefinition(name="note", parameters={"type": "object"})
+
+    async def __call__(self, context: RunContext, arguments: dict[str, JsonValue] | str) -> ToolOutput:
+        assert isinstance(arguments, dict)
+        await context.append_entry("note", {"text": arguments["text"]})
+        return ToolOutput(output="noted")
+
+
+def writer(name: str = "writes") -> Extension:
+    """An extension with a `write TYPE DATA` command that appends whatever it is given."""
+
+    async def write(context: ExtensionCommandContext, type: str, data: Any = None) -> None:
+        await context.append_entry(type, data)
+
+    async def extension(api: ExtensionContext) -> None:
+        api.register_command("write", write)
+
+    extension.__name__ = name
+    return extension
+
+
+async def test_tools_hook_handlers_and_commands_append_their_own_entries(caplog: pytest.LogCaptureFixture) -> None:
+    store = MemoryStore()
+    model = ScriptedModel([calls(("c1", "note", {"text": "first"})), answer("Done.")])
+
+    async def audit(context: HookContext, payload: Payload) -> None:
+        await context.append_entry("audit", {"tool": payload["name"]})
+
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(
+            model, store, [tools(NoteTool()), on_hooks(audit, "before_tool_call", name="audits"), writer()]
+        )
+        await agent.prompt("Take a note.")
+        await agent.wait_for_idle()
+        await agent.command("write", "bookmark", {"label": "after the note"})
+
+    assert [(entry.type, entry.data) for entry in store.kept if entry.type not in (SESSION, MESSAGE)] == [
+        ("audit", {"tool": "note"}),
+        ("note", {"text": "first"}),
+        ("bookmark", {"label": "after the note"}),
+    ]
+    assert [entry.type for entry in store.kept] == [
+        SESSION, MESSAGE, MESSAGE, "audit", "note", MESSAGE, MESSAGE, "bookmark"  # fmt: skip
+    ]
+    assert model.seen[1] == [user("Take a note."), calling(("c1", "note", {"text": "first"})), result("c1", "noted")]
+    appended = [record.getMessage() for record in caplog.records if "appended" in record.getMessage()]
+    assert appended == [
+        "extensions[1] (audits) appended an audit entry from a before_tool_call handler",
+        "extensions[0] (tools) appended a note entry from the note tool",
+        "extensions[2] (writes) appended a bookmark entry from the write command",
+    ]
+
+
+async def test_appends_reach_the_store_one_at_a_time_in_the_order_asked() -> None:
+    class SlowStore(MemoryStore):
+        async def append(self, type: str, data: JsonValue) -> None:
+            if type == "slow":
+                await asyncio.sleep(0.01)  # without ordering, "fast" would land first
+            await super().append(type, data)
+
+    store = SlowStore()
+
+    async def both(context: ExtensionCommandContext) -> None:
+        await asyncio.gather(context.append_entry("slow", 1), context.append_entry("fast", 2))
+
+    agent = await agent_session(ScriptedModel([]), store, [commands(both=both)])
+    await agent.command("both")
+
+    assert [entry.type for entry in store.kept] == [SESSION, "slow", "fast"]
+
+
+@pytest.mark.parametrize(
+    ("type", "data", "problem"),
+    [
+        (
+            "message",
+            {"message": {"role": "user", "content": "Not from the user."}},
+            "extensions[0] (writes) can't append a message entry from the write command: "
+            "message entries are agent-session's own",
+        ),
+        (SESSION, {}, "can't append a session entry from the write command: session entries are agent-session's own"),
+        (CUSTOM_MESSAGE, {}, "custom_message entries are agent-session's own"),
+        ("", 1, "extensions[0] (writes) can't append an entry from the write command: its type is empty"),
+        ("note", {"tags": {"a", "b"}}, "can't append a note entry from the write command: its data isn't JSON"),
+    ],
+)
+async def test_entries_an_extension_cant_append(type: str, data: Any, problem: str) -> None:
+    store = MemoryStore()
+    agent = await agent_session(ScriptedModel([]), store, [writer()])
+    with pytest.raises(AgentSessionError, match=re.escape(problem)):
+        await agent.command("write", type, data)
+    assert [entry.type for entry in store.kept] == [SESSION]  # nothing written
+
+
+def starts_with(model: Any, name: str = "starts_with") -> Extension:
+    """An extension that sets the session's starting model at setup."""
+
+    async def extension(api: ExtensionContext) -> None:
+        api.set_model(model)
+
+    extension.__name__ = name
+    return extension
+
+
+async def test_an_extension_can_set_the_starting_model(caplog: pytest.LogCaptureFixture) -> None:
+    host, chosen = ScriptedModel([]), ScriptedModel([answer("From B.")])
+    events: list[BaseModel] = []
+
+    async def listener(event: BaseModel) -> None:
+        events.append(event)
+
+    with caplog.at_level(logging.INFO, logger="otter_agent_session.service"):
+        agent = await agent_session(host, MemoryStore(), [starts_with(chosen)], listeners=[listener])
+    await agent.prompt("Hello?")
+    await agent.wait_for_idle()
+
+    assert host.seen == []
+    assert chosen.seen == [[user("Hello?")]]
+    assert ModelChanged() not in events  # set before agent-core is built
+    assert [record.getMessage() for record in caplog.records] == ["extensions[0] (starts_with) set the starting model"]
+
+
+async def test_only_one_extension_may_set_the_starting_model() -> None:
+    store = MemoryStore()
+    with pytest.raises(AgentSessionError) as raised:
+        await agent_session(ScriptedModel([]), store, [starts_with(ScriptedModel([])), starts_with(ScriptedModel([]), "again")])
+    assert str(raised.value) == (
+        "extensions[1] (again) can't set the starting model: extensions[0] (starts_with) has set it"
+    )
+    assert store.kept == []  # a session that fails to build leaves its store as it was
+
+
+async def test_the_starting_model_is_checked_and_only_set_during_setup() -> None:
+    with pytest.raises(AgentSessionError, match=r"^extensions\[0\] \(starts_with\): the starting model must be callable, not str$"):
+        await agent_session(ScriptedModel([]), MemoryStore(), [starts_with("not a model")])
+
+    kept: list[ExtensionContext] = []
+
+    async def keeps(api: ExtensionContext) -> None:
+        kept.append(api)
+
+    await agent_session(ScriptedModel([]), MemoryStore(), [keeps])
+    with pytest.raises(AgentSessionError, match="can only register while the session is being set up"):
+        kept[0].set_model(ScriptedModel([]))

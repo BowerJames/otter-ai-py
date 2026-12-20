@@ -22,7 +22,7 @@ from pydantic import Field
 from otter_core.config import BaseConfig
 from otter_model_stream.conversation import Message
 
-__all__ = ["CUSTOM_MESSAGE", "MESSAGE", "SESSION", "CustomMessageEntry", "MessageEntry", "SessionStart"]
+__all__ = ["CUSTOM_MESSAGE", "MESSAGE", "OWN_TYPES", "SESSION", "CustomMessageEntry", "MessageEntry", "SessionStart"]
 
 SESSION = "session"
 """The type of the entry a session starts with; its data is a SessionStart."""
@@ -32,6 +32,9 @@ MESSAGE = "message"
 
 CUSTOM_MESSAGE = "custom_message"
 """The type of a custom message's entry; its data is a CustomMessageEntry."""
+
+OWN_TYPES = (SESSION, MESSAGE, CUSTOM_MESSAGE)
+"""The entry types agent-session writes and reads; extensions may not append them."""
 
 
 class SessionStart(BaseConfig):
