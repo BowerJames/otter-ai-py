@@ -739,9 +739,18 @@ async def test_without_a_system_message_the_additions_are_the_whole_of_it() -> N
     assert model.system_messages == ["Always answer in French."]
 
 
-async def test_without_either_there_is_no_system_message() -> None:
+async def test_without_either_the_system_message_is_sent_empty() -> None:
     model = ScriptedModel([answer("11")])
     agent = await agent_session(model, MemoryStore())
+    await agent.prompt("What is 5 + 6?")
+    await agent.wait_for_idle()
+
+    assert model.system_messages == [""]
+
+
+async def test_a_system_message_of_none_sends_none() -> None:
+    model = ScriptedModel([answer("11")])
+    agent = await agent_session(model, MemoryStore(), system_message=None)
     await agent.prompt("What is 5 + 6?")
     await agent.wait_for_idle()
 
@@ -800,13 +809,14 @@ async def test_an_empty_addition_adds_nothing(text: str, caplog: pytest.LogCaptu
     )
 
 
-async def test_only_empty_additions_and_no_system_message_leave_none() -> None:
+@pytest.mark.parametrize("given", ["", None])
+async def test_only_empty_additions_leave_the_system_message_as_given(given: str | None) -> None:
     model = ScriptedModel([answer("11")])
-    agent = await agent_session(model, MemoryStore(), [appends("")])
+    agent = await agent_session(model, MemoryStore(), [appends("")], system_message=given)
     await agent.prompt("What is 5 + 6?")
     await agent.wait_for_idle()
 
-    assert model.system_messages == [None]
+    assert model.system_messages == [given]
 
 
 async def test_an_addition_that_isnt_text_is_refused() -> None:

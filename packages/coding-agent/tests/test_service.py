@@ -9,10 +9,11 @@ from pydantic import JsonValue, ValidationError
 
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition
 from otter_agent_session.interfaces import Extension, ExtensionCommandContext, ExtensionContext, SessionEntry
-from otter_agent_session.service import AgentSessionError
+from otter_agent_session import agent_session, with_extensions
+from otter_agent_session.service import AgentSession, AgentSessionError
 from otter_bash_extension.service import BashExtensionError, bash_extension
 from otter_coding_agent.config import CodingPreset
-from otter_coding_agent.service import CodingAgentError, coding_agent
+from otter_coding_agent.service import CodingAgentError, with_coding
 from otter_model_extension.service import model_extension
 from otter_model_stream.conversation import AssistantMessage, TextBlock, ToolCallBlock
 from otter_model_stream.events import AssistantMessageEvent, StreamEvent
@@ -95,12 +96,12 @@ class Source:
 # --- defaults ---------------------------------------------------------------------------------
 
 
-async def test_by_default_the_model_extension_and_bash_come_first_with_an_empty_system_message(
+async def test_the_model_extension_and_bash_come_first_and_the_rest_is_the_factory_s(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     model = ScriptedModel(done())
     with caplog.at_level(logging.INFO, logger="otter_agent_session"):
-        session = await coding_agent(model, MemoryStore(), tmp_path)
+        session = await with_coding(tmp_path)(agent_session)(model, MemoryStore())
     assert session.commands() == ["model"]
     assert [message for message in caplog.messages if "registered" in message] == [
         "extensions[0] (model_extension) registered command model",
@@ -109,30 +110,41 @@ async def test_by_default_the_model_extension_and_bash_come_first_with_an_empty_
 
     await session.prompt("Hello")
     await session.wait_for_idle()
-    assert model.system_messages == [""]  # sent, and empty: no prompt of the agent's own
+    assert model.system_messages == [""]  # agent_session's default: with_coding adds no prompt
     assert model.tools == [["bash"]]
 
 
-def test_runs_may_take_50_turns_by_default() -> None:
-    assert inspect.signature(coding_agent).parameters["limits"].default.max_turns == 50
+def test_the_decorated_factory_keeps_the_factory_s_signature(tmp_path: Path) -> None:
+    decorated = with_coding(tmp_path)(agent_session)
+    assert inspect.signature(decorated) == inspect.signature(agent_session)
+    assert decorated.__name__ == "agent_session"
 
 
 async def test_bash_commands_start_in_cwd(tmp_path: Path) -> None:
     (tmp_path / "notes.txt").write_text("hi\n")
     model = ScriptedModel(bash_call("pwd && ls"), done())
-    session = await coding_agent(model, MemoryStore(), tmp_path)
+    session = await with_coding(tmp_path)(agent_session)(model, MemoryStore())
     await session.prompt("Go")
     await session.wait_for_idle()
     assert tool_result(model) == f"{tmp_path.resolve()}\nnotes.txt\n\n[exit code 0]"
 
 
-@pytest.mark.parametrize("given", ["Only answer in French.", None])
-async def test_a_system_message_given_is_sent_as_given(tmp_path: Path, given: str | None) -> None:
+async def test_the_factory_s_other_arguments_pass_through(tmp_path: Path) -> None:
     model = ScriptedModel(done())
-    session = await coding_agent(model, MemoryStore(), tmp_path, system_message=given)
+    session = await with_coding(tmp_path)(agent_session)(model, MemoryStore(), system_message="Only French.")
     await session.prompt("Hello")
     await session.wait_for_idle()
-    assert model.system_messages == [given]
+    assert model.system_messages == ["Only French."]
+
+
+async def test_one_decorated_factory_builds_sessions_that_don_t_share_state(tmp_path: Path) -> None:
+    source = Source()
+    start = with_coding(tmp_path, CodingPreset(model_extension=model_extension(source=source)))(agent_session)
+    first = await start(ScriptedModel(), MemoryStore())
+    second = await start(ScriptedModel(), MemoryStore())
+    await first.command("model", "zai", "b")
+    assert await first.command("model") == {"provider": "zai", "model": "b", "protocol": None, "thinking": None}
+    assert await second.command("model") is None
 
 
 # --- the preset and extensions given ----------------------------------------------------------
@@ -141,35 +153,59 @@ async def test_a_system_message_given_is_sent_as_given(tmp_path: Path, given: st
 async def test_preset_bash_extension_replaces_the_default_bash(tmp_path: Path) -> None:
     model = ScriptedModel(bash_call("echo $GREETING"), done())
     mine = bash_extension(tmp_path, env={"GREETING": "hi"})
-    session = await coding_agent(model, MemoryStore(), tmp_path, preset=CodingPreset(bash_extension=mine))
+    session = await with_coding(tmp_path, CodingPreset(bash_extension=mine))(agent_session)(model, MemoryStore())
     await session.prompt("Go")
     await session.wait_for_idle()
     assert tool_result(model) == "hi\n\n[exit code 0]"
 
 
 async def test_preset_model_extension_replaces_the_default_model_extension(tmp_path: Path) -> None:
-    source = Source()
-    preset = CodingPreset(model_extension=model_extension(source=source))
-    session = await coding_agent(ScriptedModel(), MemoryStore(), tmp_path, preset=preset)
+    preset = CodingPreset(model_extension=model_extension(source=Source()))
+    session = await with_coding(tmp_path, preset)(agent_session)(ScriptedModel(), MemoryStore())
     assert await session.command("model", "zai", "b") == {"provider": "zai", "model": "b", "protocol": None, "thinking": None}
 
 
-async def test_extensions_given_come_after_the_preset_s(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    with caplog.at_level(logging.INFO, logger="otter_agent_session"):
-        session = await coding_agent(ScriptedModel(), MemoryStore(), tmp_path, [commands("mine")])
+async def test_extensions_given_come_after_with_coding_s(tmp_path: Path) -> None:
+    session = await with_coding(tmp_path)(agent_session)(ScriptedModel(), MemoryStore(), [commands("mine")])
     assert session.commands() == ["model", "mine"]
-    assert "extensions[2] (mine) registered command mine" in caplog.messages
+
+
+@pytest.mark.parametrize(
+    ("coding_outside", "expected"), [(True, ["audit", "model"]), (False, ["model", "audit"])]
+)
+async def test_stacked_the_decorator_nearest_the_function_comes_first(
+    tmp_path: Path, coding_outside: bool, expected: list[str]
+) -> None:
+    coding = with_coding(tmp_path)
+    audit = with_extensions(commands("audit"))
+    start = coding(audit(agent_session)) if coding_outside else audit(coding(agent_session))
+    session = await start(ScriptedModel(), MemoryStore())
+    assert session.commands() == expected
+
+
+async def test_it_decorates_a_function_of_its_own(tmp_path: Path) -> None:
+    @with_coding(tmp_path)
+    async def repo_agent(model: ScriptedModel, extensions: list[Extension] = []) -> AgentSession:  # noqa: B006
+        return await agent_session(model, MemoryStore(), extensions, system_message="Be brief.")
+
+    model = ScriptedModel(done())
+    session = await repo_agent(model)
+    await session.prompt("Hello")
+    await session.wait_for_idle()
+    assert session.commands() == ["model"]
+    assert model.system_messages == ["Be brief."]
+    assert model.tools == [["bash"]]
 
 
 async def test_a_second_bash_extension_is_refused(tmp_path: Path) -> None:
     with pytest.raises(AgentSessionError) as raised:
-        await coding_agent(ScriptedModel(), MemoryStore(), tmp_path, [bash_extension(tmp_path)])
+        await with_coding(tmp_path)(agent_session)(ScriptedModel(), MemoryStore(), [bash_extension(tmp_path)])
     assert str(raised.value) == (
         "extensions[2] (bash_extension): a tool named 'bash' is already registered by extensions[1] (bash_extension)"
     )
 
 
-# --- what it refuses --------------------------------------------------------------------------
+# --- what it refuses, when it's applied -------------------------------------------------------
 
 
 def test_an_unknown_preset_slot_is_refused() -> None:
@@ -177,17 +213,33 @@ def test_an_unknown_preset_slot_is_refused() -> None:
         CodingPreset.model_validate({"bash_extention": bash_extension})
 
 
-async def test_a_slot_that_isn_t_an_extension_is_refused(tmp_path: Path) -> None:
+def test_a_slot_that_isn_t_an_extension_is_refused(tmp_path: Path) -> None:
     preset = CodingPreset.model_validate({"bash_extension": "not an extension"})  # the slots aren't validated
-    with pytest.raises(CodingAgentError, match="^preset.bash_extension must be an extension, not str$"):
-        await coding_agent(ScriptedModel(), MemoryStore(), tmp_path, preset=preset)
+    with pytest.raises(CodingAgentError, match="^with_coding: preset.bash_extension must be an extension, not str$"):
+        with_coding(tmp_path, preset)
 
 
-async def test_a_preset_that_isn_t_a_coding_preset_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(CodingAgentError, match="^preset must be a CodingPreset, not dict$"):
-        await coding_agent(ScriptedModel(), MemoryStore(), tmp_path, preset={})  # type: ignore[arg-type]  # the runtime guard
+def test_a_preset_that_isn_t_a_coding_preset_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(CodingAgentError, match="^with_coding: preset must be a CodingPreset, not dict$"):
+        with_coding(tmp_path, {})  # type: ignore[arg-type]  # the runtime guard
 
 
-async def test_a_cwd_that_doesn_t_exist_is_refused_by_the_default_bash(tmp_path: Path) -> None:
+def test_a_cwd_that_doesn_t_exist_is_refused_by_the_default_bash(tmp_path: Path) -> None:
     with pytest.raises(BashExtensionError, match="^cwd must be an existing directory: .*missing isn't$"):
-        await coding_agent(ScriptedModel(), MemoryStore(), tmp_path / "missing")
+        with_coding(tmp_path / "missing")
+
+
+def test_a_function_that_isn_t_async_is_refused(tmp_path: Path) -> None:
+    def plain(model: object, extensions: list[Extension] = []) -> AgentSession:  # noqa: B006
+        raise AssertionError
+
+    with pytest.raises(CodingAgentError, match="^with_coding wraps an async function like agent_session; plain isn't one$"):
+        with_coding(tmp_path)(plain)  # type: ignore[type-var]  # the runtime guard
+
+
+async def test_a_function_without_an_extensions_parameter_is_refused(tmp_path: Path) -> None:
+    async def bare(model: object) -> AgentSession:
+        raise AssertionError
+
+    with pytest.raises(CodingAgentError, match="with an extensions parameter; bare has none$"):
+        with_coding(tmp_path)(bare)

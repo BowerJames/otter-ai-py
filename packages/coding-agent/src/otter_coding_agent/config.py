@@ -10,8 +10,8 @@ __all__ = ["CodingPreset"]
 
 
 class CodingPreset(BaseConfig):
-    """Replacements for coding_agent's preset extensions. A slot left out (None) keeps the default;
-    an unknown slot is refused. The slots take any value: coding_agent checks each is an extension
+    """Replacements for with_coding's preset extensions. A slot left out (None) keeps the default;
+    an unknown slot is refused. The slots take any value: with_coding checks each is an extension
     (Extension is a Protocol, which can't be checked here)."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, protected_namespaces=())

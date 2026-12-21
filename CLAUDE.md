@@ -257,7 +257,7 @@ packages/
 │              what the model sees, as text or CustomUserText, CustomAssistantText and
 │              CustomToolCall parts (tool call ids come from the custom message's id), each time
 │              the session is built; the model, extensions and system message are arguments each
-│              time, never stored; tools, hook handlers and commands can `append_entry(type, data)`
+│              time, never stored (the system message defaults to "", sent as is; None sends none); tools, hook handlers and commands can `append_entry(type, data)`
 │              of their own types (agent-session's three are refused), appended in the order asked
 │              among the messages, and one extension may `api.set_model(model)` at setup to start
 │              the session on it instead of the host's model; `with_extensions(*preset)` wraps a
@@ -289,14 +289,16 @@ packages/
 │              the whole environment with `inherit_env`, `env` laid over either; logs the command,
 │              exit code and duration, never the output; a tool per session; NOT a sandbox:
 │              commands run as the agent's user, and approval belongs in a `before_tool_call` hook
-└── coding-agent/  otter-coding-agent  `coding_agent(model, store, cwd, extensions=[],
-               system_message="", limits=Limits(max_turns=50), listeners=[],
-               preset=CodingPreset())`: agent_session with the model extension and
-               `bash_extension(cwd)` set up first, then the extensions given; no prompt of its own
-               (the system message defaults to "", sent as is; None sends none); `preset`
-               (config.py's CodingPreset: `model_extension`, `bash_extension`) replaces either with
-               one built by the caller, in the default's place; unknown slots are refused by the
-               model, a slot that isn't an extension by coding_agent
+└── coding-agent/  otter-coding-agent  `with_coding(cwd, preset=CodingPreset())`: a decorator
+               for any async function with agent_session's interface (an `extensions` parameter),
+               whose sessions set up the model extension and `bash_extension(cwd)` first, then the
+               extensions given; it is with_extensions with those two, so the result keeps the
+               function's signature, type and defaults, adds no prompt, and stacks like it (the
+               decorator nearest the function first); `preset` (config.py's CodingPreset:
+               `model_extension`, `bash_extension`) replaces either with one built by the caller;
+               `cwd` is fixed when it is applied (`with_coding(cwd)(agent_session)(model, store)`
+               for one known at run time); a missing cwd, a slot that isn't an extension, and a
+               function that isn't async or has no `extensions` are refused when applied
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 

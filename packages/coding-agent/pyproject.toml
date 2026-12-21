@@ -1,7 +1,7 @@
 [project]
 name = "otter-coding-agent"
 version = "0.1.0"
-description = "A coding agent: an agent session with model switching and a bash tool, each replaceable"
+description = "A coding agent preset: a decorator that gives a session factory model switching and a bash tool"
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [

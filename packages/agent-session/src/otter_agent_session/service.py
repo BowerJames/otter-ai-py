@@ -28,8 +28,8 @@ or command name already taken, a hook point the session doesn't emit, or a regis
 setup is over is an AgentSessionError naming the extension: `extensions[<position>] (<name>)`.
 The agent's system message is agent_session's `system_message` followed by the additions in
 order, a blank line between each; an empty (or blank) addition adds nothing. With no additions,
-`system_message` is sent exactly as given, an empty string included. Like the model, it is not
-stored. The session's hook bus
+`system_message` is sent exactly as given: by default "" (sent, and empty, so the model works from
+its own abilities), and None sends none. Like the model, it is not stored. The session's hook bus
 is otter-hooks' HookBus over the registered handlers; agent-core emits `before_run` on it and
 passes it on to agent-loop. Each handler is called with a HookContext and the payload, and each
 tool with a RunContext and the arguments. The model is offered the registered tools' definitions,
@@ -998,10 +998,10 @@ async def agent_session(
     system_message: Annotated[
         str | None,
         Field(
-            description="Instructions for the model, sent as given (even empty) unless extensions add to it; "
-            "None sends none."
+            description="Instructions for the model, sent as given (by default empty) unless extensions add "
+            "to it; None sends none."
         ),
-    ] = None,
+    ] = "",
     limits: Annotated[Limits, Field(description="What each run may use before it stops.")] = Limits(),
     listeners: Annotated[
         list[Listener], Field(description="Listener components: each receives every event, as it happens.")
