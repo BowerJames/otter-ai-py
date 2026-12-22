@@ -1,0 +1,19 @@
+[project]
+name = "otter-models-dev"
+version = "0.1.0"
+description = "A saved copy of the parts of models.dev we use, in its own shape: updated and read with jq"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "httpx2>=2.18",
+    "jq>=1.13",
+    "otter-core",
+    "pydantic>=2.11",
+]
+
+[tool.uv.sources]
+otter-core = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"

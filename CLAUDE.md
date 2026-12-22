@@ -25,6 +25,7 @@ uv run otter-dev rerun ID                            # run a recorded run again,
 uv run otter-dev root                    # print the local root directory and its source
 uv run otter-dev runs list               # run files, newest first (--scenario, --component, --status, --last N)
 uv run scripts/generate_catalog.py       # regenerate model-catalog's models/<id>.json from models.dev
+uv run scripts/update_models_dev.py      # update models-dev's shipped copy of models.dev
 uv run otter-dev runs clean --older-than 7d -y   # remove runs (--keep N, --status, --all, --dry-run)
 ```
 
@@ -207,6 +208,15 @@ packages/
 ├── model-catalog/  otter-model-catalog  models chosen by provider, model, protocol and thinking
 │              level (`catalog`, `model`): a protocol streamer built from shipped provider data, made
 │              neutral; the reference for package data (providers/ by hand, models/ generated)
+├── models-dev/  otter-models-dev  a saved copy of the parts of models.dev we use, in models.dev's own
+│              shape: `models_dev(path=<shipped copy>, source=<models.dev's api.json>)`; `query(jq)`
+│              reads the copy and returns its one result (null for what isn't there; callers
+│              validate it into types of their own), never using the network; `await update(jq)`
+│              replaces the copy with a part of the whole (things left out, nothing moved or
+│              changed, else refused and the copy left alone). Nothing of ours goes in it:
+│              corrections belong to whoever reads it. The shipped copy, models-dev.json, is written
+│              only by scripts/update_models_dev.py, whose KEPT says what to keep, as a change to
+│              commit; model-catalog doesn't use it yet
 ├── agent-loop/  otter-agent-loop  runs a Model, offered tool definitions, until it answers,
 │              sending every call to a ToolExecutor; owns the Model, ToolExecutor and HookBus
 │              interfaces (interfaces.py); no factory: `service.run` is the loop (`abort`: an

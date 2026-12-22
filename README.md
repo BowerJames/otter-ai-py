@@ -17,6 +17,7 @@ composed in code or described in files.
 | `anthropic-messages` | Streams Anthropic Messages API turns (thinking, prompt caching) |
 | `model-stream` | One neutral conversation and event shape over any protocol |
 | `model-catalog` | Models chosen by provider, model, protocol and thinking level |
+| `models-dev` | A saved copy of the parts of models.dev we use, updated and read with jq |
 | `agent-loop` | Runs a model with tools until it answers |
 | `hooks` | A hook bus components emit hook points on |
 | `agent-core` | A persistent agent that keeps a conversation and runs prompts in the background |
