@@ -15,7 +15,7 @@ WHOLE: dict[str, JsonValue] = {
     "openai": {
         "id": "openai",
         "models": {
-            "new": {"id": "new", "cost": {"input": 0.1}, "options": [{"type": "effort", "values": ["low", "high"]}]},
+            "new": {"id": "new", "tools": True, "cost": {"input": 0.1}, "options": [{"type": "effort", "on": True}]},
             "old": {"id": "old", "status": "deprecated"},
         },
     },
@@ -72,7 +72,9 @@ async def test_queries_merge_and_may_leave_out_models_and_fields(models: ModelsD
         (".openai.models", "models.dev has no new"),
         ("{opnai}", "models.dev has no opnai"),
         ("{openai: .zai}", "openai.id is not what models.dev has there"),
-        (".openai.models.new.options |= map(.values = [])", "openai.models.new.options is not what models.dev has there"),
+        (".openai.models.new.tools = 1", "openai.models.new.tools is not what models.dev has there"),
+        (".openai.models.new.options[0].on = 1", "openai.models.new.options is not what models.dev has there"),
+        (".openai.models.new.options = []", "openai.models.new.options is not what models.dev has there"),
         ("{}", "must give an object of providers by id, not {}"),
         (".openai.id", 'must give an object of providers by id, not "openai"'),
         ("{openai", "is not valid jq"),

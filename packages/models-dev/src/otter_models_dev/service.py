@@ -178,7 +178,16 @@ def _not_a_part(part: JsonValue, whole: JsonValue, at: str = "") -> str | None:
             if problem := _not_a_part(value, whole[key], path):
                 return problem
         return None
-    return None if part == whole else f"{at} is not what models.dev has there"
+    return None if _same(part, whole) else f"{at} is not what models.dev has there"
+
+
+def _same(one: JsonValue, other: JsonValue) -> bool:
+    """Whether two JSON values are equal; unlike Python's ==, true is not 1."""
+    if isinstance(one, dict) and isinstance(other, dict):
+        return one.keys() == other.keys() and all(_same(value, other[key]) for key, value in one.items())
+    if isinstance(one, list) and isinstance(other, list):
+        return len(one) == len(other) and all(map(_same, one, other))
+    return isinstance(one, bool) == isinstance(other, bool) and one == other
 
 
 def _shown(value: JsonValue) -> str:
