@@ -325,14 +325,12 @@ packages/
 │              time, never stored (the system message defaults to "", sent as is; None sends none); tools, hook handlers and commands can `append_entry(type, data)`
 │              of their own types (agent-session's three are refused), appended in the order asked
 │              among the messages, and one extension may `api.set_model(model)` at setup to start
-│              the session on it instead of the host's model; `with_extensions(*preset)` wraps a
-│              function with agent_session's interface (agent_session or another preset) into one
+│              the session on it instead of the host's model; `with_extensions(factory, extensions)`
+│              takes a function with agent_session's interface (agent_session or another preset) and returns one
 │              whose sessions get the preset's extensions before the ones given (stacked, the
 │              innermost first), keeping its signature for otter-dev; a preset's extensions are
 │              called for every session built from it, so an extension keeps per-session state
-│              inside its setup call, never on itself; one that doesn't goes in a preset as
-│              `extension_factory(factory, *args, **kwargs)`, called for each session built (in
-│              preset order), its arguments checked against the factory when the preset is made
+│              inside its setup call, never on itself
 ├── model-extension/  otter-model-extension  an extension: `model_extension(catalog,
 │              api_keys=None)` registers `model provider model protocol [thinking]`, which builds
 │              the model with the `catalog` it is given (interfaces.py's ModelCatalog, such as
@@ -357,16 +355,15 @@ packages/
 │              the whole environment with `inherit_env`, `env` laid over either; logs the command,
 │              exit code and duration, never the output; a tool per session; NOT a sandbox:
 │              commands run as the agent's user, and approval belongs in a `before_tool_call` hook
-└── coding-agent/  otter-coding-agent  `with_coding(cwd, preset=CodingPreset())`: a decorator
-               for any async function with agent_session's interface (an `extensions` parameter),
+└── coding-agent/  otter-coding-agent  `with_coding(factory, cwd, preset=CodingPreset())`: takes
+               any async function with agent_session's interface (an `extensions` parameter) and returns one
                whose sessions set up the model extension (over a catalog of zai-coding-plan and
                openai: the preset chooses a coding agent's providers) and `bash_extension(cwd)`
                first, then the extensions given; it is with_extensions with those two, so the result keeps the
                function's signature, type and defaults, adds no prompt, and stacks like it (the
-               decorator nearest the function first); `preset` (config.py's CodingPreset:
+               innermost first); `preset` (config.py's CodingPreset:
                `model_extension`, `bash_extension`) replaces either with one built by the caller;
-               `cwd` is fixed when it is applied (`with_coding(cwd)(agent_session)(model, store)`
-               for one known at run time); a missing cwd, a slot that isn't an extension, and a
+               `cwd` is fixed when it is applied; a missing cwd, a slot that isn't an extension, and a
                function that isn't async or has no `extensions` are refused when applied
 tests/         workspace contracts (tests/test_contracts.py)
 ```

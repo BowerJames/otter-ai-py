@@ -1,15 +1,16 @@
-"""A coding agent preset: a decorator that gives a session factory model switching and bash.
+"""A coding agent preset: gives a session factory model switching and bash.
 
-    start = with_coding(Path("/srv/repo"))(agent_session)
+    start = with_coding(agent_session, Path("/srv/repo"))
     session = await start(model, store)
 
-    @with_coding(Path("/srv/repo"))
-    async def repo_agent(model: Model, store: SessionStore, extensions: list[Extension] = []) -> AgentSession:
+    async def long_session(model: Model, store: SessionStore, extensions: list[Extension] = []) -> AgentSession:
         return await agent_session(model, store, extensions, limits=Limits(max_turns=50))
 
-`with_coding(cwd, preset)` wraps any async function with agent_session's interface (an
-`extensions` parameter is what it needs) so that its sessions set up two extensions first, before
-the ones given:
+    repo_agent = with_coding(long_session, Path("/srv/repo"))
+
+`with_coding(factory, cwd, preset)` takes any async function with agent_session's interface (an
+`extensions` parameter is what it needs) and returns one whose sessions set up two extensions
+first, before the ones given:
 
 - the model extension (otter_model_extension's `model_extension(catalog)`): the `model` command
   switches models, keys from the environment, and the session resumes on its last switch. The
@@ -21,17 +22,15 @@ the ones given:
 Everything else is the wrapped function's: its signature, its type and its defaults (agent_session
 sends an empty system message and allows 8 turns, so a factory for long tasks raises `limits`). It
 adds no prompt of its own. It is agent-session's `with_extensions` with these two, so it stacks
-like it: the extensions of the decorator nearest the function are set up first. Both extensions are made once, when
-it is applied, and keep their state per session, so a decorated factory can build any number.
+like it: the innermost preset's extensions are set up first. Both extensions are made once, when
+it is applied, and keep their state per session, so the result can build any number.
 
 Either extension can be replaced through `preset` (config.py's CodingPreset): one built with the
 extension's own factory and settings takes the default's place. A bash extension given in
 `extensions` as well is refused as a duplicate tool; replace it through the preset instead.
 
-`cwd` is fixed when the decorator is applied, so a directory known only at run time is applied
-then: `await with_coding(cwd)(agent_session)(model, store)`. A `cwd` that doesn't exist, a slot
-that isn't an extension, and a function that isn't async or has no `extensions` parameter are
-refused when it is applied.
+`cwd` is fixed when it is applied. A `cwd` that doesn't exist, a slot that isn't an extension, and
+a function that isn't async or has no `extensions` parameter are refused then.
 """
 
 import inspect
@@ -74,33 +73,34 @@ def _slot(preset: CodingPreset, name: str) -> Extension | None:
 
 
 def with_coding(
+    factory: Annotated[
+        SessionFactory,
+        Field(description="An async function with agent_session's interface: agent_session, or one wrapping it."),
+    ],
     cwd: Annotated[Path, Field(description="The directory bash commands start in; it must exist.")],
     preset: Annotated[
         CodingPreset, Field(description="Replacements for the preset extensions; each left out keeps the default.")
     ] = CodingPreset(),
-) -> Callable[[SessionFactory], SessionFactory]:
-    """A decorator: the wrapped factory's sessions set up the model extension and a bash tool in
-    `cwd` (or `preset`'s replacements) before the extensions given."""
+) -> SessionFactory:
+    """`factory` with the model extension and a bash tool in `cwd` (or `preset`'s replacements) set
+    up in every session it builds, before the extensions given."""
+    name = getattr(factory, "__name__", type(factory).__name__)
+    checked: object = factory  # iscoroutinefunction narrows what it checks, losing the type kept
+    if not inspect.iscoroutinefunction(checked):
+        raise CodingAgentError(f"with_coding wraps an async function like agent_session; {name} isn't one")
+    if "extensions" not in inspect.signature(factory).parameters:
+        raise CodingAgentError(
+            f"with_coding wraps an async function like agent_session, with an extensions parameter; {name} has none"
+        )
     given: object = preset  # the runtime guard
     if not isinstance(given, CodingPreset):
         raise CodingAgentError(f"with_coding: preset must be a CodingPreset, not {type(given).__name__}")
     models = _slot(preset, "model_extension")
     bash = _slot(preset, "bash_extension")
-    extensions = [
-        models if models is not None else model_extension(catalog(_providers())),
-        bash if bash is not None else bash_extension(cwd),
-    ]
-
-    def decorate(factory: SessionFactory) -> SessionFactory:
-        name = getattr(factory, "__name__", type(factory).__name__)
-        checked: object = factory  # iscoroutinefunction narrows what it checks, losing the type kept
-        if not inspect.iscoroutinefunction(checked):
-            raise CodingAgentError(f"with_coding wraps an async function like agent_session; {name} isn't one")
-        if "extensions" not in inspect.signature(factory).parameters:
-            raise CodingAgentError(
-                f"with_coding wraps an async function like agent_session, with an extensions parameter; "
-                f"{name} has none"
-            )
-        return with_extensions(*extensions)(factory)
-
-    return decorate
+    return with_extensions(
+        factory,
+        [
+            models if models is not None else model_extension(catalog(_providers())),
+            bash if bash is not None else bash_extension(cwd),
+        ],
+    )
