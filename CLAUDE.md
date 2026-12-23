@@ -228,6 +228,14 @@ packages/
 │              level became is logged; overrides are the streamer's arguments applied last (objects
 │              merged; base_url allowed; model and api_key refused; an override of the thinking
 │              argument replaces the level's)
+├── openai/    otter-openai   OpenAI as a provider, in the same shape: `openai()` gives one whose
+│              `models()` lists OpenAI's current chat models (from models-dev's copy) and whose
+│              `model(...)` builds one over chat-completions only (no Responses package yet); models
+│              that can't chat (embedding, image) and deprecated ones are refused; no token limit is
+│              set (reasoning counts against it); thinking maps to the nearest reasoning_effort
+│              (none -> the lowest effort for a model that can't turn thinking off, nothing for a
+│              model that doesn't reason). Each provider keeps its types and knowledge to itself:
+│              providers share no code and don't import each other
 ├── agent-loop/  otter-agent-loop  runs a Model, offered tool definitions, until it answers,
 │              sending every call to a ToolExecutor; owns the Model, ToolExecutor and HookBus
 │              interfaces (interfaces.py); no factory: `service.run` is the loop (`abort`: an

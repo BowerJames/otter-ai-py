@@ -1,0 +1,23 @@
+[project]
+name = "otter-openai"
+version = "0.1.0"
+description = "OpenAI as a provider: its current chat models over chat-completions"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "otter-core",
+    "otter-model-stream",
+    "otter-chat-completions",
+    "otter-models-dev",
+    "pydantic>=2.11",
+]
+
+[tool.uv.sources]
+otter-core = { workspace = true }
+otter-model-stream = { workspace = true }
+otter-chat-completions = { workspace = true }
+otter-models-dev = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"

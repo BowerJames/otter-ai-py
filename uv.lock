@@ -21,6 +21,7 @@ members = [
     "otter-model-extension",
     "otter-model-stream",
     "otter-models-dev",
+    "otter-openai",
     "otter-zai-coding-plan",
 ]
 
@@ -944,6 +945,27 @@ requires-dist = [
     { name = "httpx2", specifier = ">=2.18" },
     { name = "jq", specifier = ">=1.13" },
     { name = "otter-core", editable = "packages/core" },
+    { name = "pydantic", specifier = ">=2.11" },
+]
+
+[[package]]
+name = "otter-openai"
+version = "0.1.0"
+source = { editable = "packages/openai" }
+dependencies = [
+    { name = "otter-chat-completions" },
+    { name = "otter-core" },
+    { name = "otter-model-stream" },
+    { name = "otter-models-dev" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-chat-completions", editable = "packages/chat-completions" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "otter-models-dev", editable = "packages/models-dev" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
 
