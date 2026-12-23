@@ -13,10 +13,11 @@ import sys
 from otter_core.errors import OtterError
 from otter_models_dev.config import SHIPPED, SOURCE_URL
 from otter_models_dev.service import models_dev
+from otter_zai_coding_plan.config import MODELS_DEV_QUERY as ZAI_CODING_PLAN
 
 KEPT = [
     "{openai}",
-    '{"zai-coding-plan"}',
+    ZAI_CODING_PLAN,
 ]
 """What to keep, each a jq program giving a part of models.dev; the parts are merged. When a
 provider has a package of its own, that package says what it needs and is imported here."""

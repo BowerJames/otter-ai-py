@@ -18,6 +18,7 @@ composed in code or described in files.
 | `model-stream` | One neutral conversation and event shape over any protocol |
 | `model-catalog` | Models chosen by provider, model, protocol and thinking level |
 | `models-dev` | A saved copy of the parts of models.dev we use, updated and read with jq |
+| `zai-coding-plan` | Z.ai's GLM Coding Plan as a provider: its models over chat-completions or anthropic-messages |
 | `agent-loop` | Runs a model with tools until it answers |
 | `hooks` | A hook bus components emit hook points on |
 | `agent-core` | A persistent agent that keeps a conversation and runs prompts in the background |

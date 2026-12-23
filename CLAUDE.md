@@ -215,8 +215,19 @@ packages/
 │              replaces the copy with a part of the whole (things left out, nothing moved or
 │              changed, else refused and the copy left alone). Nothing of ours goes in it:
 │              corrections belong to whoever reads it. The shipped copy, models-dev.json, is written
-│              only by scripts/update_models_dev.py, whose KEPT says what to keep, as a change to
-│              commit; model-catalog doesn't use it yet
+│              only by scripts/update_models_dev.py, whose KEPT says what to keep (each provider
+│              package that reads it gives its own query), as a change to commit; model-catalog
+│              doesn't use it yet
+├── zai-coding-plan/  otter-zai-coding-plan  Z.ai's GLM Coding Plan as a provider: `zai_coding_plan()`
+│              gives one whose `models()` lists the plan's models (from models-dev's copy) and whose
+│              `model(model, *, protocol, api_key, thinking=None, overrides={})` gives a neutral
+│              model through that protocol's streamer with Z.ai's endpoint and settings; the protocol
+│              is required, the key comes with each call (no environment read, no secret held);
+│              thinking levels map to the nearest reasoning_effort (chat-completions) or to thinking
+│              on/off with a budget kept below the max_tokens sent (anthropic-messages), and what a
+│              level became is logged; overrides are the streamer's arguments applied last (objects
+│              merged; base_url allowed; model and api_key refused; an override of the thinking
+│              argument replaces the level's)
 ├── agent-loop/  otter-agent-loop  runs a Model, offered tool definitions, until it answers,
 │              sending every call to a ToolExecutor; owns the Model, ToolExecutor and HookBus
 │              interfaces (interfaces.py); no factory: `service.run` is the loop (`abort`: an

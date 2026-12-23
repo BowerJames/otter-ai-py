@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -21,6 +21,7 @@ members = [
     "otter-model-extension",
     "otter-model-stream",
     "otter-models-dev",
+    "otter-zai-coding-plan",
 ]
 
 [manifest.dependency-groups]
@@ -943,6 +944,29 @@ requires-dist = [
     { name = "httpx2", specifier = ">=2.18" },
     { name = "jq", specifier = ">=1.13" },
     { name = "otter-core", editable = "packages/core" },
+    { name = "pydantic", specifier = ">=2.11" },
+]
+
+[[package]]
+name = "otter-zai-coding-plan"
+version = "0.1.0"
+source = { editable = "packages/zai-coding-plan" }
+dependencies = [
+    { name = "otter-anthropic-messages" },
+    { name = "otter-chat-completions" },
+    { name = "otter-core" },
+    { name = "otter-model-stream" },
+    { name = "otter-models-dev" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-anthropic-messages", editable = "packages/anthropic-messages" },
+    { name = "otter-chat-completions", editable = "packages/chat-completions" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "otter-models-dev", editable = "packages/models-dev" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
 
