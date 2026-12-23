@@ -3,13 +3,19 @@
     session = await agent_session(model, store, [model_extension(catalog([zai_coding_plan(), openai()]))])
     await session.command("model", "zai-coding-plan", "glm-5.4", "anthropic-messages", "low")
     await session.command("model")   # which model the session is on: the last switch, or None
+    await session.command("thinking", "high")   # the same model at another thinking level
+    await session.command("thinking")   # the level the session is on, or None
 
-- `model provider model protocol [thinking]` builds the model, switches the session to it with
+- `model provider model protocol thinking` builds the model, switches the session to it with
   `set_model` (for the runs that start afterwards; a run in progress keeps its model), and keeps
   the switch as a `model_change` entry: the arguments (config.py's ModelChange), never the model.
   It returns that data. If the model can't be built, the command fails and nothing changes.
 - `model` with no arguments returns the session's current switch, or None while the session is on
   the model its host gave, which the extension can't name.
+- `thinking level` is `model` again with the current switch's provider, model and protocol and this
+  level: it builds, switches, keeps a whole `model_change` entry and returns its data in the same
+  way. While the session is on its host's model there is no switch to change, so it is refused.
+- `thinking` with no arguments returns the current switch's level, or None on the host's model.
 - At setup the extension reads the store: if it has `model_change` entries, the last one is built
   again and the session starts on it (`set_model` at setup) instead of the host's model. One that
   can't be built, or doesn't fit, fails the build, naming the entry: the session never quietly
@@ -172,7 +178,7 @@ def model_extension(
         Field(description="Where providers' API keys come from (see given_api_keys); None: the environment."),
     ] = None,
 ) -> Extension:
-    """An extension that registers the `model` command and starts the session on its last switch."""
+    """An extension that registers the `model` and `thinking` commands and starts the session on its last switch."""
     given: object = catalog  # the runtime guard: a Protocol isn't checked when the config is
     if not (callable(getattr(given, "provider", None)) and callable(getattr(given, "model", None))):
         raise ModelExtensionError(
@@ -213,25 +219,9 @@ def model_extension(
             api.set_model(built)
             logger.info("starting on %s, from entries[%d]", name, position)
 
-        async def model(
-            context: ExtensionCommandContext,
-            provider: str | None = None,
-            model: str | None = None,
-            protocol: str | None = None,
-            thinking: ThinkingLevel | None = None,
-        ) -> dict[str, JsonValue] | None:
+        async def switch(context: ExtensionCommandContext, change: ModelChange) -> dict[str, JsonValue]:
+            """Build the model `change` names, move the session to it, and keep the switch."""
             nonlocal current
-            if provider is None and model is None and protocol is None and thinking is None:
-                return current.model_dump(mode="json") if current is not None else None
-            if provider is None or model is None or protocol is None:
-                raise ModelExtensionError(
-                    "the model command takes a provider, a model and a protocol (then a thinking level, if any), "
-                    "or nothing to say which model the session is on"
-                )
-            try:
-                change = ModelChange(provider=provider, model=model, protocol=protocol, thinking=thinking)
-            except ValidationError as exc:
-                raise _fit("the model command's arguments don't fit", exc) from None
             built = await build(change)
             await context.agent.set_model(built)
             data = change.model_dump(mode="json")
@@ -239,6 +229,41 @@ def model_extension(
             current = change
             return data
 
+        async def model(
+            context: ExtensionCommandContext,
+            provider: str | None = None,
+            model: str | None = None,
+            protocol: str | None = None,
+            thinking: ThinkingLevel | None = None,
+        ) -> dict[str, JsonValue] | None:
+            if provider is None and model is None and protocol is None and thinking is None:
+                return current.model_dump(mode="json") if current is not None else None
+            if provider is None or model is None or protocol is None or thinking is None:
+                raise ModelExtensionError(
+                    "the model command takes a provider, a model, a protocol and a thinking level, "
+                    "or nothing to say which model the session is on"
+                )
+            try:
+                change = ModelChange(provider=provider, model=model, protocol=protocol, thinking=thinking)
+            except ValidationError as exc:
+                raise _fit("the model command's arguments don't fit", exc) from None
+            return await switch(context, change)
+
+        async def thinking(context: ExtensionCommandContext, level: ThinkingLevel | None = None) -> JsonValue:
+            if level is None:
+                return current.thinking if current is not None else None
+            if current is None:
+                raise ModelExtensionError(
+                    "the thinking command changes the level of a model chosen with the model command, and the "
+                    "session is on the model its host gave: choose one with the model command first"
+                )
+            try:
+                change = ModelChange.model_validate({**current.model_dump(), "thinking": level})
+            except ValidationError as exc:
+                raise _fit("the thinking command's level doesn't fit", exc) from None
+            return await switch(context, change)
+
         api.register_command("model", model)
+        api.register_command("thinking", thinking)
 
     return model_extension

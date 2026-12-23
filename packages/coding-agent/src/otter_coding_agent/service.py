@@ -13,7 +13,7 @@
 first, before the ones given:
 
 - the model extension (otter_model_extension's `model_extension(catalog)`): the `model` command
-  switches models, keys from the environment, and the session resumes on its last switch. The
+  switches models and `thinking` the thinking level, keys from the environment, and the session resumes on its last switch. The
   preset chooses the providers a coding agent offers: its catalog has zai-coding-plan's and
   openai's;
 - the bash extension (otter_bash_extension's `bash_extension(cwd)`): a `bash` tool whose commands

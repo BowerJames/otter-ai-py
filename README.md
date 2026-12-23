@@ -25,7 +25,7 @@ composed in code or described in files.
 | `hooks` | A hook bus components emit hook points on |
 | `agent-core` | A persistent agent that keeps a conversation and runs prompts in the background |
 | `agent-session` | An agent-core agent recorded in a session store, extended by extensions |
-| `model-extension` | An extension with a `model` command that switches models through the catalog it is given and keeps the switch |
+| `model-extension` | An extension with a `model` command that switches models through the catalog it is given, a `thinking` command that changes the thinking level, and keeps each switch |
 | `bash-extension` | An extension with a `bash` tool: one process per call, in a working directory, with a timeout and capped output |
 | `coding-agent` | `with_coding(factory, cwd)`: gives a session factory model switching (over zai-coding-plan and openai) and a bash tool, each replaceable, and no prompt of its own |
 

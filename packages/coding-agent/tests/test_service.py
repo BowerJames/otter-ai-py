@@ -113,9 +113,10 @@ async def test_the_model_extension_and_bash_come_first_and_the_rest_is_the_facto
     model = ScriptedModel(done())
     with caplog.at_level(logging.INFO, logger="otter_agent_session"):
         session = await with_coding(agent_session, tmp_path)(model, MemoryStore())
-    assert session.commands() == ["model"]
+    assert session.commands() == ["model", "thinking"]
     assert [message for message in caplog.messages if "registered" in message] == [
         "extensions[0] (model_extension) registered command model",
+        "extensions[0] (model_extension) registered command thinking",
         "extensions[1] (bash_extension) registered tool bash",
     ]
 
@@ -133,11 +134,11 @@ async def test_the_default_model_extension_offers_zai_coding_plan_and_openai(
     session = await with_coding(agent_session, tmp_path)(ScriptedModel(), MemoryStore())
     # a provider the catalog has gets as far as its key; one it doesn't is refused before that
     with pytest.raises(ModelExtensionError, match="^no API key for zai-coding-plan: set ZAI_CODING_PLAN_API_KEY$"):
-        await session.command("model", "zai-coding-plan", "glm-5.4", "chat-completions")
+        await session.command("model", "zai-coding-plan", "glm-5.4", "chat-completions", "low")
     with pytest.raises(ModelExtensionError, match="^no API key for openai: set OPENAI_API_KEY$"):
-        await session.command("model", "openai", "gpt-6-luna", "chat-completions")
+        await session.command("model", "openai", "gpt-6-luna", "chat-completions", "low")
     with pytest.raises(CatalogError, match="^the catalog has no provider 'anthropic'"):
-        await session.command("model", "anthropic", "claude-opus-5-5", "anthropic-messages")
+        await session.command("model", "anthropic", "claude-opus-5-5", "anthropic-messages", "low")
 
 
 def test_the_result_keeps_the_factory_s_signature(tmp_path: Path) -> None:
@@ -167,8 +168,8 @@ async def test_one_result_builds_sessions_that_don_t_share_state(tmp_path: Path)
     start = with_coding(agent_session, tmp_path, CodingPreset(model_extension=scripted_models()))
     first = await start(ScriptedModel(), MemoryStore())
     second = await start(ScriptedModel(), MemoryStore())
-    await first.command("model", "zai", "b", "chat-completions")
-    assert await first.command("model") == {"provider": "zai", "model": "b", "protocol": "chat-completions", "thinking": None}
+    await first.command("model", "zai", "b", "chat-completions", "low")
+    assert await first.command("model") == {"provider": "zai", "model": "b", "protocol": "chat-completions", "thinking": "low"}
     assert await second.command("model") is None
 
 
@@ -187,21 +188,21 @@ async def test_preset_bash_extension_replaces_the_default_bash(tmp_path: Path) -
 async def test_preset_model_extension_replaces_the_default_model_extension(tmp_path: Path) -> None:
     preset = CodingPreset(model_extension=scripted_models())
     session = await with_coding(agent_session, tmp_path, preset)(ScriptedModel(), MemoryStore())
-    assert await session.command("model", "zai", "b", "chat-completions") == {
+    assert await session.command("model", "zai", "b", "chat-completions", "low") == {
         "provider": "zai",
         "model": "b",
         "protocol": "chat-completions",
-        "thinking": None,
+        "thinking": "low",
     }
 
 
 async def test_extensions_given_come_after_with_coding_s(tmp_path: Path) -> None:
     session = await with_coding(agent_session, tmp_path)(ScriptedModel(), MemoryStore(), [commands("mine")])
-    assert session.commands() == ["model", "mine"]
+    assert session.commands() == ["model", "thinking", "mine"]
 
 
 @pytest.mark.parametrize(
-    ("coding_outside", "expected"), [(True, ["audit", "model"]), (False, ["model", "audit"])]
+    ("coding_outside", "expected"), [(True, ["audit", "model", "thinking"]), (False, ["model", "thinking", "audit"])]
 )
 async def test_stacked_the_innermost_preset_comes_first(
     tmp_path: Path, coding_outside: bool, expected: list[str]
@@ -222,7 +223,7 @@ async def test_it_wraps_a_function_of_the_caller_s_own(tmp_path: Path) -> None:
     session = await with_coding(brief, tmp_path)(model)
     await session.prompt("Hello")
     await session.wait_for_idle()
-    assert session.commands() == ["model"]
+    assert session.commands() == ["model", "thinking"]
     assert model.system_messages == ["Be brief."]
     assert model.tools == [["bash"]]
 

@@ -1,5 +1,5 @@
-"""The package's input contract: what a switch names, as the `model` command takes it and as its
-`model_change` entry keeps it."""
+"""The package's input contract: what a switch names, as the `model` command takes it (`thinking`
+changes its level) and as its `model_change` entry keeps it."""
 
 from typing import Annotated
 
@@ -20,4 +20,4 @@ class ModelChange(BaseConfig):
     provider: Annotated[str, Field(min_length=1, description="Provider id, e.g. zai-coding-plan.")]
     model: Annotated[str, Field(min_length=1, description="Model id, e.g. glm-5.4.")]
     protocol: str = Field(description="The protocol, which the provider must speak.")
-    thinking: ThinkingLevel | None = Field(default=None, description="The thinking level; None sends no thinking settings.")
+    thinking: ThinkingLevel = Field(description="The thinking level, which the provider maps to the nearest the model has.")

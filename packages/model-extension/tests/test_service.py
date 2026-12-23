@@ -101,7 +101,7 @@ def zai_extension(provider: ScriptedProvider) -> Any:
     return model_extension(catalog([provider]), KEYS)
 
 
-def change(model: str, protocol: str = "chat-completions", thinking: str | None = None) -> SessionEntry:
+def change(model: str, protocol: str = "chat-completions", thinking: str | None = "low") -> SessionEntry:
     return SessionEntry(type=MODEL_CHANGE, data={"provider": "zai", "model": model, "protocol": protocol, "thinking": thinking})
 
 
@@ -148,24 +148,24 @@ async def test_the_command_without_arguments_says_which_model_the_session_is_on(
     session = await agent_session(a, MemoryStore(), [zai_extension(source)])
 
     assert await session.command("model") is None  # the host's model, which it can't name
-    await session.command("model", "zai", "b", "chat-completions")
-    assert await session.command("model") == {"provider": "zai", "model": "b", "protocol": "chat-completions", "thinking": None}
-    assert source.asked == [("zai", "b", "chat-completions", None)]  # nothing built to answer
+    await session.command("model", "zai", "b", "chat-completions", "low")
+    assert await session.command("model") == {"provider": "zai", "model": "b", "protocol": "chat-completions", "thinking": "low"}
+    assert source.asked == [("zai", "b", "chat-completions", "low")]  # nothing built to answer
 
 
 async def test_a_resumed_session_starts_on_its_last_switch() -> None:
     a, b, c = ScriptedModel(), ScriptedModel(), ScriptedModel(["From C."])
     source = ScriptedProvider("zai", a=a, b=b, c=c)
-    store = MemoryStore([*started(user("Hello?"), said("From A.")), change("b", "anthropic-messages", "low"), change("c")])
+    store = MemoryStore([*started(user("Hello?"), said("From A.")), change("b", "anthropic-messages", "high"), change("c")])
 
     session = await agent_session(a, store, [zai_extension(source)])
     await session.prompt("And now?")
     await session.wait_for_idle()
 
-    assert source.asked == [("zai", "c", "chat-completions", None)]  # only the last switch is built
+    assert source.asked == [("zai", "c", "chat-completions", "low")]  # only the last switch is built
     assert a.seen == b.seen == []
     assert c.seen == [[user("Hello?"), said("From A."), user("And now?")]]
-    assert await session.command("model") == {"provider": "zai", "model": "c", "protocol": "chat-completions", "thinking": None}
+    assert await session.command("model") == {"provider": "zai", "model": "c", "protocol": "chat-completions", "thinking": "low"}
 
 
 async def test_a_new_session_starts_on_the_host_s_model() -> None:
@@ -194,6 +194,11 @@ async def test_a_new_session_starts_on_the_host_s_model() -> None:
             "extensions[0] (model_extension) failed: ModelExtensionError: entries[3]: a model_change entry's data "
             "doesn't fit: protocol: Field required",
         ),
+        (  # one from before the thinking level was required
+            change("a", thinking=None),
+            "extensions[0] (model_extension) failed: ModelExtensionError: entries[3]: a model_change entry's data "
+            "doesn't fit: thinking: Input should be 'none', 'minimal', 'low', 'medium', 'high', 'xhigh' or 'max'",
+        ),
     ],
 )
 async def test_a_stored_switch_that_cant_be_rebuilt_fails_the_build(entry: SessionEntry, problem: str) -> None:
@@ -208,11 +213,11 @@ async def test_a_stored_switch_that_cant_be_rebuilt_fails_the_build(entry: Sessi
 @pytest.mark.parametrize(
     ("args", "raised", "problem"),
     [
-        (("zai",), ModelExtensionError, "the model command takes a provider, a model and a protocol .then a thinking level, if any., or nothing"),
-        (("zai", "b"), ModelExtensionError, "the model command takes a provider, a model and a protocol"),
-        (("zai", "b", "carrier-pigeon"), ValueError, "zai speaks chat-completions or anthropic-messages, not 'carrier-pigeon'"),
+        (("zai",), ModelExtensionError, "the model command takes a provider, a model, a protocol and a thinking level, or nothing"),
+        (("zai", "b", "chat-completions"), ModelExtensionError, "the model command takes a provider, a model, a protocol and a thinking level"),
+        (("zai", "b", "carrier-pigeon", "low"), ValueError, "zai speaks chat-completions or anthropic-messages, not 'carrier-pigeon'"),
         (("zai", "b", "chat-completions", "lots"), ModelExtensionError, "the model command's arguments don't fit: thinking: Input should be"),
-        (("zai", "nope", "chat-completions"), LookupError, "no model zai/nope"),
+        (("zai", "nope", "chat-completions", "low"), LookupError, "no model zai/nope"),
     ],
 )
 async def test_a_switch_that_fails_changes_nothing(args: tuple[Any, ...], raised: type[Exception], problem: str) -> None:
@@ -226,6 +231,63 @@ async def test_a_switch_that_fails_changes_nothing(args: tuple[Any, ...], raised
     assert len(a.seen) == 1
     assert await session.command("model") is None
     assert all(entry.type != MODEL_CHANGE for entry in store.kept)
+
+
+# --- the thinking command --------------------------------------------------------------------
+
+
+async def test_thinking_changes_only_the_level_and_keeps_the_switch() -> None:
+    a, b = ScriptedModel(), ScriptedModel(["From B."])
+    source, store = ScriptedProvider("zai", b=b), MemoryStore()
+    session = await agent_session(a, store, [zai_extension(source)])
+    await session.command("model", "zai", "b", "anthropic-messages", "low")
+
+    switch = {"provider": "zai", "model": "b", "protocol": "anthropic-messages", "thinking": "high"}
+    assert await session.command("thinking", "high") == switch
+    assert await session.command("thinking") == "high"
+    assert await session.command("model") == switch
+    assert source.asked == [("zai", "b", "anthropic-messages", "low"), ("zai", "b", "anthropic-messages", "high")]
+    assert [entry.data for entry in store.kept if entry.type == MODEL_CHANGE] == [{**switch, "thinking": "low"}, switch]
+
+    await session.prompt("Hello?")
+    await session.wait_for_idle()
+    assert b.seen == [[user("Hello?")]]
+
+
+async def test_thinking_changes_the_level_of_a_resumed_switch() -> None:
+    source = ScriptedProvider("zai", b=ScriptedModel())
+    store = MemoryStore([*started(), change("b", "anthropic-messages", "low")])
+    session = await agent_session(ScriptedModel(), store, [zai_extension(source)])
+    assert await session.command("thinking") == "low"
+    await session.command("thinking", "none")
+    assert source.asked[-1] == ("zai", "b", "anthropic-messages", "none")
+
+    resumed = await agent_session(ScriptedModel(), store, [zai_extension(source)])
+    assert await resumed.command("thinking") == "none"
+
+
+async def test_thinking_on_the_host_s_model_is_refused() -> None:
+    source, store = ScriptedProvider("zai"), MemoryStore()
+    session = await agent_session(ScriptedModel(), store, [zai_extension(source)])
+    assert await session.command("thinking") is None
+    with pytest.raises(ModelExtensionError, match="on the model its host gave: choose one with the model command first$"):
+        await session.command("thinking", "high")
+    assert source.asked == []
+    assert [entry.type for entry in store.kept] == [SESSION]
+
+
+async def test_a_thinking_change_that_fails_changes_nothing() -> None:
+    source, store = ScriptedProvider("zai", b=ScriptedModel()), MemoryStore()
+    session = await agent_session(ScriptedModel(), store, [zai_extension(source)])
+    await session.command("model", "zai", "b", "chat-completions", "low")
+
+    with pytest.raises(ModelExtensionError, match="^the thinking command's level doesn't fit: thinking: Input should be"):
+        await session.command("thinking", "lots")
+    del source.scripted["b"]  # now it can't be built
+    with pytest.raises(LookupError, match="^no model zai/b$"):
+        await session.command("thinking", "high")
+    assert await session.command("thinking") == "low"
+    assert [entry.type for entry in store.kept] == [SESSION, MODEL_CHANGE]
 
 
 # --- API keys --------------------------------------------------------------------------------
@@ -272,9 +334,9 @@ async def test_with_no_arguments_keys_come_from_the_environment_and_are_never_lo
 ) -> None:
     monkeypatch.setenv(VARIABLE, "stand-in-env-key")
     with caplog.at_level(logging.DEBUG):
-        returned, store = await switch(model_extension(two()), ZAI, "glm-5.4", "chat-completions")
+        returned, store = await switch(model_extension(two()), ZAI, "glm-5.4", "chat-completions", "low")
 
-    assert returned == {"provider": ZAI, "model": "glm-5.4", "protocol": "chat-completions", "thinking": None}
+    assert returned == {"provider": ZAI, "model": "glm-5.4", "protocol": "chat-completions", "thinking": "low"}
     assert [entry.type for entry in store.kept] == [SESSION, MODEL_CHANGE]
     assert f"API key for {ZAI} from {VARIABLE}" in caplog.messages
     assert "stand-in-env-key" not in caplog.text
@@ -287,7 +349,7 @@ async def test_an_unset_or_empty_variable_is_no_key(monkeypatch: pytest.MonkeyPa
     else:
         monkeypatch.setenv(VARIABLE, value)
     with pytest.raises(ModelExtensionError, match=f"^no API key for {ZAI}: set {VARIABLE}$"):
-        await switch(model_extension(two()), ZAI, "glm-5.4", "chat-completions")
+        await switch(model_extension(two()), ZAI, "glm-5.4", "chat-completions", "low")
 
 
 async def test_given_keys_come_first_then_the_fallback(
@@ -296,17 +358,17 @@ async def test_given_keys_come_first_then_the_fallback(
     monkeypatch.setenv(VARIABLE, "stand-in-env-key")
     fallback = Recording()
     with caplog.at_level(logging.INFO):
-        await switch(model_extension(two(), given_api_keys({ZAI: SecretStr("given")}, fallback)), ZAI, "glm-5.4", "chat-completions")
+        await switch(model_extension(two(), given_api_keys({ZAI: SecretStr("given")}, fallback)), ZAI, "glm-5.4", "chat-completions", "low")
     assert fallback.asked == []  # never asked: the given key was there
     assert f"API key for {ZAI} from the given keys" in caplog.messages
 
     caplog.clear()
     with caplog.at_level(logging.INFO):
-        await switch(model_extension(two(), given_api_keys({}, environment_api_keys())), ZAI, "glm-5.4", "chat-completions")
+        await switch(model_extension(two(), given_api_keys({}, environment_api_keys())), ZAI, "glm-5.4", "chat-completions", "low")
     assert f"API key for {ZAI} from {VARIABLE}" in caplog.messages
 
     empty = Recording(zai_coding_plan="from-the-fallback")
-    await switch(model_extension(two(), given_api_keys({ZAI: SecretStr("")}, empty)), ZAI, "glm-5.4", "chat-completions")
+    await switch(model_extension(two(), given_api_keys({ZAI: SecretStr("")}, empty)), ZAI, "glm-5.4", "chat-completions", "low")
     assert empty.asked == [ZAI]  # an empty given key is no key
 
 
@@ -325,7 +387,7 @@ async def test_a_missing_key_says_how_to_give_one(
     store = MemoryStore()
     session = await agent_session(ScriptedModel(), store, [model_extension(two(), given_api_keys({}, fallback))])
     with pytest.raises(ModelExtensionError) as raised:
-        await session.command("model", ZAI, "glm-5.4", "chat-completions")
+        await session.command("model", ZAI, "glm-5.4", "chat-completions", "low")
     assert str(raised.value) == problem
     assert await session.command("model") is None
     assert [entry.type for entry in store.kept] == [SESSION]
@@ -335,9 +397,9 @@ async def test_a_key_is_looked_up_only_for_the_provider_built_each_time_it_is_bu
     keys = Recording(zai_coding_plan="k")
     store = MemoryStore()
     session = await agent_session(ScriptedModel(), store, [model_extension(two(), keys)])
-    await session.command("model", ZAI, "glm-5.4", "chat-completions")
+    await session.command("model", ZAI, "glm-5.4", "chat-completions", "low")
     await session.command("model")  # nothing built
-    await session.command("model", ZAI, "glm-5.3", "anthropic-messages")
+    await session.command("model", ZAI, "glm-5.3", "anthropic-messages", "low")
     assert keys.asked == [ZAI, ZAI]
 
 
@@ -346,7 +408,7 @@ async def test_a_provider_the_catalog_doesn_t_have_is_refused_before_any_key_is_
     store = MemoryStore()
     session = await agent_session(ScriptedModel(), store, [model_extension(two(), keys)])
     with pytest.raises(CatalogError) as raised:
-        await session.command("model", "openia", "gpt-6-luna", "chat-completions")
+        await session.command("model", "openia", "gpt-6-luna", "chat-completions", "low")
     assert str(raised.value) == "the catalog has no provider 'openia'; did you mean 'openai'? It has zai-coding-plan and openai"
     assert keys.asked == []
     assert [entry.type for entry in store.kept] == [SESSION]
@@ -356,9 +418,9 @@ async def test_the_catalog_s_providers_are_the_only_ones_offered() -> None:
     keys = Recording(zai_coding_plan="k", openai="k")
     only = catalog([ScriptedProvider(ZAI, **{"glm-5.4": ScriptedModel()})])
     session = await agent_session(ScriptedModel(), MemoryStore(), [model_extension(only, keys)])
-    await session.command("model", ZAI, "glm-5.4", "anthropic-messages")
+    await session.command("model", ZAI, "glm-5.4", "anthropic-messages", "low")
     with pytest.raises(CatalogError, match="^the catalog has no provider 'openai'; it has zai-coding-plan$"):
-        await session.command("model", "openai", "gpt-6-luna", "chat-completions")
+        await session.command("model", "openai", "gpt-6-luna", "chat-completions", "low")
     assert keys.asked == [ZAI]
 
 
@@ -368,7 +430,7 @@ async def test_a_lookup_that_fails_fails_the_switch() -> None:
             raise RuntimeError("the vault can't be reached")
 
     with pytest.raises(ModelExtensionError) as raised:
-        await switch(model_extension(two(), Vault()), ZAI, "glm-5.4", "chat-completions")
+        await switch(model_extension(two(), Vault()), ZAI, "glm-5.4", "chat-completions", "low")
     assert str(raised.value) == f"the API key lookup failed for {ZAI}: RuntimeError: the vault can't be reached"
 
 

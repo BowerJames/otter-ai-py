@@ -332,15 +332,17 @@ packages/
 │              called for every session built from it, so an extension keeps per-session state
 │              inside its setup call, never on itself
 ├── model-extension/  otter-model-extension  an extension: `model_extension(catalog,
-│              api_keys=None)` registers `model provider model protocol [thinking]`, which builds
+│              api_keys=None)` registers `model provider model protocol thinking`, which builds
 │              the model with the `catalog` it is given (interfaces.py's ModelCatalog, such as
 │              model-catalog's `catalog(providers)`: whoever composes the agent chooses the
 │              providers, and the extension imports no provider package; an unknown provider is
 │              refused before any key is looked up) and the provider's key from an ApiKeys lookup
 │              (`environment_api_keys()` by default; `given_api_keys(keys, fallback)` for keys in
 │              config first), switches to it and keeps the arguments as a `model_change` entry; `model` alone returns the current
-│              switch (None: the host's model); at setup the last `model_change` is built again and
-│              the session starts on it, and one that can't be built, or has no protocol, fails the
+│              switch (None: the host's model); `thinking level` switches to the same provider, model and
+│              protocol at another level, kept as a whole `model_change` (refused on the host's model, which
+│              it can't name), and `thinking` alone returns the current level; at setup the last `model_change` is built again and
+│              the session starts on it, and one that can't be built, or has no protocol or level, fails the
 │              build
 ├── bash-extension/  otter-bash-extension  an extension: `bash_extension(cwd, timeout=120,
 │              max_output=30_000, env={}, inherit_env=False)` registers a `bash` tool: each call
