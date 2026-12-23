@@ -4,7 +4,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from otter_model_stream.config import Tool, check_conversation
-from otter_model_stream.conversation import AssistantMessage, Message
+from otter_model_stream.conversation import AssistantMessage, Message, ReasoningBlock
 
 CALL = {"type": "tool_call", "id": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}
 MESSAGES = TypeAdapter(list[Message])
@@ -45,6 +45,13 @@ def test_an_unanswered_call_in_the_last_message_is_allowed() -> None:
     check([{"role": "user", "content": "q"}, {"role": "assistant", "content": [CALL]}])
 
 
-def test_signed_reasoning_must_name_its_protocol() -> None:
-    with pytest.raises(ValidationError, match="must say which protocol produced it"):
-        AssistantMessage.model_validate({"role": "assistant", "content": [{"type": "reasoning", "text": "t", "signature": "s"}]})
+@pytest.mark.parametrize("opaque", [{"signature": "s"}, {"id": "rs_1"}, {"encrypted": "e"}])
+def test_opaque_reasoning_must_name_its_origin(opaque: dict[str, str]) -> None:
+    with pytest.raises(ValidationError, match="must say where it came from"):
+        AssistantMessage.model_validate({"role": "assistant", "content": [{"type": "reasoning", "text": "t", **opaque}]})
+
+
+def test_plain_reasoning_needs_no_origin() -> None:
+    message = AssistantMessage.model_validate({"role": "assistant", "content": [{"type": "reasoning", "text": "t"}]})
+    [block] = message.blocks()
+    assert isinstance(block, ReasoningBlock) and not block.opaque()

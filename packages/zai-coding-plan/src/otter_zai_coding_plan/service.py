@@ -4,14 +4,22 @@
     zai.models()                                            # the plan's models
     model = zai.model("glm-5.4", protocol="chat-completions", api_key=key, thinking="low")
 
-`model()` gives a neutral model (model-stream's NeutralStreamer) through the protocol package's
-streamer, with what this package knows of Z.ai: each endpoint, its settings, and how a thinking
-level is sent over each protocol. The protocol is always the caller's choice; the key comes with
-each call, so the provider reads no environment and holds no secret. `overrides` are the
-streamer's own arguments, applied last over Z.ai's settings, objects merged key by key; they may
-change `base_url` (a proxy, a test server), never the model or the key, which are model()'s own.
-An override of the thinking argument itself (`reasoning_effort`, `thinking`) replaces what the
-level would send rather than merging into it.
+`model()` gives a model (model-stream's Model) built from the protocol package's parts, with what
+this package knows of Z.ai: each endpoint, its client options and request settings, how a thinking
+level is sent over each protocol, and where Z.ai departs from the protocol's standard. The
+protocol is always the caller's choice; the key comes with each call, so the provider reads no
+environment and holds no secret.
+
+`overrides` are request fields, applied last over Z.ai's settings, objects merged key by key; they
+can't set the model or the key, which are model()'s own. An override of the thinking field itself
+(`reasoning_effort`, `thinking`) replaces what the level would send rather than merging into it.
+The endpoints are the provider's own: `zai_coding_plan(base_urls=...)` points a protocol elsewhere
+(a proxy, a test server).
+
+Where Z.ai departs from chat-completions: it streams reasoning in `reasoning_content`, a field the
+standard doesn't have, and wants it back on the assistant message there (ZAI_CHAT). Over
+anthropic-messages it speaks the standard. Reasoning a model produces is tagged with the origin
+`zai-coding-plan/<protocol>`, so signed thinking goes back only where it came from.
 
 The models come from models-dev's shipped copy of models.dev (config.py's MODELS_DEV_QUERY),
 read when the provider is made; nothing is read from the network.
@@ -32,27 +40,29 @@ import copy
 import difflib
 import logging
 from collections.abc import Mapping
-from typing import Final
+from typing import Annotated, Final
 
-from pydantic import JsonValue, SecretStr, ValidationError
+from pydantic import Field, HttpUrl, JsonValue, SecretStr, ValidationError
 
-from otter_anthropic_messages.service import anthropic_messages_streamer
-from otter_chat_completions.service import chat_completions_streamer
+from otter_anthropic_messages import service as anthropic_messages
+from otter_chat_completions import service as chat_completions
+from otter_chat_completions.config import ChatDialect
 from otter_core.errors import OtterError
-from otter_model_stream.conversation import Protocol
-from otter_model_stream.service import NeutralStreamer, neutral_streamer
+from otter_model_stream.service import Model
 from otter_models_dev.service import ModelsDev, models_dev
 from otter_zai_coding_plan.config import (
     MODELS_DEV_QUERY,
+    PROTOCOLS,
     PROVIDER_ID,
     THINKING_LEVELS,
     ModelSummary,
+    Protocol,
     ThinkingLevel,
     ZaiData,
     ZaiModel,
 )
 
-__all__ = ["ZaiCodingPlan", "ZaiCodingPlanError", "zai_coding_plan"]
+__all__ = ["ZAI_CHAT", "ZaiCodingPlan", "ZaiCodingPlanError", "zai_coding_plan"]
 
 logger = logging.getLogger(__name__)
 
@@ -61,26 +71,23 @@ JsonObject = dict[str, JsonValue]
 ANTHROPIC_BASE_URL = "https://api.z.ai/api/anthropic"
 """Z.ai's Anthropic-compatible endpoint; models.dev lists only the OpenAI-compatible one."""
 
-PROTOCOLS: Final[tuple[Protocol, ...]] = ("chat-completions", "anthropic-messages")
-"""What Z.ai speaks: its own list, not every protocol model-stream knows."""
+TIMEOUT: Final = 120.0
+MAX_RETRIES: Final = 2
+"""How the SDK client talks to Z.ai, for either protocol: seconds per request, and retries."""
 
 SETTINGS: Final[dict[Protocol, JsonObject]] = {
     "chat-completions": {
-        "timeout": 120,
-        "max_retries": 2,
         "max_tokens": 4096,
         "stream_options": {"include_usage": True},
-        "extra_body": {"tool_stream": True},  # stream tool-call arguments as they are generated
+        "tool_stream": True,  # stream tool-call arguments as they are generated
     },
     "anthropic-messages": {
-        "timeout": 120,
-        "max_retries": 2,
         "max_tokens": 4096,
         # Automatic caching of the growing conversation; Z.ai honours only 1h entries (checked live).
         "cache_control": {"type": "ephemeral", "ttl": "1h"},
     },
 }
-"""Z.ai's settings for each protocol: the streamer's arguments, by their own names."""
+"""Z.ai's request settings for each protocol, sent on every call."""
 
 BUDGETS: Final[dict[ThinkingLevel, int]] = {
     "minimal": 1024,
@@ -92,7 +99,20 @@ BUDGETS: Final[dict[ThinkingLevel, int]] = {
 }
 """The token budget each level turns thinking on with over anthropic-messages."""
 
-RESERVED = ("api_key", "model")
+RESERVED = ("api_key", "model", "base_url")
+
+
+def _read_reasoning(delta: JsonObject) -> str | None:
+    text = delta.get("reasoning_content")
+    return text if isinstance(text, str) and text else None
+
+
+def _write_reasoning(text: str) -> JsonObject:
+    return {"reasoning_content": text}
+
+
+ZAI_CHAT: Final = ChatDialect(read_reasoning=_read_reasoning, write_reasoning=_write_reasoning)
+"""Where Z.ai departs from chat-completions: reasoning in `reasoning_content`, both ways."""
 
 
 class ZaiCodingPlanError(OtterError):
@@ -100,12 +120,13 @@ class ZaiCodingPlanError(OtterError):
 
 
 class ZaiCodingPlan:
-    """The plan's models, made into neutral models. Built by zai_coding_plan."""
+    """The plan's models, made into models. Built by zai_coding_plan."""
 
     id: Final = PROVIDER_ID
 
-    def __init__(self, data: ZaiData) -> None:
+    def __init__(self, data: ZaiData, base_urls: Mapping[Protocol, str]) -> None:
         self._data = data
+        self._base_urls = {"chat-completions": data.api, "anthropic-messages": ANTHROPIC_BASE_URL, **base_urls}
 
     def models(self) -> list[ModelSummary]:
         """The plan's models, by id."""
@@ -115,52 +136,68 @@ class ZaiCodingPlan:
         self,
         model: str,
         *,
-        protocol: Protocol,
+        protocol: str,
         api_key: SecretStr,
         thinking: ThinkingLevel | None = None,
         overrides: Mapping[str, JsonValue] = {},  # noqa: B006  # only read
-    ) -> NeutralStreamer:
-        """`model` as a neutral model over `protocol`, at `thinking` (None sends no thinking
-        settings), with `overrides` applied last."""
+    ) -> Model:
+        """`model` over `protocol`, at `thinking` (None sends no thinking settings), with `overrides`
+        applied last."""
         found = self._data.models.get(model)
         if found is None:
             raise ZaiCodingPlanError(f"{PROVIDER_ID} has no model {model!r}{_did_you_mean(model, self._data.models)}")
-        given: object = protocol  # the runtime guards: callers may pass any text
-        if given not in PROTOCOLS:
-            raise ZaiCodingPlanError(f"{PROVIDER_ID} speaks {' or '.join(PROTOCOLS)}, not {given!r}")
+        if protocol not in PROTOCOLS:
+            raise ZaiCodingPlanError(f"{PROVIDER_ID} speaks {' or '.join(PROTOCOLS)}, not {protocol!r}")
         level: object = thinking
         if level is not None and level not in THINKING_LEVELS:
             raise ZaiCodingPlanError(f"thinking must be one of {', '.join(THINKING_LEVELS)}, not {level!r}")
         if reserved := [name for name in RESERVED if name in overrides]:
-            raise ZaiCodingPlanError(f"overrides can't set {' or '.join(reserved)}: they are model()'s own arguments")
+            raise ZaiCodingPlanError(
+                f"overrides can't set {' or '.join(reserved)}: the model and key are model()'s own arguments, "
+                "and the endpoints zai_coding_plan(base_urls=...)'s"
+            )
 
-        settings = _merged(SETTINGS[protocol], overrides)  # what will be sent, to fit thinking to it
-        patch, said = _thinking(found, protocol, thinking, settings)
-        if taken := sorted(patch.keys() & overrides.keys()):  # an override of the setting itself replaces it
+        sent = _merged(SETTINGS[protocol], overrides)  # what will be sent, to fit thinking to it
+        patch, said = _thinking(found, protocol, thinking, sent)
+        if taken := sorted(patch.keys() & overrides.keys()):  # an override of the field itself replaces it
             patch = {key: value for key, value in patch.items() if key not in taken}
             said = f"{said}, replaced by the overrides' {', '.join(taken)}"
-        arguments = _merged(_merged(SETTINGS[protocol], patch), overrides)
+        settings = {"model": model, **_merged(_merged(SETTINGS[protocol], patch), overrides)}
         logger.info("%s: %s over %s, %s", PROVIDER_ID, model, protocol, said)
+        origin = f"{PROVIDER_ID}/{protocol}"
+        base_url = self._base_urls[protocol]
         try:
             if protocol == "chat-completions":
-                arguments.setdefault("base_url", self._data.api)
-                return neutral_streamer(chat_completions_streamer(api_key=api_key, model=model, **arguments))  # type: ignore[arg-type]  # checked by the streamer
-            arguments.setdefault("base_url", ANTHROPIC_BASE_URL)
-            return neutral_streamer(anthropic_messages_streamer(api_key=api_key, model=model, **arguments))  # type: ignore[arg-type]  # checked by the streamer
-        except (TypeError, ValidationError) as exc:
-            raise ZaiCodingPlanError(f"{model} over {protocol}: the streamer refused the arguments: {exc}") from exc
+                return chat_completions.ChatCompletionsModel(
+                    chat_completions.Transport(base_url=base_url, api_key=api_key, timeout=TIMEOUT, max_retries=MAX_RETRIES),
+                    settings=settings,
+                    origin=origin,
+                    dialect=ZAI_CHAT,
+                )
+            return anthropic_messages.AnthropicMessagesModel(
+                anthropic_messages.Transport(base_url=base_url, api_key=api_key, timeout=TIMEOUT, max_retries=MAX_RETRIES),
+                settings=settings,
+                origin=origin,
+            )
+        except (chat_completions.ChatCompletionsError, anthropic_messages.AnthropicMessagesError) as exc:
+            raise ZaiCodingPlanError(f"{model} over {protocol}: {exc}") from exc
 
 
-def zai_coding_plan() -> ZaiCodingPlan:
+def zai_coding_plan(
+    base_urls: Annotated[
+        dict[Protocol, HttpUrl] | None,
+        Field(description="Endpoints in place of Z.ai's, by protocol: a proxy or a test server."),
+    ] = None,
+) -> ZaiCodingPlan:
     """Z.ai's GLM Coding Plan: its models over chat-completions or anthropic-messages."""
-    return ZaiCodingPlan(_read(models_dev()))
+    return ZaiCodingPlan(_read(models_dev()), {protocol: str(url) for protocol, url in (base_urls or {}).items()})
 
 
 # --- Thinking ------------------------------------------------------------------------------
 
 
 def _thinking(model: ZaiModel, protocol: Protocol, level: ThinkingLevel | None, settings: JsonObject) -> tuple[JsonObject, str]:
-    """The arguments that send `level` for `model` over `protocol`, and what was done, for the log."""
+    """The request fields that send `level` for `model` over `protocol`, and what was done, for the log."""
     if level is None:
         return {}, "no thinking settings"
     if not model.reasoning:

@@ -1,9 +1,9 @@
 """The neutral conversation: the messages every protocol accepts, and that model-stream's events
 carry. config.py, events.py and interfaces.py all build on it, so it sits below them.
 
-Reasoning blocks record the protocol that produced them. Opaque fields (`id`, `signature`,
-`encrypted`) only work with that protocol, so adapters send them only there; plain reasoning
-text goes wherever the protocol accepts it.
+Reasoning blocks record their origin: the provider and protocol that produced them, e.g.
+`some-provider/anthropic-messages`. Opaque fields (`id`, `signature`, `encrypted`) are valid only
+there, so a model sends them back only to its own origin; plain reasoning text has no such tie.
 
 A tool call keeps the name the model gave it, whatever it is: a name that matches no tool is
 answered with an error, never refused here.
@@ -16,22 +16,15 @@ from pydantic import Field, JsonValue, StringConstraints, model_validator
 from otter_core.config import BaseConfig
 
 __all__ = [
-    "PROTOCOLS",
     "AssistantBlock",
     "AssistantMessage",
     "Message",
-    "Protocol",
     "ReasoningBlock",
     "TextBlock",
     "ToolCallBlock",
     "ToolMessage",
     "UserMessage",
 ]
-
-Protocol = Literal["chat-completions", "anthropic-messages", "openai-responses"]
-PROTOCOLS: tuple[Protocol, ...] = ("chat-completions", "anthropic-messages", "openai-responses")
-"""Supported protocols, named after the packages that implement them."""
-
 
 # --- The conversation ------------------------------------------------------------------------
 
@@ -48,16 +41,24 @@ class ReasoningBlock(BaseConfig):
 
     type: Literal["reasoning"]
     text: str = Field(default="", description="The reasoning text; empty when the API withheld it.")
-    protocol: Protocol | None = Field(default=None, description="The protocol that produced it.")
-    id: str | None = Field(default=None, description="The API's id for the reasoning; only valid for `protocol`.")
-    signature: str | None = Field(default=None, description="The API's signature; only valid for `protocol`.")
-    encrypted: str | None = Field(default=None, description="Encrypted reasoning; only valid for `protocol`.")
+    origin: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Where it came from: the provider and protocol that produced it, e.g. openai/openai-responses.",
+    )
+    id: str | None = Field(default=None, description="The API's id for the reasoning; only valid at `origin`.")
+    signature: str | None = Field(default=None, description="The API's signature; only valid at `origin`.")
+    encrypted: str | None = Field(default=None, description="Encrypted reasoning; only valid at `origin`.")
 
     @model_validator(mode="after")
-    def _opaque_fields_name_their_protocol(self) -> Self:
-        if (self.id is not None or self.signature is not None or self.encrypted is not None) and self.protocol is None:
-            raise ValueError("reasoning with an id, a signature or encrypted data must say which protocol produced it")
+    def _opaque_fields_name_their_origin(self) -> Self:
+        if (self.id is not None or self.signature is not None or self.encrypted is not None) and self.origin is None:
+            raise ValueError("reasoning with an id, a signature or encrypted data must say where it came from (origin)")
         return self
+
+    def opaque(self) -> bool:
+        """Whether it carries an id, a signature or encrypted data, valid only at its origin."""
+        return self.id is not None or self.signature is not None or self.encrypted is not None
 
 
 class ToolCallBlock(BaseConfig):

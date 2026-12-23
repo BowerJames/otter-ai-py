@@ -16,7 +16,6 @@ from pydantic import SecretStr
 
 from otter_agent_loop.interfaces import Model
 from otter_model_catalog.interfaces import ThinkingLevel
-from otter_model_stream.conversation import Protocol
 
 __all__ = ["ApiKeys", "ModelSource"]
 
@@ -24,7 +23,7 @@ __all__ = ["ApiKeys", "ModelSource"]
 class ModelSource(Interface):
     """Builds models by provider, model, protocol and thinking level, with keys of its own."""
 
-    def model(self, provider: str, model: str, protocol: Protocol, thinking: ThinkingLevel | None = None) -> Model:
+    def model(self, provider: str, model: str, protocol: str, thinking: ThinkingLevel | None = None) -> Model:
         """`provider`'s `model` over this protocol at this thinking level (None: no thinking settings)."""
         ...
 

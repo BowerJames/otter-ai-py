@@ -7,7 +7,6 @@ from pydantic import JsonValue, SecretStr
 
 from otter_model_catalog.interfaces import ThinkingLevel
 from otter_model_catalog.service import Catalog, CatalogError, catalog, model
-from otter_model_stream.conversation import Protocol
 
 KEY = SecretStr("stand-in-key")
 
@@ -17,7 +16,7 @@ class FakeSummary:
     provider: str
     id: str
     name: str = "A model"
-    protocols: tuple[Protocol, ...] = ("chat-completions",)
+    protocols: tuple[str, ...] = ("chat-completions",)
     reasoning: bool = False
     efforts: tuple[ThinkingLevel, ...] = ()
     tool_call: bool = True
@@ -44,7 +43,7 @@ class FakeProvider:
         self,
         model: str,
         *,
-        protocol: Protocol,
+        protocol: str,
         api_key: SecretStr,
         thinking: ThinkingLevel | None = None,
         overrides: Mapping[str, JsonValue] = {},  # noqa: B006

@@ -1,124 +1,58 @@
-"""The package's output contract: the events `service.stream` yields.
+"""How the standard conversion reads a streamed chunk: only the fields the chat-completions
+standard defines and the conversion uses.
 
-A stream yields, in order of arrival, any number of TextDelta, ReasoningDelta and
-ToolCallDelta events; then one ToolCall per complete tool call, in index order; then one
-Message holding the whole turn; then exactly one Finish. Each event serializes to one line
-of JSON with `event.model_dump_json()`.
-
-Message.message has the shape of an assistant message in a stream config, so continuing a
-conversation is: append it to `request.messages`, then add a tool message per tool call.
+The stream itself is JSON, exactly as the provider sent it; these models read it. Anything else in
+a chunk is allowed and left alone (a provider's own fields are its dialect's to read). A field the
+standard lets a provider leave out is optional; one that is present but breaks the standard fails
+validation, at that field.
 """
 
-from typing import Annotated, Literal
+from pydantic import BaseModel, ConfigDict
 
-from pydantic import BaseModel, ConfigDict, Field
-
-__all__ = [
-    "Finish",
-    "Message",
-    "ReasoningDelta",
-    "ReplyFunction",
-    "ReplyMessage",
-    "ReplyToolCall",
-    "TextDelta",
-    "ToolCall",
-    "ToolCallDelta",
-    "Usage",
-]
+__all__ = ["Chunk", "ChunkUsage"]
 
 
-class _Event(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+class _Read(BaseModel):
+    model_config = ConfigDict(extra="allow", frozen=True)
 
 
-class TextDelta(_Event):
-    """The next piece of the answer text."""
-
-    type: Literal["text"] = "text"
-    text: str = Field(min_length=1)
+class FunctionFragment(_Read):
+    name: str | None = None
+    arguments: str | None = None
 
 
-class ReasoningDelta(_Event):
-    """The next piece of the model's reasoning, for providers that stream it separately."""
-
-    type: Literal["reasoning"] = "reasoning"
-    text: str = Field(min_length=1)
-
-
-class ToolCallDelta(_Event):
-    """A fragment of a tool call as it streams in. Fragments with the same index form one call.
-
-    The first fragment of a call carries its id and name; later ones usually carry only more
-    argument text. Providers that don't stream tool calls send each call as a single fragment.
-    """
-
-    type: Literal["tool_call_delta"] = "tool_call_delta"
-    index: int = Field(ge=0, description="Which tool call in this turn the fragment belongs to.")
-    id: str | None = Field(default=None, description="The call's id, if this fragment carries it.")
-    name: str | None = Field(default=None, description="The function name, if this fragment carries it.")
-    arguments: str = Field(default="", description="The next piece of the arguments' JSON text.")
+class ToolCallFragment(_Read):
+    index: int
+    id: str | None = None
+    function: FunctionFragment | None = None
 
 
-class ToolCall(_Event):
-    """A complete tool call, assembled from its fragments. Run it and send the result back."""
-
-    type: Literal["tool_call"] = "tool_call"
-    index: int = Field(ge=0, description="Position of the call in this turn.")
-    id: str = Field(description="The call's id; send the result back with this tool_call_id.")
-    name: str = Field(description="The function to call.")
-    arguments: str = Field(description="The arguments exactly as the model produced them: JSON text, usually valid.")
+class Delta(_Read):
+    content: str | None = None
+    tool_calls: list[ToolCallFragment] | None = None
 
 
-class ReplyFunction(_Event):
-    """The function a tool call invokes, with its arguments as the model produced them."""
-
-    name: str
-    arguments: str = Field(description="JSON text, exactly as the model produced it.")
-
-
-class ReplyToolCall(_Event):
-    """A tool call in the shape a stream config's assistant message takes."""
-
-    id: str
-    type: Literal["function"] = "function"
-    function: ReplyFunction
+class Choice(_Read):
+    index: int = 0
+    delta: Delta = Delta()
+    finish_reason: str | None = None
 
 
-class ReplyMessage(_Event):
-    """The model's turn, in the shape of an assistant message in a stream config."""
-
-    role: Literal["assistant"] = "assistant"
-    reasoning_content: str | None = Field(default=None, description="All the turn's reasoning, if any.")
-    content: str | None = Field(default=None, description="All the turn's text, if any.")
-    tool_calls: list[ReplyToolCall] | None = Field(default=None, description="The turn's tool calls, if any.")
+class PromptDetails(_Read):
+    cached_tokens: int | None = None
 
 
-class Message(_Event):
-    """The whole turn, assembled from its deltas. Copy `message` into the next config to continue."""
-
-    type: Literal["message"] = "message"
-    message: ReplyMessage
-
-
-class Usage(_Event):
-    """Token counts reported by the API."""
-
-    prompt_tokens: int
-    completion_tokens: int
-    total_tokens: int
+class CompletionDetails(_Read):
     reasoning_tokens: int | None = None
 
 
-class Finish(_Event):
-    """The end of the stream. Always the last event."""
-
-    type: Literal["finish"] = "finish"
-    reason: str | None = Field(
-        description="Why generation stopped, e.g. stop, length or tool_calls; None if not reported."
-    )
-    usage: Usage | None = Field(default=None, description="Token usage, if the API reported it.")
+class ChunkUsage(_Read):
+    prompt_tokens: int
+    completion_tokens: int
+    prompt_tokens_details: PromptDetails | None = None
+    completion_tokens_details: CompletionDetails | None = None
 
 
-StreamEvent = Annotated[
-    TextDelta | ReasoningDelta | ToolCallDelta | ToolCall | Message | Finish, Field(discriminator="type")
-]
+class Chunk(_Read):
+    choices: list[Choice] = []
+    usage: ChunkUsage | None = None

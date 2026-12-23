@@ -3,37 +3,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import JsonValue, SecretStr
+from pydantic import HttpUrl, JsonValue, SecretStr
 
 import otter_zai_coding_plan.service as service
+from otter_anthropic_messages.service import AnthropicMessagesModel
+from otter_chat_completions.service import ChatCompletionsModel
 from otter_models_dev.service import ModelsDev
 from otter_zai_coding_plan.config import THINKING_LEVELS, ThinkingLevel
-from otter_zai_coding_plan.service import ZaiCodingPlan, ZaiCodingPlanError, zai_coding_plan
+from otter_zai_coding_plan.service import ZAI_CHAT, ZaiCodingPlan, ZaiCodingPlanError, zai_coding_plan
 
 KEY = SecretStr("stand-in-key")
-
-
-class Captured:
-    """Stands in for both protocol streamers and the neutral wrapper, keeping what was asked."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-
-    def streamer(self, protocol: str) -> Any:
-        def make(**arguments: Any) -> str:
-            self.calls.append((protocol, arguments))
-            return f"{protocol} streamer"
-
-        return make
-
-
-@pytest.fixture
-def captured(monkeypatch: pytest.MonkeyPatch) -> Captured:
-    seen = Captured()
-    monkeypatch.setattr(service, "chat_completions_streamer", seen.streamer("chat-completions"))
-    monkeypatch.setattr(service, "anthropic_messages_streamer", seen.streamer("anthropic-messages"))
-    monkeypatch.setattr(service, "neutral_streamer", lambda streamer: f"neutral({streamer})")
-    return seen
 
 
 @pytest.fixture
@@ -41,11 +20,20 @@ def zai() -> ZaiCodingPlan:
     return zai_coding_plan()
 
 
-def sent(captured: Captured) -> dict[str, Any]:
-    """The arguments of the last streamer made, the key shown as its value."""
-    arguments = dict(captured.calls[-1][1])
-    arguments["api_key"] = arguments["api_key"].get_secret_value()
-    return arguments
+def chat(made: object) -> ChatCompletionsModel:
+    assert isinstance(made, ChatCompletionsModel)
+    return made
+
+
+def messages(made: object) -> AnthropicMessagesModel:
+    assert isinstance(made, AnthropicMessagesModel)
+    return made
+
+
+def settings(made: object) -> dict[str, Any]:
+    """The request settings the model sends on every call."""
+    assert isinstance(made, ChatCompletionsModel | AnthropicMessagesModel)
+    return made._settings
 
 
 # --- models ------------------------------------------------------------------------------------
@@ -86,43 +74,52 @@ def test_a_copy_in_a_shape_the_package_doesn_t_read_is_reported(tmp_path: Path, 
 # --- what each protocol is sent ---------------------------------------------------------------
 
 
-def test_chat_completions_gets_z_ai_s_settings_and_endpoint(zai: ZaiCodingPlan, captured: Captured) -> None:
-    made: object = zai.model("glm-5.4", protocol="chat-completions", api_key=KEY)
-    assert made == "neutral(chat-completions streamer)"  # the stand-ins
-    assert sent(captured) == {
-        "api_key": "stand-in-key",
+def test_chat_completions_gets_z_ai_s_settings_endpoint_origin_and_dialect(zai: ZaiCodingPlan) -> None:
+    made = chat(zai.model("glm-5.4", protocol="chat-completions", api_key=KEY))
+    assert made._settings == {
         "model": "glm-5.4",
-        "base_url": "https://api.z.ai/api/coding/paas/v4",
-        "timeout": 120,
-        "max_retries": 2,
         "max_tokens": 4096,
         "stream_options": {"include_usage": True},
-        "extra_body": {"tool_stream": True},
+        "tool_stream": True,
     }
+    assert made._origin == "zai-coding-plan/chat-completions"
+    assert made._dialect is ZAI_CHAT
+    client = made._transport._client
+    assert made._transport.base_url == "https://api.z.ai/api/coding/paas/v4"
+    assert (client.api_key, client.timeout, client.max_retries) == ("stand-in-key", 120, 2)
 
 
-def test_anthropic_messages_gets_z_ai_s_settings_and_endpoint(zai: ZaiCodingPlan, captured: Captured) -> None:
-    zai.model("glm-5.4", protocol="anthropic-messages", api_key=KEY)
-    assert sent(captured) == {
-        "api_key": "stand-in-key",
-        "model": "glm-5.4",
-        "base_url": "https://api.z.ai/api/anthropic",
-        "timeout": 120,
-        "max_retries": 2,
-        "max_tokens": 4096,
-        "cache_control": {"type": "ephemeral", "ttl": "1h"},
-    }
+def test_anthropic_messages_gets_z_ai_s_settings_endpoint_and_origin(zai: ZaiCodingPlan) -> None:
+    made = messages(zai.model("glm-5.4", protocol="anthropic-messages", api_key=KEY))
+    assert made._settings == {"model": "glm-5.4", "max_tokens": 4096, "cache_control": {"type": "ephemeral", "ttl": "1h"}}
+    assert made._origin == "zai-coding-plan/anthropic-messages"
+    client = made._transport._client
+    assert made._transport.base_url == "https://api.z.ai/api/anthropic"
+    assert (client.api_key, client.timeout, client.max_retries) == ("stand-in-key", 120, 2)
+
+
+def test_base_urls_point_a_protocol_elsewhere() -> None:
+    zai = zai_coding_plan(base_urls={"anthropic-messages": HttpUrl("http://127.0.0.1:9/")})
+    assert messages(zai.model("glm-5.4", protocol="anthropic-messages", api_key=KEY))._transport.base_url == "http://127.0.0.1:9/"
+    assert chat(zai.model("glm-5.4", protocol="chat-completions", api_key=KEY))._transport.base_url == (
+        "https://api.z.ai/api/coding/paas/v4"
+    )
+
+
+def test_z_ai_s_chat_dialect_reads_and_writes_reasoning_content() -> None:
+    assert ZAI_CHAT.read_reasoning({"content": None, "reasoning_content": "Think."}) == "Think."
+    assert ZAI_CHAT.read_reasoning({"content": "x"}) is None
+    assert ZAI_CHAT.read_reasoning({"reasoning_content": ""}) is None
+    assert ZAI_CHAT.read_reasoning({"reasoning_content": 5}) is None
+    assert ZAI_CHAT.write_reasoning("Think.") == {"reasoning_content": "Think."}
 
 
 @pytest.mark.parametrize(
     ("level", "effort"),
     [("none", "low"), ("minimal", "low"), ("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "max"), ("max", "max")],
 )
-def test_chat_completions_sends_the_nearest_effort(
-    zai: ZaiCodingPlan, captured: Captured, level: ThinkingLevel, effort: str
-) -> None:
-    zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, thinking=level)
-    assert sent(captured)["reasoning_effort"] == effort
+def test_chat_completions_sends_the_nearest_effort(zai: ZaiCodingPlan, level: ThinkingLevel, effort: str) -> None:
+    assert settings(zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, thinking=level))["reasoning_effort"] == effort
 
 
 @pytest.mark.parametrize(
@@ -138,13 +135,12 @@ def test_chat_completions_sends_the_nearest_effort(
     ],
 )
 def test_anthropic_messages_turns_thinking_on_or_off_with_a_budget(
-    zai: ZaiCodingPlan, captured: Captured, level: ThinkingLevel, thinking: dict[str, JsonValue]
+    zai: ZaiCodingPlan, level: ThinkingLevel, thinking: dict[str, JsonValue]
 ) -> None:
-    zai.model("glm-5.4", protocol="anthropic-messages", api_key=KEY, thinking=level)
-    assert sent(captured)["thinking"] == thinking
+    assert settings(zai.model("glm-5.4", protocol="anthropic-messages", api_key=KEY, thinking=level))["thinking"] == thinking
 
 
-def test_what_a_level_became_is_logged(zai: ZaiCodingPlan, captured: Captured, caplog: pytest.LogCaptureFixture) -> None:
+def test_what_a_level_became_is_logged(zai: ZaiCodingPlan, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.INFO, logger="otter_zai_coding_plan"):
         zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, thinking="none")
         zai.model("glm-5.4", protocol="anthropic-messages", api_key=KEY, thinking="high")
@@ -162,44 +158,44 @@ def test_what_a_level_became_is_logged(zai: ZaiCodingPlan, captured: Captured, c
 # --- overrides ----------------------------------------------------------------------------------
 
 
-def test_overrides_apply_last_with_objects_merged(zai: ZaiCodingPlan, captured: Captured) -> None:
+def test_overrides_are_request_fields_applied_last_with_objects_merged(zai: ZaiCodingPlan) -> None:
     overrides: dict[str, JsonValue] = {
-        "base_url": "http://127.0.0.1:9",
         "max_tokens": 1000,
         "temperature": 0.2,
-        "extra_body": {"tool_stream": False},
+        "tool_stream": False,
+        "stream_options": {"x_vendor": 1},
+        "prompt_cache_key": "k-1",
     }
-    zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, thinking="low", overrides=overrides)
-    arguments = sent(captured)
-    assert arguments["base_url"] == "http://127.0.0.1:9"
-    assert arguments["max_tokens"] == 1000
-    assert arguments["temperature"] == 0.2
-    assert arguments["extra_body"] == {"tool_stream": False}
-    assert arguments["stream_options"] == {"include_usage": True}
-    assert arguments["reasoning_effort"] == "low"
+    found = settings(zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, thinking="low", overrides=overrides))
+    assert found == {
+        "model": "glm-5.4",
+        "max_tokens": 1000,
+        "stream_options": {"include_usage": True, "x_vendor": 1},
+        "tool_stream": False,
+        "reasoning_effort": "low",
+        "temperature": 0.2,
+        "prompt_cache_key": "k-1",
+    }
 
 
-def test_the_budget_follows_the_max_tokens_sent(zai: ZaiCodingPlan, captured: Captured) -> None:
-    zai.model("glm-5.4", protocol="anthropic-messages", api_key=KEY, thinking="high", overrides={"max_tokens": 32768})
-    arguments = sent(captured)
-    assert arguments["max_tokens"] == 32768
-    assert arguments["thinking"] == {"type": "enabled", "budget_tokens": 16384}
+def test_the_budget_follows_the_max_tokens_sent(zai: ZaiCodingPlan) -> None:
+    found = settings(zai.model("glm-5.4", protocol="anthropic-messages", api_key=KEY, thinking="high", overrides={"max_tokens": 32768}))
+    assert found["max_tokens"] == 32768
+    assert found["thinking"] == {"type": "enabled", "budget_tokens": 16384}
 
 
-def test_an_override_of_the_thinking_argument_replaces_the_level_s(
-    zai: ZaiCodingPlan, captured: Captured, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_an_override_of_the_thinking_field_replaces_the_level_s(zai: ZaiCodingPlan, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.INFO, logger="otter_zai_coding_plan"):
-        zai.model("glm-5.4", protocol="anthropic-messages", api_key=KEY, thinking="low", overrides={"thinking": {"type": "disabled"}})
-    assert sent(captured)["thinking"] == {"type": "disabled"}  # not merged into the level's budget
+        made = zai.model("glm-5.4", protocol="anthropic-messages", api_key=KEY, thinking="low", overrides={"thinking": {"type": "disabled"}})
+    assert settings(made)["thinking"] == {"type": "disabled"}  # not merged into the level's budget
     assert caplog.messages[-1].endswith("thinking low: on, budget 2048, replaced by the overrides' thinking")
 
 
-def test_overrides_are_not_changed(zai: ZaiCodingPlan, captured: Captured) -> None:
-    overrides: dict[str, JsonValue] = {"extra_body": {"seed": 1}}
-    zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, overrides=overrides)
-    assert overrides == {"extra_body": {"seed": 1}}
-    assert sent(captured)["extra_body"] == {"tool_stream": True, "seed": 1}
+def test_overrides_are_not_changed(zai: ZaiCodingPlan) -> None:
+    overrides: dict[str, JsonValue] = {"stream_options": {"x": 1}}
+    found = settings(zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, overrides=overrides))
+    assert overrides == {"stream_options": {"x": 1}}
+    assert found["stream_options"] == {"include_usage": True, "x": 1}
 
 
 # --- what it refuses ----------------------------------------------------------------------------
@@ -213,14 +209,10 @@ def test_an_unknown_model_is_refused_with_a_suggestion(zai: ZaiCodingPlan) -> No
     )
 
 
-def test_an_unknown_protocol_is_refused(zai: ZaiCodingPlan) -> None:
-    with pytest.raises(ZaiCodingPlanError, match="^zai-coding-plan speaks chat-completions or anthropic-messages, not 'responses'$"):
-        zai.model("glm-5.4", protocol="responses", api_key=KEY)  # type: ignore[arg-type]  # the runtime guard
-
-
-def test_a_protocol_z_ai_doesnt_speak_is_refused(zai: ZaiCodingPlan) -> None:
-    with pytest.raises(ZaiCodingPlanError, match="^zai-coding-plan speaks chat-completions or anthropic-messages, not 'openai-responses'$"):
-        zai.model("glm-5.4", protocol="openai-responses", api_key=KEY)
+@pytest.mark.parametrize("protocol", ["responses", "openai-responses"])
+def test_a_protocol_z_ai_doesnt_speak_is_refused(zai: ZaiCodingPlan, protocol: str) -> None:
+    with pytest.raises(ZaiCodingPlanError, match=f"^zai-coding-plan speaks chat-completions or anthropic-messages, not '{protocol}'$"):
+        zai.model("glm-5.4", protocol=protocol, api_key=KEY)
 
 
 def test_an_unknown_thinking_level_is_refused(zai: ZaiCodingPlan) -> None:
@@ -229,11 +221,11 @@ def test_an_unknown_thinking_level_is_refused(zai: ZaiCodingPlan) -> None:
         zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, thinking="extreme")  # type: ignore[arg-type]
 
 
-def test_overrides_can_t_set_the_model_or_the_key(zai: ZaiCodingPlan) -> None:
-    with pytest.raises(ZaiCodingPlanError, match="^overrides can't set api_key or model: they are model"):
-        zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, overrides={"model": "glm-5.3", "api_key": "x"})
+def test_overrides_can_t_set_the_model_the_key_or_the_endpoint(zai: ZaiCodingPlan) -> None:
+    with pytest.raises(ZaiCodingPlanError, match=r"^overrides can't set api_key or model or base_url: .*base_urls"):
+        zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, overrides={"model": "x", "api_key": "x", "base_url": "x"})
 
 
-def test_an_argument_the_streamer_doesn_t_take_is_reported(zai: ZaiCodingPlan) -> None:
-    with pytest.raises(ZaiCodingPlanError, match="^glm-5.4 over chat-completions: the streamer refused the arguments: .*bogus"):
-        zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, overrides={"bogus": 1})
+def test_a_field_the_protocol_gives_from_the_call_is_refused(zai: ZaiCodingPlan) -> None:
+    with pytest.raises(ZaiCodingPlanError, match="^glm-5.4 over chat-completions: settings can't set messages: the call gives them$"):
+        zai.model("glm-5.4", protocol="chat-completions", api_key=KEY, overrides={"messages": []})

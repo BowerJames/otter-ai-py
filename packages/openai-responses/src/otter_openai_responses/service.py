@@ -1,318 +1,128 @@
-"""Stream turns from the OpenAI Responses API as typed events. Async and CLI-free.
+"""Openai-responses models: the Responses standard as written, stateless. Async and CLI-free.
 
-A streamer is a model on the Responses API, with the same call as every other model:
+A model meets model-stream's `Model`: the neutral conversation goes in, neutral events come out.
 
-    streamer = openai_responses_streamer(base_url=..., api_key=..., model=..., ...)
-    async with contextlib.aclosing(streamer(system_message=..., messages=..., tools=...)) as events:
+    model = openai_responses_model(base_url=..., api_key=..., settings={"model": ...})
+    async with contextlib.aclosing(model(system_message=..., messages=..., tools=...)) as events:
         async for event in events:
             ...
-    await streamer.aclose()
+    await model.aclose()
 
 As a component:
 
-    factory: otter_openai_responses:openai_responses_streamer
+    factory: otter_openai_responses:openai_responses_model
     config:
       base_url: https://api.openai.com/v1
       api_key: !secret OPENAI_API_KEY
-      model: gpt-6-luna
-      reasoning_effort: low
+      settings: {model: some-model, reasoning: {effort: low}}
 
-Each call is one `POST /responses` over HTTP, streamed as server-sent events. It is stateless:
-the whole conversation is sent every time, with `store: false`, so nothing of it is kept by the
-API, and with `include: [reasoning.encrypted_content]`, so the model's reasoning comes back
-encrypted and can be sent again with the next turn: that is how reasoning carries on across tool
-turns without the API keeping anything. The system message is sent as `instructions`.
+It has three parts. The `Transport` sends a request's JSON through the SDK and yields each streamed
+event as JSON, exactly as sent; the SDK keeps auth, retries, timeouts and errors. The standard
+conversion turns the neutral conversation into the request, and the events into neutral events.
+`OpenAIResponsesModel` joins them, with the origin it tags reasoning with: a turn's reasoning item
+(its id and encrypted content) goes back only to the same origin. Every request is stateless: the
+API stores nothing, and the whole conversation is sent each time. Providers build a model from
+these parts; the factory builds one that speaks the standard.
 
-`aclosing` guarantees the HTTP stream is closed as soon as the caller stops iterating.
+At DEBUG the transport logs each request body and each event as sent; never the key.
 """
 
 import json
-from collections.abc import AsyncGenerator, Sequence
+import logging
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass, field
-from typing import Annotated, Literal
+from typing import Annotated, cast
 
+import httpx2
 import openai
-from openai import AsyncOpenAI, Omit, omit
-from openai.types.responses import (
-    EasyInputMessageParam,
-    FunctionToolParam,
-    ResponseCompletedEvent,
-    ResponseErrorEvent,
-    ResponseFailedEvent,
-    ResponseFunctionCallArgumentsDeltaEvent,
-    ResponseFunctionToolCall,
-    ResponseFunctionToolCallParam,
-    ResponseIncludable,
-    ResponseIncompleteEvent,
-    ResponseInputItemParam,
-    ResponseOutputItemAddedEvent,
-    ResponseOutputItemDoneEvent,
-    ResponseOutputMessage,
-    ResponseReasoningItem,
-    ResponseReasoningItemParam,
-    ResponseReasoningSummaryTextDeltaEvent,
-    ResponseReasoningTextDeltaEvent,
-    ResponseTextDeltaEvent,
-    ResponseUsage,
-)
-from openai.types.responses.response_input_item_param import FunctionCallOutput as SDKFunctionCallOutput
-from openai.types.shared_params import Reasoning as SDKReasoning
-from pydantic import Field, HttpUrl, JsonValue, SecretStr
+from openai import AsyncOpenAI
+from openai.types.responses import ResponseInputParam
+from pydantic import BaseModel, Field, HttpUrl, JsonValue, SecretStr, ValidationError
 
 from otter_core.errors import OtterError
-from otter_openai_responses.config import (
-    FunctionCall,
-    FunctionCallOutput,
-    InputItem,
-    Message as InputMessage,
-    Reasoning,
-    ReasoningEffort,
-    ReasoningSummary,
-    RequestSettings,
-    Tool,
-)
+from otter_model_stream.config import Tool
+from otter_model_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock, ToolCallBlock, ToolMessage, UserMessage
+from otter_model_stream.events import FinishReason, StreamEvent, Usage
+from otter_model_stream.service import ConversationMessage, ModelStreamError, Turn
+from otter_openai_responses.config import INCLUDE, OWN_FIELDS, JsonObject
 from otter_openai_responses.events import (
-    Finish,
-    Message,
-    ReasoningDelta,
-    ReplyFunctionCall,
-    ReplyReasoning,
-    ReplyText,
-    StreamEvent,
-    TextDelta,
-    ToolCall,
-    ToolCallDelta,
-    Usage,
+    Delta,
+    ErrorEvent,
+    FunctionCallItem,
+    ItemEvent,
+    MessageItem,
+    ReasoningItem,
+    ResponseEvent,
+    ResponseUsage,
 )
 
-__all__ = ["OpenAIResponsesError", "OpenAIResponsesStreamer", "openai_responses_streamer"]
+__all__ = ["OpenAIResponsesError", "OpenAIResponsesModel", "Transport", "openai_responses_model"]
 
-INCLUDE: list[ResponseIncludable] = ["reasoning.encrypted_content"]
+logger = logging.getLogger(__name__)
+
+INCOMPLETE: dict[str, FinishReason] = {
+    "max_output_tokens": "length",
+    "content_filter": "refusal",
+}
 
 
 class OpenAIResponsesError(OtterError):
-    """The API rejected the request, failed mid-stream, or could not be reached."""
+    """The API rejected the request, failed mid-stream or could not be reached, or sent an event
+    that breaks the standard."""
 
 
-class OpenAIResponsesStreamer:
-    """A model on the Responses API: each call streams one turn. Built by openai_responses_streamer;
-    holds one SDK client, reused across calls until `aclose()`."""
+# --- Transport ----------------------------------------------------------------------------
 
-    def __init__(self, client: AsyncOpenAI, base_url: str, settings: RequestSettings) -> None:
-        self._client = client
-        self._base_url = base_url
-        self._settings = settings
 
-    async def __call__(
+class Transport:
+    """Sends a request's JSON to a Responses API and yields each streamed event as JSON, exactly as
+    sent. Holds one SDK client, reused until `aclose()`."""
+
+    def __init__(
         self,
         *,
-        system_message: str | None,
-        messages: Sequence[InputItem],
-        tools: Sequence[Tool] = (),
-    ) -> AsyncGenerator[StreamEvent]:
-        """Stream one turn: `system_message` is sent as the instructions unless it is None (an
-        empty string is sent as it is), and `messages` as the input items, in order, even none.
+        base_url: str,
+        api_key: SecretStr,
+        timeout: float = 60,
+        max_retries: int = 2,
+        http_client: httpx2.AsyncClient | None = None,
+    ) -> None:
+        self.base_url = base_url
+        self._client = AsyncOpenAI(
+            base_url=base_url,
+            api_key=api_key.get_secret_value(),
+            timeout=timeout,
+            max_retries=max_retries,
+            http_client=http_client,
+        )
 
-        Yields text, reasoning and function-call deltas as they arrive, then one ToolCall per
-        complete call, then one Message holding the whole turn, then one Finish.
-
-        Nothing is checked here beyond the items' shapes: what the API refuses arrives as an
-        OpenAIResponsesError carrying its own message.
-        """
-        async with aclosing(
-            _stream(self._client, self._base_url, self._settings, system_message, messages, tools)
-        ) as events:
-            async for event in events:
-                yield event
+    async def stream(self, body: JsonObject) -> AsyncGenerator[JsonObject]:
+        """Send `body` as the request (`stream` is always on) and yield each event as sent."""
+        rest = {key: value for key, value in body.items() if key not in ("model", "input", "stream")}
+        logger.debug("%s request: %s", self.base_url, json.dumps(body))
+        try:
+            response = await self._client.responses.create(
+                model=cast(str, body["model"]),
+                input=cast(ResponseInputParam, body.get("input", [])),
+                stream=True,
+                extra_body=rest or None,
+            )
+            async with response:
+                async for event in response:
+                    data = cast(JsonObject, event.to_dict(mode="json", warnings=False))
+                    logger.debug("%s event: %s", self.base_url, json.dumps(data))
+                    yield data
+        except openai.APIStatusError as exc:
+            detail = _provider_message(exc.body) or exc.message
+            raise OpenAIResponsesError(f"{self.base_url}: HTTP {exc.status_code}: {detail}") from exc
+        except openai.APIConnectionError as exc:
+            raise OpenAIResponsesError(f"cannot reach {self.base_url}: {exc}") from exc
+        except openai.APIError as exc:
+            raise OpenAIResponsesError(f"{self.base_url}: {exc.message}") from exc
 
     async def aclose(self) -> None:
         """Close the SDK client and its connections."""
         await self._client.close()
-
-
-def openai_responses_streamer(
-    base_url: Annotated[HttpUrl, Field(description="Base URL of the API, e.g. https://api.openai.com/v1.")],
-    api_key: Annotated[SecretStr, Field(description="API key; give it with !secret NAME.")],
-    model: Annotated[str, Field(min_length=1, description="The model's identifier.")],
-    timeout: Annotated[float, Field(gt=0, description="Request timeout in seconds.")] = 60,
-    max_retries: Annotated[int, Field(ge=0, description="Retries on connection errors, 429 and 5xx.")] = 2,
-    reasoning_effort: Annotated[
-        ReasoningEffort | None,
-        Field(description="How much the model should think; models support different subsets."),
-    ] = None,
-    reasoning_summary: Annotated[
-        ReasoningSummary | None,
-        Field(description="Ask for a summary of the reasoning, streamed as reasoning deltas."),
-    ] = None,
-    max_output_tokens: Annotated[
-        int | None, Field(ge=1, description="Cap on generated tokens, reasoning included.")
-    ] = None,
-    tool_choice: Annotated[
-        Literal["none", "auto", "required"] | None,
-        Field(description="Whether the model may (auto), must (required) or must not (none) call tools."),
-    ] = None,
-    parallel_tool_calls: Annotated[
-        bool | None, Field(description="Whether the model may make several tool calls in one turn.")
-    ] = None,
-    temperature: Annotated[float | None, Field(ge=0, le=2, description="Sampling temperature.")] = None,
-    top_p: Annotated[float | None, Field(ge=0, le=1, description="Nucleus sampling probability mass.")] = None,
-    extra_body: Annotated[
-        dict[str, JsonValue] | None, Field(description="Other fields, merged into the request body as-is.")
-    ] = None,
-) -> OpenAIResponsesStreamer:
-    """A Responses API streamer: how to reach the API, and the settings sent on every call. Unset
-    settings are left out of the request."""
-    settings = RequestSettings(
-        model=model,
-        reasoning_effort=reasoning_effort,
-        reasoning_summary=reasoning_summary,
-        max_output_tokens=max_output_tokens,
-        tool_choice=tool_choice,
-        parallel_tool_calls=parallel_tool_calls,
-        temperature=temperature,
-        top_p=top_p,
-        extra_body=extra_body or {},
-    )
-    client = AsyncOpenAI(
-        base_url=str(base_url),
-        api_key=api_key.get_secret_value(),
-        timeout=timeout,
-        max_retries=max_retries,
-    )
-    return OpenAIResponsesStreamer(client, str(base_url), settings)
-
-
-@dataclass
-class _Turn:
-    """What a turn has produced so far."""
-
-    calls: dict[int, int] = field(default_factory=dict)  # output index -> position among the calls
-    items: dict[int, ReplyText | ReplyReasoning | ReplyFunctionCall] = field(default_factory=dict)
-    status: str | None = None
-    incomplete_reason: str | None = None
-    usage: Usage | None = None
-
-
-async def _stream(
-    client: AsyncOpenAI,
-    base_url: str,
-    request: RequestSettings,
-    system_message: str | None,
-    messages: Sequence[InputItem],
-    tools: Sequence[Tool],
-) -> AsyncGenerator[StreamEvent]:
-    """One turn over `client`; `base_url` names the API in error messages. No tools: none sent."""
-    turn = _Turn()
-    try:
-        response = await client.responses.create(
-            model=request.model,
-            input=[_sdk_item(item) for item in messages],
-            instructions=system_message if system_message is not None else omit,
-            tools=[_sdk_tool(tool) for tool in tools] if tools else omit,
-            tool_choice=_given(request.tool_choice),
-            parallel_tool_calls=_given(request.parallel_tool_calls),
-            reasoning=_reasoning(request),
-            max_output_tokens=_given(request.max_output_tokens),
-            temperature=_given(request.temperature),
-            top_p=_given(request.top_p),
-            store=False,
-            include=INCLUDE,
-            extra_body=request.extra_body or None,
-            stream=True,
-        )
-        async with response:
-            async for event in response:
-                for mapped in _record(turn, event, base_url):
-                    yield mapped
-    except openai.APIStatusError as exc:
-        detail = _provider_message(exc.body) or exc.message
-        raise OpenAIResponsesError(f"{base_url}: HTTP {exc.status_code}: {detail}") from exc
-    except openai.APIConnectionError as exc:
-        raise OpenAIResponsesError(f"cannot reach {base_url}: {exc}") from exc
-    except openai.APIError as exc:
-        raise OpenAIResponsesError(f"{base_url}: {exc.message}") from exc
-    output = [turn.items[index] for index in sorted(turn.items)]
-    calls = [item for item in output if isinstance(item, ReplyFunctionCall)]
-    for position, call in enumerate(calls):
-        yield ToolCall(index=position, id=call.call_id, name=call.name, arguments=call.arguments)
-    yield Message(output=output)
-    yield Finish(status=turn.status, incomplete_reason=turn.incomplete_reason, usage=turn.usage)
-
-
-def _record(turn: _Turn, event: object, base_url: str) -> list[StreamEvent]:
-    """Note what `event` adds to the turn, and return what it streams."""
-    match event:
-        case ResponseTextDeltaEvent(delta=delta) if delta:
-            return [TextDelta(text=delta)]
-        case ResponseReasoningSummaryTextDeltaEvent(delta=delta) | ResponseReasoningTextDeltaEvent(delta=delta) if delta:
-            return [ReasoningDelta(text=delta)]
-        case ResponseOutputItemAddedEvent(item=ResponseFunctionToolCall() as call, output_index=index):
-            position = turn.calls.setdefault(index, len(turn.calls))
-            return [ToolCallDelta(index=position, id=call.call_id, name=call.name, arguments=call.arguments or "")]
-        case ResponseFunctionCallArgumentsDeltaEvent(delta=delta, output_index=index) if delta:
-            position = turn.calls.setdefault(index, len(turn.calls))
-            return [ToolCallDelta(index=position, arguments=delta)]
-        case ResponseOutputItemDoneEvent(item=item, output_index=index):
-            reply = _reply_item(item)
-            if reply is not None:
-                turn.items[index] = reply
-            return []
-        case ResponseCompletedEvent(response=response) | ResponseIncompleteEvent(response=response):
-            turn.status = response.status
-            details = response.incomplete_details
-            turn.incomplete_reason = details.reason if details is not None else None
-            turn.usage = _usage(response.usage) if response.usage is not None else None
-            return []
-        case ResponseFailedEvent(response=response):
-            error = response.error
-            detail = f"{error.code}: {error.message}" if error is not None else "the response failed"
-            raise OpenAIResponsesError(f"{base_url}: {detail}")
-        case ResponseErrorEvent(code=code, message=message):
-            raise OpenAIResponsesError(f"{base_url}: {code + ': ' if code else ''}{message}")
-    return []
-
-
-def _reply_item(item: object) -> ReplyText | ReplyReasoning | ReplyFunctionCall | None:
-    match item:
-        case ResponseOutputMessage(content=content):
-            text = "".join(part.text for part in content if part.type == "output_text")
-            return ReplyText(text=text) if text else None
-        case ResponseReasoningItem():
-            return ReplyReasoning(
-                id=item.id,
-                summary=[part.text for part in item.summary],
-                text=[part.text for part in item.content or []],
-                encrypted_content=item.encrypted_content,
-            )
-        case ResponseFunctionToolCall():
-            return ReplyFunctionCall(call_id=item.call_id, name=item.name, arguments=item.arguments)
-    return None  # the API's own tools' items: not handled here
-
-
-def _usage(usage: ResponseUsage) -> Usage:
-    """The API's counts. The SDK doesn't check a response's fields, so a count the API left out
-    (cache writes are newer than the rest) is None rather than an error."""
-    details = usage.input_tokens_details
-    return Usage(
-        input_tokens=usage.input_tokens,
-        output_tokens=usage.output_tokens,
-        total_tokens=usage.total_tokens,
-        cached_tokens=getattr(details, "cached_tokens", None),
-        cache_write_tokens=getattr(details, "cache_write_tokens", None),
-        reasoning_tokens=getattr(usage.output_tokens_details, "reasoning_tokens", None),
-    )
-
-
-def _reasoning(request: RequestSettings) -> SDKReasoning | Omit:
-    if request.reasoning_effort is None and request.reasoning_summary is None:
-        return omit
-    reasoning = SDKReasoning()
-    if request.reasoning_effort is not None:
-        reasoning["effort"] = request.reasoning_effort
-    if request.reasoning_summary is not None:
-        reasoning["summary"] = request.reasoning_summary
-    return reasoning
 
 
 def _provider_message(body: object) -> str | None:
@@ -327,43 +137,250 @@ def _provider_message(body: object) -> str | None:
     return body.strip() or None if isinstance(body, str) else None
 
 
-def _given[T](value: T | None) -> T | Omit:
-    """Unset settings are left out of the request, rather than sent as null."""
-    return omit if value is None else value
+# --- The model ----------------------------------------------------------------------------
 
 
-def _sdk_item(item: InputMessage | Reasoning | FunctionCall | FunctionCallOutput) -> ResponseInputItemParam:
-    match item:
-        case InputMessage():
-            return EasyInputMessageParam(type="message", role=item.role, content=item.content)
-        case Reasoning():
-            reasoning = ResponseReasoningItemParam(
-                type="reasoning", id=item.id, summary=[{"type": "summary_text", "text": text} for text in item.summary]
-            )
-            if item.encrypted_content is not None:
-                reasoning["encrypted_content"] = item.encrypted_content
-            return reasoning
-        case FunctionCall():
-            arguments = item.arguments
-            return ResponseFunctionToolCallParam(
-                type="function_call",
-                call_id=item.call_id,
-                name=item.name,
-                arguments=arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False),
-            )
-        case FunctionCallOutput():
-            return SDKFunctionCallOutput(type="function_call_output", call_id=item.call_id, output=item.output)
+class OpenAIResponsesModel:
+    """A model over openai-responses: each call streams one turn. `settings` are the rest of the
+    request; `origin` tags the reasoning it produces, and only reasoning from the same origin goes
+    back."""
+
+    def __init__(self, transport: Transport, *, settings: Mapping[str, JsonValue], origin: str) -> None:
+        model = settings.get("model")
+        if not isinstance(model, str) or not model:
+            raise OpenAIResponsesError("settings need a model: the provider's model identifier")
+        if taken := [name for name in OWN_FIELDS if name in settings]:
+            raise OpenAIResponsesError(f"settings can't set {', '.join(taken)}: the call gives them")
+        self._transport = transport
+        self._settings = dict(settings)
+        self._origin = origin
+
+    async def __call__(
+        self,
+        *,
+        system_message: str | None,
+        messages: Sequence[ConversationMessage],
+        tools: Sequence[Tool] = (),
+    ) -> AsyncGenerator[StreamEvent]:
+        """Stream one turn: `system_message` as the instructions unless it is None (an empty string
+        is sent as it is), then `messages` as input items, even none. Yields text, reasoning and
+        tool-call deltas as they arrive, then the turn's AssistantMessageEvent."""
+        body = request(self._settings, system_message, messages, tools, origin=self._origin)
+        async with aclosing(self._transport.stream(body)) as stream:
+            async with aclosing(events(stream, origin=self._origin, base_url=self._transport.base_url)) as neutral:
+                async for event in neutral:
+                    yield event
+
+    async def aclose(self) -> None:
+        """Close the transport, and with it its SDK client."""
+        await self._transport.aclose()
 
 
-def _sdk_tool(tool: Tool) -> FunctionToolParam:
-    """Unset `strict` is sent as false: the API's own default (true) needs a schema written for it,
-    and every other protocol leaves it off."""
-    function = FunctionToolParam(
-        type="function",
-        name=tool.name,
-        parameters=dict(tool.parameters) if tool.parameters is not None else {"type": "object", "properties": {}},
-        strict=tool.strict if tool.strict is not None else False,
-    )
+def openai_responses_model(
+    base_url: Annotated[HttpUrl, Field(description="Base URL of the Responses API.")],
+    api_key: Annotated[SecretStr, Field(description="API key; give it with !secret NAME.")],
+    settings: Annotated[
+        dict[str, JsonValue],
+        Field(description="The rest of the request as JSON, sent as given: model (required), reasoning, ..."),
+    ],
+    origin: Annotated[
+        str | None,
+        Field(min_length=1, description="Tags the reasoning it produces; defaults to <base_url>/openai-responses."),
+    ] = None,
+    timeout: Annotated[float, Field(gt=0, description="Request timeout in seconds.")] = 60,
+    max_retries: Annotated[int, Field(ge=0, description="Retries on connection errors, 429 and 5xx.")] = 2,
+) -> OpenAIResponsesModel:
+    """An openai-responses model that speaks the standard: how to reach the API, and the settings
+    sent on every call."""
+    url = str(base_url)
+    transport = Transport(base_url=url, api_key=api_key, timeout=timeout, max_retries=max_retries)
+    return OpenAIResponsesModel(transport, settings=settings, origin=origin or f"{url.rstrip('/')}/openai-responses")
+
+
+# --- The standard conversion: the request ---------------------------------------------------
+
+
+def request(
+    settings: Mapping[str, JsonValue],
+    system_message: str | None,
+    messages: Sequence[ConversationMessage],
+    tools: Sequence[Tool],
+    *,
+    origin: str,
+) -> JsonObject:
+    """The request: the settings, then the instructions, input items and tools, stateless."""
+    body: JsonObject = dict(settings)
+    if system_message is not None:
+        body["instructions"] = system_message
+    body["input"] = _items(messages, origin)
+    if tools:
+        body["tools"] = [_tool(tool) for tool in tools]
+    body.update({"store": False, "include": list(INCLUDE), "stream": True})
+    return body
+
+
+def _items(messages: Sequence[ConversationMessage], origin: str) -> list[JsonValue]:
+    """The conversation as input items, each block of an assistant message in the order the model
+    produced it. Reasoning goes back only from this origin, with its id."""
+    items: list[JsonValue] = []
+    for message in messages:
+        match message:
+            case UserMessage():
+                items.append({"type": "message", "role": "user", "content": message.content})
+            case ToolMessage():
+                output = f"Error: {message.content}" if message.is_error else message.content
+                items.append({"type": "function_call_output", "call_id": message.tool_call_id, "output": output})
+            case AssistantMessage():
+                items.extend(_assistant_items(message, origin))
+    return items
+
+
+def _assistant_items(message: AssistantMessage, origin: str) -> list[JsonValue]:
+    items: list[JsonValue] = []
+    for block in message.blocks():
+        match block:
+            case TextBlock(text=text):
+                items.append({"type": "message", "role": "assistant", "content": text})
+            case ReasoningBlock() if block.origin == origin and block.id is not None:
+                reasoning: JsonObject = {
+                    "type": "reasoning",
+                    "id": block.id,
+                    "summary": [{"type": "summary_text", "text": block.text}] if block.text else [],
+                }
+                if block.encrypted is not None:
+                    reasoning["encrypted_content"] = block.encrypted
+                items.append(reasoning)
+            case ToolCallBlock():
+                arguments = block.arguments if isinstance(block.arguments, str) else json.dumps(block.arguments, ensure_ascii=False)
+                items.append({"type": "function_call", "call_id": block.id, "name": block.name, "arguments": arguments})
+    return items
+
+
+def _tool(tool: Tool) -> JsonObject:
+    """A function tool. Unset `strict` is sent as false: the API's own default (true) needs a schema
+    written for it, and every other protocol leaves it off."""
+    fields: JsonObject = {"type": "function", "name": tool.name}
     if tool.description is not None:
-        function["description"] = tool.description
-    return function
+        fields["description"] = tool.description
+    fields["parameters"] = tool.parameters if tool.parameters is not None else {"type": "object", "properties": {}}
+    fields["strict"] = tool.strict if tool.strict is not None else False
+    return fields
+
+
+# --- The standard conversion: the stream ------------------------------------------------------
+
+
+async def events(stream: AsyncIterator[JsonObject], *, origin: str, base_url: str) -> AsyncGenerator[StreamEvent]:
+    """The events as neutral events: deltas as they come, then the turn's AssistantMessageEvent.
+    Event types the conversion doesn't know are skipped, and so are items of the API's own tools.
+    A completed turn ends for its tool calls if it made any."""
+    turn = Turn(origin)
+    summaries: dict[int, int] = {}
+    end: ResponseEvent | None = None
+    number = 0
+    async for data in stream:
+        number += 1
+        event: StreamEvent | None = None
+        match data.get("type"):
+            case "response.output_item.added":
+                event = _added(turn, _read(ItemEvent, data, number, base_url), number, base_url)
+            case "response.output_item.done":
+                _done(turn, _read(ItemEvent, data, number, base_url), number, base_url)
+            case "response.output_text.delta":
+                delta = _read(Delta, data, number, base_url)
+                event = turn.text(delta.output_index, delta.delta)
+            case "response.reasoning_summary_text.delta" | "response.reasoning_text.delta":
+                delta = _read(Delta, data, number, base_url)
+                event = turn.reasoning(delta.output_index, _separated(turn, summaries, delta))
+            case "response.function_call_arguments.delta":
+                delta = _read(Delta, data, number, base_url)
+                event = turn.call(delta.output_index, arguments=delta.delta)
+            case "response.completed" | "response.incomplete":
+                end = _read(ResponseEvent, data, number, base_url)
+            case "response.failed":
+                error = _read(ResponseEvent, data, number, base_url).response.error
+                detail = f"{error.code}: {error.message}" if error is not None else "the response failed"
+                raise OpenAIResponsesError(f"{base_url}: {detail}")
+            case "error":
+                failure = _read(ErrorEvent, data, number, base_url)
+                raise OpenAIResponsesError(f"{base_url}: {failure.code + ': ' if failure.code else ''}{failure.message}")
+        if event is not None:
+            yield event
+    response = end.response if end is not None else None
+    status = response.status if response is not None else None
+    incomplete = response.incomplete_details.reason if response is not None and response.incomplete_details else None
+    reason: FinishReason
+    if status == "completed":
+        reason = "tool_calls" if turn.calls() else "stop"
+    else:
+        reason = INCOMPLETE.get(incomplete or "", "other")
+    usage = response.usage if response is not None else None
+    try:
+        yield turn.event(reason=reason, provider_reason=incomplete or status, usage=_usage(usage) if usage else None)
+    except ModelStreamError as exc:
+        raise OpenAIResponsesError(f"{base_url}: {exc}") from exc
+
+
+def _added(turn: Turn, added: ItemEvent, number: int, base_url: str) -> StreamEvent | None:
+    index, kind = added.output_index, added.item.get("type")
+    match kind:
+        case "message":
+            turn.draft(index, "text")
+        case "reasoning":
+            turn.draft(index, "reasoning")
+        case "function_call":
+            call = _read(FunctionCallItem, added.item, number, base_url, at="item")
+            return turn.call(index, id=call.call_id, name=call.name, arguments=call.arguments)
+    return None
+
+
+def _done(turn: Turn, done: ItemEvent, number: int, base_url: str) -> None:
+    """The finished item says what it is in full: it settles what its deltas built."""
+    index, kind = done.output_index, done.item.get("type")
+    match kind:
+        case "message":
+            message = _read(MessageItem, done.item, number, base_url, at="item")
+            turn.draft(index, "text").text = "".join(part.text or "" for part in message.content if part.type == "output_text")
+        case "reasoning":
+            item = _read(ReasoningItem, done.item, number, base_url, at="item")
+            draft = turn.draft(index, "reasoning")
+            draft.text = "\n\n".join(part.text or "" for part in item.summary or item.content or [])
+            draft.id, draft.encrypted = item.id, item.encrypted_content
+        case "function_call":
+            call = _read(FunctionCallItem, done.item, number, base_url, at="item")
+            draft = turn.draft(index, "tool_call")
+            draft.call_id, draft.name, draft.arguments = call.call_id, call.name, call.arguments
+
+
+def _separated(turn: Turn, summaries: dict[int, int], delta: Delta) -> str:
+    """A reasoning delta, with a paragraph break where a new summary part begins."""
+    part = delta.summary_index or 0
+    begun = summaries.setdefault(delta.output_index, part)
+    if part != begun:
+        summaries[delta.output_index] = part
+        if turn.draft(delta.output_index, "reasoning").text:
+            return f"\n\n{delta.delta}"
+    return delta.delta
+
+
+def _read[T: BaseModel](model: type[T], data: Mapping[str, JsonValue], number: int, base_url: str, at: str = "") -> T:
+    """`data` read as `model`; a failure names the event, and the field from the event's top (`at`
+    is where `data` sits in the event)."""
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        where = ".".join([at, *(str(part) for part in error["loc"])] if at else [str(part) for part in error["loc"]])
+        raise OpenAIResponsesError(f"{base_url}: event {number}: {where}: {error['msg']}") from exc
+
+
+def _usage(usage: ResponseUsage) -> Usage:
+    """The API's counts; a count it left out (cache writes are newer than the rest) is None."""
+    given, produced = usage.input_tokens_details, usage.output_tokens_details
+    return Usage(
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cache_read_tokens=given.cached_tokens if given is not None else None,
+        cache_write_tokens=given.cache_write_tokens if given is not None else None,
+        reasoning_tokens=produced.reasoning_tokens if produced is not None else None,
+    )

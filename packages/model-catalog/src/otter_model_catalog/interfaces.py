@@ -2,8 +2,9 @@
 
 These are structural: a provider package (zai-coding-plan, openai, ...) never imports the catalog.
 It keeps its own types, and meets these by shape, which the type checker confirms wherever a
-provider is handed to `catalog()`. One that accepts fewer thinking levels, or other protocols,
-than these promise doesn't fit.
+provider is handed to `catalog()`. One that accepts fewer thinking levels than these promise
+doesn't fit. Protocols are named by text (chat-completions, ...): each provider says which it
+speaks, and refuses the rest.
 """
 
 from collections.abc import Mapping, Sequence
@@ -12,8 +13,7 @@ from typing import Protocol as Interface
 
 from pydantic import JsonValue, SecretStr
 
-from otter_model_stream.conversation import Protocol
-from otter_model_stream.service import NeutralStreamer
+from otter_model_stream.service import Model
 
 __all__ = ["THINKING_LEVELS", "Provider", "Summary", "ThinkingLevel"]
 
@@ -33,7 +33,7 @@ class Summary(Interface):
     @property
     def name(self) -> str: ...
     @property
-    def protocols(self) -> Sequence[Protocol]:
+    def protocols(self) -> Sequence[str]:
         """The protocols it can be used over."""
         ...
     @property
@@ -70,12 +70,11 @@ class Provider(Interface):
         self,
         model: str,
         *,
-        protocol: Protocol,
+        protocol: str,
         api_key: SecretStr,
         thinking: ThinkingLevel | None = None,
         overrides: Mapping[str, JsonValue] = ...,
-    ) -> NeutralStreamer:
-        """`model` as a neutral model over `protocol`, at `thinking` (None sends no thinking
-        settings), with the streamer arguments in `overrides` applied last. Raises when the
-        provider can't build it."""
+    ) -> Model:
+        """`model` over `protocol`, at `thinking` (None sends no thinking settings), with the
+        request fields in `overrides` applied last. Raises when the provider can't build it."""
         ...

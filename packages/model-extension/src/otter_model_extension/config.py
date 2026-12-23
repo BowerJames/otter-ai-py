@@ -5,7 +5,6 @@ from typing import Annotated
 
 from otter_core.config import BaseConfig
 from otter_model_catalog.interfaces import ThinkingLevel
-from otter_model_stream.conversation import Protocol
 from pydantic import Field
 
 __all__ = ["MODEL_CHANGE", "ModelChange"]
@@ -20,5 +19,5 @@ class ModelChange(BaseConfig):
 
     provider: Annotated[str, Field(min_length=1, description="Provider id, e.g. zai-coding-plan.")]
     model: Annotated[str, Field(min_length=1, description="Model id, e.g. glm-5.4.")]
-    protocol: Protocol = Field(description="The protocol, which the provider must speak.")
+    protocol: str = Field(description="The protocol, which the provider must speak.")
     thinking: ThinkingLevel | None = Field(default=None, description="The thinking level; None sends no thinking settings.")

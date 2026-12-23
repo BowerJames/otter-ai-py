@@ -8,8 +8,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from anthropic import AsyncAnthropic
-from pydantic import JsonValue
+from pydantic import JsonValue, SecretStr
 
 from otter_agent_loop.config import Limits
 from otter_agent_loop.events import Done, Hook, LoopEvent, ToolMessageEvent, ToolStart, TurnStart
@@ -22,8 +21,7 @@ from otter_agent_loop.interfaces import (
     ToolOutput,
 )
 from otter_agent_loop.service import AgentLoopError, run
-from otter_anthropic_messages.config import RequestSettings as AnthropicSettings
-from otter_anthropic_messages.service import AnthropicMessagesStreamer
+from otter_anthropic_messages.service import AnthropicMessagesModel, Transport
 from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
 from otter_model_stream.events import (
     AssistantMessageEvent,
@@ -31,7 +29,6 @@ from otter_model_stream.events import (
     TextDelta,
     Usage,
 )
-from otter_model_stream.service import neutral_streamer
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ASK = [UserMessage(role="user", content="Is it warmer in Paris or Tokyo?")]
@@ -660,11 +657,9 @@ async def test_runs_model_streams_model() -> None:
         content = (FIXTURES / next(replies)).read_bytes()
         return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=content)
 
-    client = AsyncAnthropic(base_url="https://llm.test", api_key="k", max_retries=0,
-                            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
-    model: Model = neutral_streamer(
-        AnthropicMessagesStreamer(client, "https://llm.test", AnthropicSettings(model="glm-5.4", max_tokens=4000))
-    )
+    transport = Transport(base_url="https://llm.test", api_key=SecretStr("k"), max_retries=0,
+                          http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
+    model: Model = AnthropicMessagesModel(transport, settings={"model": "glm-5.4", "max_tokens": 4000}, origin="test/anthropic-messages")
     tool = weather_tool()
     tool.definition = ToolDefinition(name="get_weather", parameters={"type": "object", "properties": {"city": {"type": "string"}}})
 

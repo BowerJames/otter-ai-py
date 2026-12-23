@@ -754,12 +754,14 @@ source = { editable = "packages/anthropic-messages" }
 dependencies = [
     { name = "anthropic" },
     { name = "otter-core" },
+    { name = "otter-model-stream" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.19,<3" },
     { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-stream", editable = "packages/model-stream" },
 ]
 
 [[package]]
@@ -790,12 +792,14 @@ source = { editable = "packages/chat-completions" }
 dependencies = [
     { name = "openai" },
     { name = "otter-core" },
+    { name = "otter-model-stream" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "openai", specifier = ">=3.66,<4" },
     { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-stream", editable = "packages/model-stream" },
 ]
 
 [[package]]
@@ -918,19 +922,11 @@ name = "otter-model-stream"
 version = "0.1.0"
 source = { editable = "packages/model-stream" }
 dependencies = [
-    { name = "otter-anthropic-messages" },
-    { name = "otter-chat-completions" },
     { name = "otter-core" },
-    { name = "otter-openai-responses" },
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "otter-anthropic-messages", editable = "packages/anthropic-messages" },
-    { name = "otter-chat-completions", editable = "packages/chat-completions" },
-    { name = "otter-core", editable = "packages/core" },
-    { name = "otter-openai-responses", editable = "packages/openai-responses" },
-]
+requires-dist = [{ name = "otter-core", editable = "packages/core" }]
 
 [[package]]
 name = "otter-models-dev"
@@ -981,12 +977,14 @@ source = { editable = "packages/openai-responses" }
 dependencies = [
     { name = "openai" },
     { name = "otter-core" },
+    { name = "otter-model-stream" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "openai", specifier = ">=3.66,<4" },
     { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-stream", editable = "packages/model-stream" },
 ]
 
 [[package]]

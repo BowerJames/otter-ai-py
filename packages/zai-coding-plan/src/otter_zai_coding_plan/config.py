@@ -4,15 +4,15 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from otter_model_stream.conversation import Protocol
-
 __all__ = [
     "MODELS_DEV_QUERY",
+    "PROTOCOLS",
     "PROVIDER_ID",
     "THINKING_LEVELS",
     "EffortOption",
     "Limit",
     "ModelSummary",
+    "Protocol",
     "ThinkingLevel",
     "ZaiData",
     "ZaiModel",
@@ -23,6 +23,10 @@ PROVIDER_ID = "zai-coding-plan"
 MODELS_DEV_QUERY = '{"zai-coding-plan": .["zai-coding-plan"] | {api, models}}'
 """What the package reads from models.dev: the plan's endpoint and models. scripts/update_models_dev.py
 keeps it in models-dev's shipped copy."""
+
+Protocol = Literal["chat-completions", "anthropic-messages"]
+PROTOCOLS: tuple[Protocol, ...] = ("chat-completions", "anthropic-messages")
+"""What Z.ai speaks, named after the protocol packages that implement them."""
 
 ThinkingLevel = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 THINKING_LEVELS: tuple[ThinkingLevel, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")

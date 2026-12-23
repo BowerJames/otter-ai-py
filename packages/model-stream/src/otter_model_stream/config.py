@@ -1,8 +1,7 @@
 """The package's input contract: the neutral conversation (conversation.py) and the tools every
 protocol accepts.
 
-A neutral streamer converts them into its protocol package's own shapes, and that package checks
-the result.
+Each protocol package's standard conversion turns them into its protocol's request.
 """
 
 from typing import Annotated

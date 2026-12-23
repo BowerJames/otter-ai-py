@@ -1,21 +1,15 @@
 [project]
 name = "otter-model-stream"
 version = "0.1.0"
-description = "Stream one model turn through any supported protocol, with the conversation in one neutral shape"
+description = "The neutral conversation, events and model interface every protocol package builds on"
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
-    "otter-anthropic-messages",
-    "otter-chat-completions",
     "otter-core",
-    "otter-openai-responses",
 ]
 
 [tool.uv.sources]
 otter-core = { workspace = true }
-otter-chat-completions = { workspace = true }
-otter-anthropic-messages = { workspace = true }
-otter-openai-responses = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8.12,<0.9.0"]

@@ -40,8 +40,7 @@ from pydantic import Field, JsonValue, SecretStr
 from otter_core.errors import OtterError
 from otter_model_catalog.config import ModelId, ProviderId
 from otter_model_catalog.interfaces import Provider, Summary, ThinkingLevel
-from otter_model_stream.conversation import Protocol
-from otter_model_stream.service import NeutralStreamer
+from otter_model_stream.service import Model
 
 __all__ = ["Catalog", "CatalogError", "catalog", "model"]
 
@@ -74,12 +73,12 @@ class Catalog:
         provider: str,
         model: str,
         *,
-        protocol: Protocol,
+        protocol: str,
         api_key: SecretStr,
         thinking: ThinkingLevel | None = None,
         overrides: Mapping[str, JsonValue] = {},  # noqa: B006  # only read
-    ) -> NeutralStreamer:
-        """`provider`'s `model` as a neutral model, built by the provider."""
+    ) -> Model:
+        """`provider`'s `model`, built by the provider."""
         return self.provider(provider).model(
             model, protocol=protocol, api_key=api_key, thinking=thinking, overrides=overrides
         )
@@ -109,7 +108,7 @@ def model(
     catalog: Annotated[Catalog, Field(description="The catalog to take the model from (see catalog()).")],
     provider: ProviderId,
     model: ModelId,
-    protocol: Annotated[Protocol, Field(description="The protocol to use; the provider says which it speaks.")],
+    protocol: Annotated[str, Field(description="The protocol to use; the provider says which it speaks.")],
     api_key: Annotated[SecretStr, Field(description="The provider's API key; give it with !secret NAME.")],
     thinking: Annotated[
         ThinkingLevel | None,
@@ -117,9 +116,9 @@ def model(
     ] = None,
     overrides: Annotated[
         dict[str, JsonValue],
-        Field(description="Streamer arguments applied last, over the provider's and the thinking level's."),
+        Field(description="Request fields applied last, over the provider's settings and the thinking level's."),
     ] = {},  # noqa: B006
-) -> NeutralStreamer:
+) -> Model:
     """A model from the catalog: streams one turn of any conversation when called. Its arguments
     are checked now, so a mistake fails when the component is built."""
     return catalog.model(provider, model, protocol=protocol, api_key=api_key, thinking=thinking, overrides=overrides)

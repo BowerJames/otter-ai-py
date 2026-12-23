@@ -1,16 +1,18 @@
 [project]
 name = "otter-openai-responses"
 version = "0.1.0"
-description = "Stream turns from the OpenAI Responses API, statelessly, through the openai SDK"
+description = "Openai-responses models: the Responses standard as written, stateless"
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "openai>=3.66,<4",
     "otter-core",
+    "otter-model-stream",
 ]
 
 [tool.uv.sources]
 otter-core = { workspace = true }
+otter-model-stream = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8.12,<0.9.0"]

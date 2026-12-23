@@ -4,41 +4,23 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import JsonValue, SecretStr
+from pydantic import HttpUrl, JsonValue, SecretStr
 
 import otter_openai.service as service
 from otter_models_dev.service import ModelsDev
 from otter_openai.config import THINKING_LEVELS, ThinkingLevel
+from otter_chat_completions.config import STANDARD
+from otter_chat_completions.service import ChatCompletionsModel
 from otter_openai.service import OpenAIProvider, OpenAIProviderError, openai
+from otter_openai_responses.service import OpenAIResponsesModel
 
 KEY = SecretStr("stand-in-key")
 
 
-class Captured:
-    """Stands in for both protocols' streamers and the neutral wrapper, keeping what was asked of which."""
-
-    def __init__(self) -> None:
-        self.calls: list[dict[str, Any]] = []
-        self.protocols: list[str] = []
-
-    def streamer(self, **arguments: Any) -> str:
-        self.calls.append(arguments)
-        self.protocols.append("chat-completions")
-        return "streamer"
-
-    def responses(self, **arguments: Any) -> str:
-        self.calls.append(arguments)
-        self.protocols.append("openai-responses")
-        return "responses streamer"
-
-
-@pytest.fixture
-def captured(monkeypatch: pytest.MonkeyPatch) -> Captured:
-    seen = Captured()
-    monkeypatch.setattr(service, "chat_completions_streamer", seen.streamer)
-    monkeypatch.setattr(service, "openai_responses_streamer", seen.responses)
-    monkeypatch.setattr(service, "neutral_streamer", lambda streamer: f"neutral({streamer})")
-    return seen
+def settings(made: object) -> dict[str, Any]:
+    """The request settings the model sends on every call."""
+    assert isinstance(made, ChatCompletionsModel | OpenAIResponsesModel)
+    return made._settings
 
 
 @pytest.fixture
@@ -54,13 +36,6 @@ def made_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, models: dict[str, d
     copy.write_text(json.dumps({"openai": {"models": entries}}))
     monkeypatch.setattr(service, "models_dev", lambda: ModelsDev(copy, "https://models.dev/api.json"))
     return openai()
-
-
-def sent(captured: Captured) -> dict[str, Any]:
-    """The arguments of the last streamer made, the key shown as its value."""
-    arguments = dict(captured.calls[-1])
-    arguments["api_key"] = arguments["api_key"].get_secret_value()
-    return arguments
 
 
 EFFORTS = [{"type": "effort", "values": ["low", "high"]}]
@@ -120,77 +95,75 @@ def test_a_copy_in_a_shape_the_package_doesn_t_read_is_reported(tmp_path: Path, 
 # --- what is sent -------------------------------------------------------------------------------
 
 
-def test_chat_completions_gets_openai_s_settings_and_endpoint(provider: OpenAIProvider, captured: Captured) -> None:
-    made: object = provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY)
-    assert made == "neutral(streamer)"  # the stand-ins
-    assert sent(captured) == {
-        "api_key": "stand-in-key",
-        "model": "gpt-6-luna",
-        "base_url": "https://api.openai.com/v1",
-        "max_retries": 2,
-        "stream_options": {"include_usage": True},
-    }
-    assert captured.protocols == ["chat-completions"]
+def test_chat_completions_gets_openai_s_settings_endpoint_and_origin(provider: OpenAIProvider) -> None:
+    made = provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY)
+    assert isinstance(made, ChatCompletionsModel)
+    assert made._settings == {"model": "gpt-6-luna", "stream_options": {"include_usage": True}}
+    assert made._origin == "openai/chat-completions"
+    assert made._dialect is STANDARD
+    client = made._transport._client
+    assert made._transport.base_url == "https://api.openai.com/v1"
+    assert (client.api_key, client.timeout, client.max_retries) == ("stand-in-key", 600, 2)
 
 
-def test_openai_responses_gets_openai_s_settings_and_endpoint(provider: OpenAIProvider, captured: Captured) -> None:
-    made: object = provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, thinking="low")
-    assert made == "neutral(responses streamer)"
-    assert sent(captured) == {
-        "api_key": "stand-in-key",
-        "model": "gpt-6-luna",
-        "base_url": "https://api.openai.com/v1",
-        "max_retries": 2,
-        "reasoning_effort": "low",
-    }
-    assert captured.protocols == ["openai-responses"]
+def test_openai_responses_gets_openai_s_settings_endpoint_and_origin(provider: OpenAIProvider) -> None:
+    made = provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, thinking="low")
+    assert isinstance(made, OpenAIResponsesModel)
+    assert made._settings == {"model": "gpt-6-luna", "reasoning": {"effort": "low"}}
+    assert made._origin == "openai/openai-responses"
+    client = made._transport._client
+    assert made._transport.base_url == "https://api.openai.com/v1"
+    assert (client.api_key, client.timeout, client.max_retries) == ("stand-in-key", 600, 2)
 
 
-def test_openai_responses_builds_a_real_streamer(provider: OpenAIProvider) -> None:
-    from otter_model_stream.service import NeutralStreamer
-
-    made = provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, thinking="none")
-    assert isinstance(made, NeutralStreamer)
+def test_base_url_points_both_protocols_elsewhere() -> None:
+    provider = openai(base_url=HttpUrl("http://127.0.0.1:9/v1"))
+    for protocol in ("chat-completions", "openai-responses"):
+        made = provider.model("gpt-6-luna", protocol=protocol, api_key=KEY)
+        assert isinstance(made, ChatCompletionsModel | OpenAIResponsesModel)
+        assert made._transport.base_url == "http://127.0.0.1:9/v1"
 
 
 @pytest.mark.parametrize(
     ("level", "effort"),
     [("none", "none"), ("minimal", "low"), ("low", "low"), ("medium", "medium"), ("high", "high"), ("xhigh", "xhigh"), ("max", "max")],
 )
-def test_each_level_is_sent_as_the_nearest_effort(
-    provider: OpenAIProvider, captured: Captured, level: ThinkingLevel, effort: str
+def test_each_level_is_sent_as_the_nearest_effort_in_each_protocols_field(
+    provider: OpenAIProvider, level: ThinkingLevel, effort: str
 ) -> None:
-    provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking=level)
-    assert sent(captured)["reasoning_effort"] == effort
+    assert settings(provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking=level))["reasoning_effort"] == effort
+    assert settings(provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, thinking=level))["reasoning"] == {
+        "effort": effort
+    }
 
 
-def test_a_tie_goes_to_the_higher_effort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured: Captured) -> None:
+def test_a_tie_goes_to_the_higher_effort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     provider = made_up(tmp_path, monkeypatch, {"m": {"reasoning": True, "reasoning_options": EFFORTS}})
-    provider.model("m", protocol="chat-completions", api_key=KEY, thinking="medium")
-    assert sent(captured)["reasoning_effort"] == "high"
+    assert settings(provider.model("m", protocol="chat-completions", api_key=KEY, thinking="medium"))["reasoning_effort"] == "high"
 
 
 def test_none_is_the_lowest_effort_for_a_model_that_can_t_turn_thinking_off(
-    provider: OpenAIProvider, captured: Captured, caplog: pytest.LogCaptureFixture
+    provider: OpenAIProvider, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.INFO, logger="otter_openai"):
-        provider.model("gpt-6-astra", protocol="chat-completions", api_key=KEY, thinking="none")
-    assert sent(captured)["reasoning_effort"] == "low"
+        made = provider.model("gpt-6-astra", protocol="chat-completions", api_key=KEY, thinking="none")
+        provider.model("gpt-6-astra", protocol="openai-responses", api_key=KEY, thinking="none")
+    assert settings(made)["reasoning_effort"] == "low"
     assert caplog.messages == [
         "openai: gpt-6-astra over chat-completions, thinking none: reasoning_effort low "
-        "(gpt-6-astra can't turn thinking off; used the lowest effort)"
+        "(gpt-6-astra can't turn thinking off; used the lowest effort)",
+        "openai: gpt-6-astra over openai-responses, thinking none: reasoning.effort low "
+        "(gpt-6-astra can't turn thinking off; used the lowest effort)",
     ]
 
 
 def test_a_model_that_doesn_t_reason_is_sent_no_thinking(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured: Captured, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     provider = made_up(tmp_path, monkeypatch, {"plain": {}, "unlisted": {"reasoning": True}})
     with caplog.at_level(logging.INFO, logger="otter_openai"):
-        provider.model("plain", protocol="chat-completions", api_key=KEY, thinking="high")
-        assert "reasoning_effort" not in sent(captured)
-        provider.model("unlisted", protocol="chat-completions", api_key=KEY, thinking="high")
-        assert "reasoning_effort" not in sent(captured)
+        assert "reasoning_effort" not in settings(provider.model("plain", protocol="chat-completions", api_key=KEY, thinking="high"))
+        assert "reasoning_effort" not in settings(provider.model("unlisted", protocol="chat-completions", api_key=KEY, thinking="high"))
     assert caplog.messages == [
         "openai: plain over chat-completions, thinking high: nothing sent, plain does not reason",
         "openai: unlisted over chat-completions, thinking high: nothing sent, unlisted lists no effort levels",
@@ -198,11 +171,11 @@ def test_a_model_that_doesn_t_reason_is_sent_no_thinking(
 
 
 def test_without_a_level_nothing_about_thinking_is_sent(
-    provider: OpenAIProvider, captured: Captured, caplog: pytest.LogCaptureFixture
+    provider: OpenAIProvider, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.INFO, logger="otter_openai"):
-        provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY)
-    assert "reasoning_effort" not in sent(captured)
+        made = provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY)
+    assert "reasoning_effort" not in settings(made)
     assert caplog.messages == ["openai: gpt-6-luna over chat-completions, no thinking settings"]
     assert "stand-in-key" not in caplog.text
 
@@ -210,31 +183,42 @@ def test_without_a_level_nothing_about_thinking_is_sent(
 # --- overrides ----------------------------------------------------------------------------------
 
 
-def test_overrides_apply_last_with_objects_merged(provider: OpenAIProvider, captured: Captured) -> None:
+def test_overrides_are_request_fields_applied_last_with_objects_merged(provider: OpenAIProvider) -> None:
     overrides: dict[str, JsonValue] = {
-        "base_url": "http://127.0.0.1:9",
         "max_completion_tokens": 2000,
         "temperature": 0.2,
         "stream_options": {"include_usage": False},
     }
-    provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking="low", overrides=overrides)
-    arguments = sent(captured)
-    assert arguments["base_url"] == "http://127.0.0.1:9"
-    assert arguments["max_completion_tokens"] == 2000
-    assert arguments["temperature"] == 0.2
-    assert arguments["stream_options"] == {"include_usage": False}
-    assert arguments["reasoning_effort"] == "low"
-    assert arguments["max_retries"] == 2
+    found = settings(provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking="low", overrides=overrides))
+    assert found == {
+        "model": "gpt-6-luna",
+        "stream_options": {"include_usage": False},
+        "reasoning_effort": "low",
+        "max_completion_tokens": 2000,
+        "temperature": 0.2,
+    }
     assert overrides["stream_options"] == {"include_usage": False}  # not changed
 
 
-def test_an_override_of_reasoning_effort_replaces_the_level_s(
-    provider: OpenAIProvider, captured: Captured, caplog: pytest.LogCaptureFixture
+def test_responses_overrides_merge_into_its_settings(provider: OpenAIProvider) -> None:
+    found = settings(provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, overrides={"prompt_cache_key": "k-1"}))
+    assert found == {"model": "gpt-6-luna", "prompt_cache_key": "k-1"}
+
+
+@pytest.mark.parametrize(
+    ("protocol", "override", "field"),
+    [
+        ("chat-completions", {"reasoning_effort": "high"}, "reasoning_effort"),
+        ("openai-responses", {"reasoning": {"effort": "high", "summary": "auto"}}, "reasoning"),
+    ],
+)
+def test_an_override_of_the_effort_field_replaces_the_level_s(
+    provider: OpenAIProvider, caplog: pytest.LogCaptureFixture, protocol: str, override: dict[str, JsonValue], field: str
 ) -> None:
     with caplog.at_level(logging.INFO, logger="otter_openai"):
-        provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking="low", overrides={"reasoning_effort": "high"})
-    assert sent(captured)["reasoning_effort"] == "high"
-    assert caplog.messages[-1].endswith("thinking low: reasoning_effort low, replaced by the overrides' reasoning_effort")
+        made = provider.model("gpt-6-luna", protocol=protocol, api_key=KEY, thinking="low", overrides=override)
+    assert settings(made)[field] == override[field]
+    assert caplog.messages[-1].endswith(f", replaced by the overrides' {field}")
 
 
 # --- what it refuses ----------------------------------------------------------------------------
@@ -277,11 +261,11 @@ def test_an_unknown_thinking_level_is_refused(provider: OpenAIProvider) -> None:
         provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking="extreme")  # type: ignore[arg-type]
 
 
-def test_overrides_can_t_set_the_model_or_the_key(provider: OpenAIProvider) -> None:
-    with pytest.raises(OpenAIProviderError, match="^overrides can't set api_key or model: they are model"):
-        provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, overrides={"model": "gpt-6-sol", "api_key": "x"})
+def test_overrides_can_t_set_the_model_the_key_or_the_endpoint(provider: OpenAIProvider) -> None:
+    with pytest.raises(OpenAIProviderError, match=r"^overrides can't set api_key or model or base_url: .*openai\(base_url"):
+        provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, overrides={"model": "x", "api_key": "x", "base_url": "x"})
 
 
-def test_an_argument_the_streamer_doesn_t_take_is_reported(provider: OpenAIProvider) -> None:
-    with pytest.raises(OpenAIProviderError, match="^gpt-6-luna over chat-completions: the streamer refused the arguments: .*bogus"):
-        provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, overrides={"bogus": 1})
+def test_a_field_the_protocol_gives_from_the_call_is_refused(provider: OpenAIProvider) -> None:
+    with pytest.raises(OpenAIProviderError, match="^gpt-6-luna over openai-responses: settings can't set store: the call gives them$"):
+        provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, overrides={"store": True})

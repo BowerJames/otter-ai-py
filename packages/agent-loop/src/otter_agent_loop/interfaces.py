@@ -3,8 +3,8 @@ it, and a ToolExecutor to run the calls it makes.
 
 These belong to the loop, not to whoever provides models and tools. A model provider needs
 nothing from here: anything callable with these arguments is a Model, such as an async
-generator function, a callable object (model-stream's `neutral_streamer(...)`) or a partial.
-The loop only calls it, so a model needs no object around it.
+generator function, a callable object (a protocol package's model, e.g. `chat_completions_model(...)`)
+or a partial. The loop only calls it, so a model needs no object around it.
 
 The definitions the model is offered and the executor that runs its calls are separate: the loop
 knows nothing about how they are coupled. Every call the model makes goes to the executor, whole

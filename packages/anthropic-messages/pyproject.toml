@@ -1,16 +1,18 @@
 [project]
 name = "otter-anthropic-messages"
 version = "0.1.0"
-description = "Stream messages from any Anthropic Messages-compatible API"
+description = "Anthropic-messages models: the Messages standard as written, for any compatible API"
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "anthropic>=2.19,<3",
     "otter-core",
+    "otter-model-stream",
 ]
 
 [tool.uv.sources]
 otter-core = { workspace = true }
+otter-model-stream = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8.12,<0.9.0"]

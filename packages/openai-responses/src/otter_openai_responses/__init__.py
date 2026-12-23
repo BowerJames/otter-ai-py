@@ -1,5 +1,5 @@
-"""Stream turns from the OpenAI Responses API, statelessly, through the openai SDK."""
+"""Openai-responses models: the Responses standard as written, stateless."""
 
-from otter_openai_responses.service import openai_responses_streamer
+from otter_openai_responses.service import openai_responses_model
 
-__all__ = ["openai_responses_streamer"]
+__all__ = ["openai_responses_model"]

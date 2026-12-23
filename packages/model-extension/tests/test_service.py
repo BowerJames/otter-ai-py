@@ -60,7 +60,8 @@ class ScriptedModel:
 
 
 class Source:
-    """Models by "provider/model", keeping what was asked for."""
+    """Models by "provider/model", keeping what was asked for. Like a provider, it refuses a
+    protocol it doesn't speak."""
 
     def __init__(self, **models: ScriptedModel) -> None:
         self.models = models
@@ -68,6 +69,8 @@ class Source:
 
     def model(self, provider: str, model: str, protocol: str, thinking: str | None = None) -> Model:
         self.asked.append((provider, model, protocol, thinking))
+        if protocol not in ("chat-completions", "anthropic-messages"):
+            raise ValueError(f"{provider} speaks chat-completions or anthropic-messages, not {protocol!r}")
         try:
             return self.models[f"{provider}_{model}"]
         except KeyError:
@@ -187,7 +190,7 @@ async def test_a_stored_switch_that_cant_be_rebuilt_fails_the_build(entry: Sessi
     [
         (("zai",), ModelExtensionError, "the model command takes a provider, a model and a protocol .then a thinking level, if any., or nothing"),
         (("zai", "b"), ModelExtensionError, "the model command takes a provider, a model and a protocol"),
-        (("zai", "b", "carrier-pigeon"), ModelExtensionError, "the model command's arguments don't fit: protocol: Input should be"),
+        (("zai", "b", "carrier-pigeon"), ValueError, "zai speaks chat-completions or anthropic-messages, not 'carrier-pigeon'"),
         (("zai", "b", "chat-completions", "lots"), ModelExtensionError, "the model command's arguments don't fit: thinking: Input should be"),
         (("zai", "nope", "chat-completions"), LookupError, "no model zai/nope"),
     ],

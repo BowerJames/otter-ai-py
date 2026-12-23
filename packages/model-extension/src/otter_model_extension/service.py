@@ -63,7 +63,6 @@ from otter_model_catalog.interfaces import Provider, ThinkingLevel
 from otter_model_catalog.service import Catalog
 from otter_model_extension.config import MODEL_CHANGE, ModelChange
 from otter_model_extension.interfaces import ApiKeys, ModelSource
-from otter_model_stream.conversation import Protocol
 from otter_openai.service import openai
 from otter_zai_coding_plan.service import zai_coding_plan
 
@@ -233,7 +232,7 @@ def model_extension(
             context: ExtensionCommandContext,
             provider: str | None = None,
             model: str | None = None,
-            protocol: Protocol | None = None,
+            protocol: str | None = None,
             thinking: ThinkingLevel | None = None,
         ) -> dict[str, JsonValue] | None:
             nonlocal current

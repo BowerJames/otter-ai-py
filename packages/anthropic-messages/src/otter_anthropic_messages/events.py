@@ -1,138 +1,100 @@
-"""The package's output contract: the events `service.stream` yields.
+"""How the standard conversion reads a streamed event: only the fields the Messages standard
+defines and the conversion uses.
 
-A stream yields, in order of arrival, any number of TextDelta, ThinkingDelta and ToolUseDelta
-events; then one ToolUse per complete tool call, in block order; then one Message holding the
-whole turn; then exactly one Finish. Each event serializes to one line of JSON with
-`event.model_dump_json()`.
-
-Message.message has the shape of an assistant message in a stream config, thinking signatures
-included, so continuing a conversation is: append it to `request.messages`, then add a user
-message with a tool_result block per tool call.
+The stream itself is JSON, exactly as the provider sent it; these models read it. Anything else in
+an event is allowed and left alone. A field the standard lets a provider leave out is optional; one
+that is present but breaks the standard fails validation, at that field. Event, block and delta
+types the conversion doesn't know are told apart by their `type` before any of these is used.
 """
 
-from typing import Annotated, Literal
-
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 __all__ = [
-    "Finish",
-    "Message",
-    "ReplyMessage",
-    "ReplyRedactedThinking",
-    "ReplyText",
-    "ReplyThinking",
-    "ReplyToolUse",
+    "BlockDelta",
+    "BlockStart",
+    "EventUsage",
+    "InputJsonDelta",
+    "MessageDelta",
+    "MessageStart",
+    "RedactedThinkingStart",
+    "SignatureDelta",
     "TextDelta",
+    "TextStart",
     "ThinkingDelta",
-    "ToolUse",
-    "ToolUseDelta",
-    "Usage",
+    "ThinkingStart",
+    "ToolUseStart",
 ]
 
 
-class _Event(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+class _Read(BaseModel):
+    model_config = ConfigDict(extra="allow", frozen=True)
 
 
-class TextDelta(_Event):
-    """The next piece of a text block."""
+class EventUsage(_Read):
+    """Usage as message_start gives it, or as message_delta updates it: any field may be left out."""
 
-    type: Literal["text"] = "text"
-    index: int = Field(ge=0, description="Which content block of the turn it belongs to.")
-    text: str = Field(min_length=1)
-
-
-class ThinkingDelta(_Event):
-    """The next piece of the model's reasoning."""
-
-    type: Literal["thinking"] = "thinking"
-    index: int = Field(ge=0, description="Which content block of the turn it belongs to.")
-    text: str = Field(min_length=1)
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_creation_input_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
 
 
-class ToolUseDelta(_Event):
-    """A fragment of a tool call as it streams in. The first fragment of a block carries the
-    call's id and name; later ones carry more of its input as JSON text."""
-
-    type: Literal["tool_use_delta"] = "tool_use_delta"
-    index: int = Field(ge=0, description="Which content block of the turn it belongs to.")
-    id: str | None = Field(default=None, description="The call's id, on the block's first fragment.")
-    name: str | None = Field(default=None, description="The tool's name, on the block's first fragment.")
-    partial_json: str = Field(default="", description="The next piece of the input's JSON text.")
+class _StartedMessage(_Read):
+    usage: EventUsage | None = None
 
 
-class ToolUse(_Event):
-    """A complete tool call. Run it and send the result back in a tool_result block."""
-
-    type: Literal["tool_use"] = "tool_use"
-    index: int = Field(ge=0, description="Position of the block in this turn.")
-    id: str = Field(description="The call's id; send the result back with this tool_use_id.")
-    name: str = Field(description="The tool to call.")
-    input: dict[str, JsonValue] = Field(description="The call's arguments.")
+class MessageStart(_Read):
+    message: _StartedMessage = _StartedMessage()
 
 
-class ReplyText(_Event):
-    type: Literal["text"] = "text"
-    text: str
+class _Stop(_Read):
+    stop_reason: str | None = None
 
 
-class ReplyThinking(_Event):
-    type: Literal["thinking"] = "thinking"
-    thinking: str
-    signature: str
+class MessageDelta(_Read):
+    delta: _Stop = _Stop()
+    usage: EventUsage | None = None
 
 
-class ReplyRedactedThinking(_Event):
-    type: Literal["redacted_thinking"] = "redacted_thinking"
+class BlockStart(_Read):
+    index: int
+    content_block: dict[str, JsonValue]
+
+
+class TextStart(_Read):
+    text: str = ""
+
+
+class ThinkingStart(_Read):
+    thinking: str = ""
+    signature: str | None = None
+
+
+class RedactedThinkingStart(_Read):
     data: str
 
 
-class ReplyToolUse(_Event):
-    type: Literal["tool_use"] = "tool_use"
+class ToolUseStart(_Read):
     id: str
     name: str
-    input: dict[str, JsonValue]
 
 
-ReplyBlock = Annotated[ReplyText | ReplyThinking | ReplyRedactedThinking | ReplyToolUse, Field(discriminator="type")]
+class BlockDelta(_Read):
+    index: int
+    delta: dict[str, JsonValue]
 
 
-class ReplyMessage(_Event):
-    """The model's turn, in the shape of an assistant message in a stream config (without
-    cache_control: breakpoints are a choice for each request, not part of the reply)."""
-
-    role: Literal["assistant"] = "assistant"
-    content: list[ReplyBlock]
+class TextDelta(_Read):
+    text: str
 
 
-class Message(_Event):
-    """The whole turn. Copy `message` into the next config to continue the conversation."""
-
-    type: Literal["message"] = "message"
-    message: ReplyMessage
+class ThinkingDelta(_Read):
+    thinking: str
 
 
-class Usage(_Event):
-    """Token counts reported by the API. The prompt's size is input + cache write + cache read."""
-
-    input_tokens: int = Field(description="Prompt tokens charged at full price (after the last cache hit).")
-    output_tokens: int
-    cache_creation_input_tokens: int | None = Field(default=None, description="Prompt tokens written to the cache.")
-    cache_read_input_tokens: int | None = Field(default=None, description="Prompt tokens served from the cache.")
-    cache_creation_5m_input_tokens: int | None = Field(default=None, description="Cache writes with a 5m TTL.")
-    cache_creation_1h_input_tokens: int | None = Field(default=None, description="Cache writes with a 1h TTL.")
+class SignatureDelta(_Read):
+    signature: str
 
 
-class Finish(_Event):
-    """The end of the stream. Always the last event."""
-
-    type: Literal["finish"] = "finish"
-    reason: str | None = Field(
-        description="Why generation stopped: end_turn, tool_use, max_tokens, stop_sequence, pause_turn or refusal."
-    )
-    usage: Usage | None = Field(default=None, description="Token usage, if the API reported it.")
-
-
-StreamEvent = Annotated[
-    TextDelta | ThinkingDelta | ToolUseDelta | ToolUse | Message | Finish, Field(discriminator="type")
-]
+class InputJsonDelta(_Read):
+    partial_json: str

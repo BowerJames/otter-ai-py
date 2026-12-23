@@ -1,419 +1,87 @@
-import json
-from collections.abc import AsyncIterator, Callable
-from contextlib import aclosing
-from pathlib import Path
-from typing import Any
+"""The neutral turn every protocol package builds: deltas as they come, then the whole turn."""
 
-import httpx2
 import pytest
-from anthropic import AsyncAnthropic
-from openai import AsyncOpenAI
-from pydantic import TypeAdapter
 
-import otter_anthropic_messages.events as am_events
-from otter_anthropic_messages.config import RequestSettings as AnthropicSettings
-from otter_anthropic_messages.service import AnthropicMessagesStreamer
-from otter_chat_completions.config import RequestSettings as ChatSettings
-from otter_chat_completions.service import ChatCompletionsStreamer
-from otter_openai_responses.service import OpenAIResponsesStreamer
-from otter_model_stream.config import Tool
-from otter_model_stream.conversation import (
-    AssistantMessage,
-    ReasoningBlock,
-    ToolCallBlock,
-    ToolMessage,
-    UserMessage,
-)
-from otter_model_stream.conversation import Message as ConversationEntry
-from otter_model_stream.events import (
-    AssistantMessageEvent,
-    ReasoningDelta,
-    StreamEvent,
-    TextDelta,
-    ToolCallDelta,
-)
-from otter_model_stream.service import ConversationMessage, ModelStreamError, NeutralStreamer, neutral_streamer
-
-FIXTURES = Path(__file__).parent / "fixtures"
-BASE_URL = "https://llm.test"
-WEATHER = {
-    "name": "get_weather",
-    "description": "Current weather for a city.",
-    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
-}
-TOOLS = [Tool.model_validate(WEATHER)]
-CALL = {"type": "tool_call", "id": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}
-HI: list[ConversationMessage] = [UserMessage(role="user", content="hi")]
-CONVERSATION_ADAPTER = TypeAdapter(list[ConversationEntry])
-
-Handler = Callable[[httpx2.Request], httpx2.Response]
+from otter_model_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock, ToolCallBlock
+from otter_model_stream.events import AssistantMessageEvent, ReasoningDelta, TextDelta, ToolCallDelta, Usage
+from otter_model_stream.service import ModelStreamError, Turn
 
 
-def conversation(*messages: dict[str, Any]) -> list[ConversationMessage]:
-    return list(CONVERSATION_ADAPTER.validate_python(list(messages)))
+def test_deltas_are_returned_as_they_come_and_nothing_for_nothing() -> None:
+    turn = Turn("p/x")
+    assert turn.reasoning(0, "Think") == ReasoningDelta(text="Think")
+    assert turn.text(1, "Hi") == TextDelta(text="Hi")
+    assert turn.text(1, "") is None
+    assert turn.reasoning(0, "") is None
+    assert turn.call(2, id="c1", name="add") == ToolCallDelta(index=0, id="c1", name="add")
+    assert turn.call(2, arguments='{"a": 1}') == ToolCallDelta(index=0, arguments='{"a": 1}')
+    assert turn.call(2) is None
 
 
-def recorder(fixture: str, bodies: list[dict[str, Any]]) -> Handler:
-    """Answers every request with a recorded stream, keeping each request body."""
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        bodies.append(json.loads(request.content))
-        return httpx2.Response(
-            200, headers={"content-type": "text/event-stream"}, content=(FIXTURES / fixture).read_bytes()
-        )
-
-    return handler
-
-
-def openai_client(handler: Handler) -> AsyncOpenAI:
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    return AsyncOpenAI(base_url=BASE_URL, api_key="k", max_retries=0, http_client=http)
-
-
-def anthropic_client(handler: Handler) -> AsyncAnthropic:
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    return AsyncAnthropic(base_url=BASE_URL, api_key="k", max_retries=0, http_client=http)
+def test_the_message_follows_the_positions_and_tags_reasoning_with_the_origin() -> None:
+    turn = Turn("some-provider/anthropic-messages")
+    turn.text(3, "Done.")
+    turn.call(5, id="c1", name="add", arguments='{"a"')
+    turn.call(5, arguments=": 1}")
+    turn.reasoning(1, "Sum it.")
+    turn.draft(1, "reasoning").signature = "sig"
+    assert turn.message() == AssistantMessage(
+        role="assistant",
+        content=[
+            ReasoningBlock(type="reasoning", text="Sum it.", origin="some-provider/anthropic-messages", signature="sig"),
+            TextBlock(type="text", text="Done."),
+            ToolCallBlock(type="tool_call", id="c1", name="add", arguments='{"a": 1}'),
+        ],
+    )
 
 
-def chat_model(fixture: str, bodies: list[dict[str, Any]]) -> NeutralStreamer:
-    client = openai_client(recorder(fixture, bodies))
-    return neutral_streamer(ChatCompletionsStreamer(client, BASE_URL, ChatSettings(model="m")))
+def test_calls_are_numbered_in_the_order_they_began() -> None:
+    turn = Turn("p/x")
+    first = turn.call(7, id="a", name="f")
+    second = turn.call(2, id="b", name="g")
+    assert first is not None and second is not None
+    assert (first.index, second.index, turn.calls()) == (0, 1, 2)
 
 
-def anthropic_model(fixture: str, bodies: list[dict[str, Any]]) -> NeutralStreamer:
-    client = anthropic_client(recorder(fixture, bodies))
-    return neutral_streamer(AnthropicMessagesStreamer(client, BASE_URL, AnthropicSettings(model="m", max_tokens=4000)))
+def test_parsed_arguments_replace_the_text() -> None:
+    turn = Turn("p/x")
+    turn.call(0, id="c1", name="add", arguments='{"a": 1}')
+    turn.draft(0, "tool_call").arguments = {"a": 1}
+    message = turn.message()
+    assert message is not None and message.tool_calls()[0].arguments == {"a": 1}
 
 
-async def collect_turn(model: NeutralStreamer, **call: Any) -> list[StreamEvent]:
-    call.setdefault("system_message", None)
-    async with aclosing(model(**call)) as events:
-        return [event async for event in events]
+def test_empty_text_says_nothing_and_an_empty_turn_has_no_message() -> None:
+    turn = Turn("p/x")
+    turn.draft(0, "text")
+    assert turn.event(reason="stop", provider_reason="end_turn", usage=None) == AssistantMessageEvent(
+        message=None, reason="stop", provider_reason="end_turn"
+    )
 
 
-def of[T](events: list[StreamEvent], kind: type[T]) -> list[T]:
-    return [event for event in events if isinstance(event, kind)]
-
-
-# --- protocol events become neutral events -----------------------------------------------
-
-
-async def test_chat_completions_stream_becomes_neutral_events() -> None:
-    bodies: list[dict[str, Any]] = []
-    events = await collect_turn(chat_model("zai_reasoning_text_tool_calls.sse", bodies), messages=HI, tools=TOOLS)
-
-    assert of(events, ToolCallDelta)
-    assert of(events, ReasoningDelta)
-    assert of(events, TextDelta)
-    [message] = of(events, AssistantMessageEvent)
-    assert message.message is not None
-    blocks = message.message.blocks()
-    assert isinstance(blocks[0], ReasoningBlock) and blocks[0].protocol == "chat-completions"
-    assert blocks[0].text == "".join(event.text for event in of(events, ReasoningDelta))
-    calls = message.message.tool_calls()
-    assert len(calls) == 3 and all(isinstance(call.arguments, str) for call in calls)
-    # a call is announced only in the message: no event of its own while the turn streams
-    assert {event.type for event in events} == {"reasoning_delta", "text_delta", "tool_call_delta", "assistant_message"}
-    assert events[-1] is message  # the turn's last event: the message, why it ended, and its usage
-    assert (message.reason, message.provider_reason) == ("tool_calls", "tool_calls")
-    assert message.usage is not None and message.usage.output_tokens > 0
-    assert bodies[0]["tools"][0]["function"]["name"] == "get_weather"
-
-
-async def test_anthropic_stream_becomes_neutral_events() -> None:
-    events = await collect_turn(anthropic_model("zai_tool_use.sse", []), messages=HI, tools=TOOLS)
-    assert of(events, ToolCallDelta)
-    message = events[-1]
-    assert isinstance(message, AssistantMessageEvent)
-    assert message.message is not None
-    calls = message.message.tool_calls()
-    assert calls and all(isinstance(call.arguments, dict) for call in calls)
-    assert "tool_call" not in {event.type for event in events}
-    assert (message.reason, message.provider_reason) == ("tool_calls", "tool_use")
-
-
-def replaying(*turns: list[am_events.StreamEvent]) -> NeutralStreamer:
-    """A neutral streamer over a stand-in for anthropic-messages' streamer that plays fixed events."""
-    played = iter(turns)
-
-    async def stream(**_: Any) -> AsyncIterator[am_events.StreamEvent]:
-        for event in next(played):
-            yield event
-
-    return NeutralStreamer(stream)  # type: ignore[arg-type]  # a stand-in: any non-chat streamer is anthropic's
-
-
-async def test_the_message_leaves_out_empty_text_and_keeps_any_tool_name() -> None:
-    """Anthropic can send an empty text block, and a model can name a tool anything: the message is
-    still the conversation's own, so a loop can add it and answer the call."""
-    reply = am_events.ReplyMessage(content=[
-        am_events.ReplyText(text=""),
-        am_events.ReplyToolUse(id="c1", name="files.read", input={}),
-    ])
-    model = replaying([am_events.Message(message=reply), am_events.Finish(reason="tool_use")])
-    [event] = await collect_turn(model, messages=HI)
-
-    assert isinstance(event, AssistantMessageEvent) and event.message is not None
-    assert event.message.content == [ToolCallBlock(type="tool_call", id="c1", name="files.read", arguments={})]
-
-
-async def test_a_turn_with_no_content_has_no_message() -> None:
-    model = replaying([
-        am_events.Message(message=am_events.ReplyMessage(content=[am_events.ReplyText(text="")])),
-        am_events.Finish(reason="end_turn"),
-    ])
-    [event] = await collect_turn(model, messages=HI)
-    assert event == AssistantMessageEvent(message=None, reason="stop", provider_reason="end_turn")
-
-
-async def test_anthropic_reasoning_keeps_its_signature() -> None:
-    events = await collect_turn(anthropic_model("zai_thinking_text.sse", []), messages=HI)
-    [message] = of(events, AssistantMessageEvent)
-    assert message.message is not None
-    [reasoning] = [block for block in message.message.blocks() if isinstance(block, ReasoningBlock)]
-    assert reasoning.protocol == "anthropic-messages" and reasoning.signature
-    assert reasoning.text == "".join(event.text for event in of(events, ReasoningDelta))
-
-
-async def test_anthropic_usage_counts_the_whole_prompt() -> None:
-    events = await collect_turn(anthropic_model("zai_cache_read.sse", []), messages=HI)
-    message = events[-1]
-    assert isinstance(message, AssistantMessageEvent) and message.usage is not None
-    assert message.usage.cache_read_tokens == 4416
-    assert message.usage.input_tokens == 53 + 4416
-
-
-def _expected_anthropic(reply: dict[str, Any]) -> list[dict[str, Any]]:
-    """What the anthropic adapter should send back for a neutral reply it produced."""
-    blocks: list[dict[str, Any]] = []
-    for block in reply["content"]:
-        if block["type"] == "reasoning":
-            blocks.append({"type": "thinking", "thinking": block["text"], "signature": block["signature"]})
-        elif block["type"] == "text":
-            blocks.append({"type": "text", "text": block["text"]})
-        else:
-            blocks.append({"type": "tool_use", "id": block["id"], "name": block["name"], "input": block["arguments"]})
-    return blocks
-
-
-@pytest.mark.parametrize(
-    ("make", "fixture"),
-    [
-        (chat_model, "zai_reasoning_text_tool_calls.sse"),
-        (anthropic_model, "zai_thinking_text.sse"),
-        (anthropic_model, "zai_tool_use.sse"),
-    ],
-    ids=["chat-completions", "anthropic-thinking", "anthropic-tools"],
-)
-async def test_message_event_continues_the_conversation(make: Any, fixture: str) -> None:
-    """The assistant_message event is a valid assistant message, and goes back to its protocol unchanged."""
-    events = await collect_turn(make(fixture, []), messages=HI, tools=TOOLS)
-    [message] = of(events, AssistantMessageEvent)
-    assert message.message is not None
-    reply = message.message.model_dump(mode="json", exclude_none=True)
-    assert isinstance(AssistantMessage.model_validate(reply), AssistantMessage)
-
-    results = [
-        {"role": "tool", "tool_call_id": block["id"], "content": "10 C"}
-        for block in reply["content"]
-        if block["type"] == "tool_call"
+def test_reasoning_with_only_opaque_parts_is_kept() -> None:
+    turn = Turn("openai/openai-responses")
+    draft = turn.draft(0, "reasoning")
+    draft.id, draft.encrypted = "rs_1", "enc"
+    message = turn.message()
+    assert message is not None
+    assert message.blocks() == [
+        ReasoningBlock(type="reasoning", text="", origin="openai/openai-responses", id="rs_1", encrypted="enc")
     ]
-    bodies: list[dict[str, Any]] = []
-    messages = conversation({"role": "user", "content": "hi"}, reply, *results)
-    await collect_turn(make(fixture, bodies), messages=messages, tools=TOOLS)
-
-    sent = bodies[0]["messages"]
-    if make is anthropic_model:
-        assert sent[1] == {"role": "assistant", "content": _expected_anthropic(reply)}
-        if results:
-            assert [block["tool_use_id"] for block in sent[2]["content"]] == [r["tool_call_id"] for r in results]
-    else:
-        [reasoning, *_] = reply["content"]
-        calls = [block for block in reply["content"] if block["type"] == "tool_call"]
-        assert sent[1]["reasoning_content"] == reasoning["text"]
-        assert [call["function"]["arguments"] for call in sent[1]["tool_calls"]] == [c["arguments"] for c in calls]
 
 
-async def test_stopping_early_closes_the_http_response() -> None:
-    responses: list[httpx2.Response] = []
-
-    async def remember(response: httpx2.Response) -> None:
-        responses.append(response)
-
-    async def body() -> AsyncIterator[bytes]:
-        yield (FIXTURES / "zai_thinking_text.sse").read_bytes().split(b"event: content_block_stop")[0]
-        raise AssertionError("the stream was read past the point the caller stopped")
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body())
-
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler), event_hooks={"response": [remember]})
-    client = AsyncAnthropic(base_url=BASE_URL, api_key="k", max_retries=0, http_client=http)
-    model = neutral_streamer(AnthropicMessagesStreamer(client, BASE_URL, AnthropicSettings(model="m", max_tokens=4000)))
-    async with aclosing(model(system_message=None, messages=HI)) as events:
-        async for event in events:
-            assert isinstance(event, ReasoningDelta)
-            break
-    assert responses and responses[0].is_closed
+@pytest.mark.parametrize(("id", "name", "missing"), [(None, "add", "an id"), ("c1", None, "a name")])
+def test_a_call_without_an_id_or_name_is_an_error(id: str | None, name: str | None, missing: str) -> None:
+    turn = Turn("p/x")
+    turn.call(0, id=id, name=name, arguments="{}")
+    with pytest.raises(ModelStreamError, match=f"tool call 0 arrived without {missing}"):
+        turn.message()
 
 
-# --- the neutral conversation becomes each protocol's ------------------------------------
-
-
-async def test_chat_conversion() -> None:
-    bodies: list[dict[str, Any]] = []
-    messages = conversation(
-        {"role": "user", "content": "q"},
-        {"role": "assistant", "content": [
-            {"type": "reasoning", "text": "plain", "protocol": "chat-completions"},
-            {"type": "reasoning", "text": "signed", "protocol": "anthropic-messages", "signature": "sig"},
-            {"type": "text", "text": "Checking."},
-            {**CALL, "arguments": '{"city":"Paris"}'},
-        ]},
-        {"role": "tool", "tool_call_id": "c1", "content": "14 C", "is_error": True},
-    )
-    await collect_turn(chat_model("zai_reasoning_text_tool_calls.sse", bodies), system_message="Be brief.", messages=messages)
-    sent = bodies[0]
-    assert [m["role"] for m in sent["messages"]] == ["system", "user", "assistant", "tool"]
-    assistant = sent["messages"][2]
-    assert assistant["reasoning_content"] == "plain"  # signed reasoning belongs to another protocol
-    assert assistant["content"] == "Checking."
-    assert assistant["tool_calls"][0]["function"]["arguments"] == '{"city":"Paris"}'
-    assert sent["messages"][3]["content"] == "Error: 14 C"
-
-
-async def test_anthropic_conversion_groups_results() -> None:
-    bodies: list[dict[str, Any]] = []
-    messages = conversation(
-        {"role": "user", "content": "q"},
-        {"role": "assistant", "content": [
-            {"type": "reasoning", "text": "plain", "protocol": "chat-completions"},
-            {"type": "reasoning", "text": "signed", "protocol": "anthropic-messages", "signature": "sig"},
-            {"type": "reasoning", "protocol": "anthropic-messages", "encrypted": "blob"},
-            CALL,
-            {**CALL, "id": "c2", "arguments": '{"city": "Tokyo"}'},
-        ]},
-        {"role": "tool", "tool_call_id": "c1", "content": "14 C"},
-        {"role": "tool", "tool_call_id": "c2", "content": "22 C", "is_error": False},
-    )
-    await collect_turn(
-        anthropic_model("zai_tool_use.sse", bodies), messages=messages, tools=[Tool(name="get_weather")]
-    )
-    sent = bodies[0]
-    assert sent["tools"][0]["input_schema"] == {"type": "object", "properties": {}}
-    assistant, results = sent["messages"][1], sent["messages"][2]
-    assert [b["type"] for b in assistant["content"]] == ["thinking", "redacted_thinking", "tool_use", "tool_use"]
-    assert assistant["content"][3]["input"] == {"city": "Tokyo"}
-    assert results["role"] == "user"
-    assert [b["tool_use_id"] for b in results["content"]] == ["c1", "c2"]
-
-
-async def test_assistant_message_with_only_foreign_reasoning_is_dropped_for_anthropic() -> None:
-    bodies: list[dict[str, Any]] = []
-    messages = conversation(
-        {"role": "user", "content": "q"},
-        {"role": "assistant", "content": [{"type": "reasoning", "text": "r", "protocol": "chat-completions"}]},
-        {"role": "user", "content": "again"},
-    )
-    await collect_turn(anthropic_model("zai_tool_use.sse", bodies), messages=messages)
-    assert [m["role"] for m in bodies[0]["messages"]] == ["user", "user"]
-
-
-@pytest.mark.parametrize(("arguments", "message"), [("{oops", "not valid JSON"), ("[1]", "must be a JSON object")])
-async def test_raw_arguments_must_be_a_json_object_for_anthropic(arguments: str, message: str) -> None:
-    messages = conversation({"role": "user", "content": "q"}, {"role": "assistant", "content": [{**CALL, "arguments": arguments}]})
-    with pytest.raises(ModelStreamError, match=message):
-        await collect_turn(anthropic_model("zai_tool_use.sse", []), messages=messages)
-
-
-# --- neutral_streamer -------------------------------------------------------------------
-
-CONVERSATION: list[ConversationMessage] = [
-    UserMessage(role="user", content="Weather in Paris?"),
-    AssistantMessage.model_validate(
-        {"role": "assistant", "content": [{"type": "tool_call", "id": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}]}
-    ),
-    ToolMessage(role="tool", tool_call_id="c1", content="Sunny"),
-]
-
-
-async def test_chat_completions_streamer_speaks_the_neutral_conversation() -> None:
-    bodies: list[dict[str, Any]] = []
-    model = chat_model("zai_reasoning_text_tool_calls.sse", bodies)
-    events = await collect_turn(
-        model, system_message="Be brief.", messages=CONVERSATION, tools=[Tool.model_validate(WEATHER)]
-    )
-    sent = bodies[0]
-    assert sent["messages"] == [
-        {"role": "system", "content": "Be brief."},
-        {"role": "user", "content": "Weather in Paris?"},
-        {"role": "assistant", "tool_calls": [
-            {"id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}
-        ]},
-        {"role": "tool", "tool_call_id": "c1", "content": "Sunny"},
-    ]
-    assert sent["tools"] == [{"type": "function", "function": WEATHER}]
-    assert any(isinstance(event, TextDelta) for event in events)
-    replies = [event for event in events if isinstance(event, AssistantMessageEvent)]
-    assert len(replies) == 1 and events[-1] is replies[0]
-
-
-async def test_anthropic_streamer_speaks_the_neutral_conversation() -> None:
-    bodies: list[dict[str, Any]] = []
-    model = anthropic_model("zai_tool_use.sse", bodies)
-    events = await collect_turn(
-        model, system_message="Be brief.", messages=CONVERSATION, tools=[Tool.model_validate(WEATHER)]
-    )
-    sent = bodies[0]
-    assert sent["system"] == "Be brief."
-    assert sent["messages"] == [
-        {"role": "user", "content": "Weather in Paris?"},
-        {"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "get_weather", "input": {"city": "Paris"}}]},
-        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "Sunny"}]},
-    ]
-    assert sent["tools"] == [
-        {"name": "get_weather", "description": WEATHER["description"], "input_schema": WEATHER["parameters"]}
-    ]
-    (reply,) = [event for event in events if isinstance(event, AssistantMessageEvent)]
-    assert reply.message is not None and reply.message.tool_calls()
-    assert events[-1] is reply
-
-
-async def test_no_system_message_is_sent_as_none() -> None:
-    bodies: list[dict[str, Any]] = []
-    await collect_turn(chat_model("zai_reasoning_text_tool_calls.sse", bodies), system_message=None, messages=CONVERSATION[:1])
-    assert [message["role"] for message in bodies[0]["messages"]] == ["user"]
-    assert "tools" not in bodies[0]
-
-
-async def test_closing_closes_the_streamer() -> None:
-    closed: list[bool] = []
-
-    class Streamer(ChatCompletionsStreamer):
-        async def aclose(self) -> None:
-            closed.append(True)
-
-    model = neutral_streamer(Streamer(openai_client(recorder("zai_thinking_text.sse", [])), BASE_URL, ChatSettings(model="m")))
-    await model.aclose()
-    assert closed == [True]
-
-
-def test_only_a_protocol_streamer_is_accepted_by_its_component() -> None:
-    # neutral_streamer's parameter names the protocol streamers; otter-dev checks it with isinstance.
-    import typing
-
-    from otter_model_stream import service
-
-    hint = typing.get_type_hints(service.neutral_streamer, include_extras=True)["streamer"]
-    assert set(typing.get_args(typing.get_args(hint)[0])) == {
-        ChatCompletionsStreamer,
-        AnthropicMessagesStreamer,
-        OpenAIResponsesStreamer,
-    }
-
-
-@pytest.mark.parametrize("fixture", ["zai_tool_use.sse"])
-async def test_a_reply_continues_the_neutral_conversation(fixture: str) -> None:
-    model = anthropic_model(fixture, [])
-    (reply,) = [event for event in await collect_turn(model, system_message=None, messages=CONVERSATION[:1]) if isinstance(event, AssistantMessageEvent)]
-    assert isinstance(reply.message, AssistantMessage)  # the conversation's own type: no conversion
+def test_the_event_carries_why_it_ended_and_its_usage() -> None:
+    turn = Turn("p/x")
+    turn.text(0, "Hi.")
+    usage = Usage(input_tokens=5, output_tokens=2)
+    event = turn.event(reason="stop", provider_reason="stop", usage=usage)
+    assert event.message == AssistantMessage(role="assistant", content=[TextBlock(type="text", text="Hi.")])
+    assert (event.reason, event.provider_reason, event.usage) == ("stop", "stop", usage)

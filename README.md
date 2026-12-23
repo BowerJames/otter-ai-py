@@ -13,10 +13,10 @@ composed in code or described in files.
 | Package | What it does |
 |---|---|
 | `core` | Shared foundations: `BaseConfig`, `load_config`, `OtterError` |
-| `chat-completions` | Streams OpenAI-style chat completions |
-| `anthropic-messages` | Streams Anthropic Messages API turns (thinking, prompt caching) |
-| `openai-responses` | Streams OpenAI Responses API turns, statelessly (reasoning carried across tool turns) |
-| `model-stream` | One neutral conversation and event shape over any protocol |
+| `chat-completions` | Chat-completions models: the standard as written, with dialect points for providers that depart from it |
+| `anthropic-messages` | Anthropic-messages models: the Messages standard as written (thinking, prompt caching) |
+| `openai-responses` | Openai-responses models: the Responses standard, statelessly (reasoning carried across tool turns) |
+| `model-stream` | The neutral conversation, events and model interface every protocol package builds on |
 | `model-catalog` | Models chosen by provider, model, protocol and thinking level, routed to the provider packages it is given |
 | `models-dev` | A saved copy of the parts of models.dev we use, updated and read with jq |
 | `zai-coding-plan` | Z.ai's GLM Coding Plan as a provider: its models over chat-completions or anthropic-messages |

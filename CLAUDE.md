@@ -168,9 +168,9 @@ it). A factory takes a secret as a `SecretStr` parameter; a component passes it 
 `!secret`, so the run file records the name and never the value:
 
 ```python
-def chat_completions_streamer(
-    api_key: Annotated[SecretStr, Field(description="API key; give it with !secret NAME.")], ...
-) -> ChatCompletionsStreamer: ...
+def chat_completions_model(
+    base_url: ..., api_key: Annotated[SecretStr, Field(description="API key; give it with !secret NAME.")], ...
+) -> ChatCompletionsModel: ...
 ```
 ```yaml
 api_key: !secret ZAI_CODING_PLAN_API_KEY
@@ -197,24 +197,37 @@ api_key: !secret ZAI_CODING_PLAN_API_KEY
 packages/
 ├── core/      otter-core     shared foundations: BaseConfig, load_config, OtterError; imports no
 │              other otter package
-├── chat-completions/  otter-chat-completions  streams chat completions via the openai SDK;
-│              `chat_completions_streamer` builds a model (messages in the protocol's own shape);
-│              the reference for external I/O
-├── anthropic-messages/  otter-anthropic-messages  streams Anthropic Messages API turns via the
-│              anthropic SDK (content blocks, thinking signatures, prompt-cache breakpoints);
-│              `anthropic_messages_streamer` builds a model (messages in the protocol's own shape)
-├── openai-responses/  otter-openai-responses  streams OpenAI Responses API turns via the openai
-│              SDK, statelessly: each call sends the whole conversation with `store: false` and
-│              `include: [reasoning.encrypted_content]`, so reasoning (an id and encrypted content)
-│              comes back with the turn and is sent again with the next one, nothing kept by the
-│              API; the system message is sent as `instructions`, a tool's unset `strict` as false;
-│              `openai_responses_streamer` builds a model (input items in the protocol's own shape)
-├── model-stream/  otter-model-stream  one turn through any protocol, with the conversation and
-│              events in one neutral shape; `neutral_streamer` adapts a protocol package's streamer
-│              (`streamer: !ref ...`) into a model. Protocols: chat-completions,
-│              anthropic-messages, openai-responses. Reasoning keeps the protocol that made it and
-│              its opaque fields (id, signature, encrypted), sent back only to that protocol; a
-│              failed tool result goes to protocols without an error flag as "Error: " + content
+├── model-stream/  otter-model-stream  the neutral conversation, events and `Model` interface every
+│              protocol package builds on, and `Turn`, the shared builder of a turn's deltas and its
+│              AssistantMessageEvent; it names no protocol and exports no factory. Reasoning records
+│              its origin (`<provider>/<protocol>`, e.g. zai-coding-plan/anthropic-messages); its
+│              opaque fields (id, signature, encrypted) need one and are valid only there
+├── chat-completions/  otter-chat-completions  chat-completions as the standard writes it, via the
+│              openai SDK: a `Transport` (sends a request's JSON, yields each streamed chunk as JSON
+│              exactly as sent; the SDK keeps auth, retries and errors), the standard conversion
+│              (neutral conversation to request, chunks to neutral events, read through tolerant
+│              models in events.py), and `ChatCompletionsModel` joining them with request
+│              `settings` (JSON), an `origin` and a `ChatDialect` (config.py: the points where a
+│              provider departs from the standard; reasoning in and out), which every provider
+│              states, `STANDARD` when it departs nowhere; the protocol names no provider and holds
+│              no provider's recordings (those are tested in the provider package);
+│              `chat_completions_model(base_url, api_key, settings, origin=None)` builds a standard one
+├── anthropic-messages/  otter-anthropic-messages  the Messages standard, in the same shape via the
+│              anthropic SDK: `Transport`, conversion, `AnthropicMessagesModel`; settings need
+│              model and max_tokens; consecutive tool results go back in one user message; thinking
+│              goes back only signed or redacted and only to its own origin; a content block it
+│              doesn't know is refused; `anthropic_messages_model(...)` builds a standard one
+├── openai-responses/  otter-openai-responses  the Responses standard, in the same shape via the
+│              openai SDK, statelessly: each request sends the whole conversation with `store:
+│              false` and `include: [reasoning.encrypted_content]` (the conversion's own fields),
+│              so a turn's reasoning item (id, encrypted content) is sent back next time, to its
+│              own origin only; the system message goes as `instructions`, a tool's unset `strict`
+│              as false; items of the API's own tools are left out; `openai_responses_model(...)`
+│              builds a standard one. In every protocol package: the conversion's own fields
+│              (messages, tools, ...) win over settings, which can't set them; an event type it
+│              doesn't know is skipped; one that breaks the standard raises, naming the endpoint,
+│              the event's number and the field; a failed tool result goes to protocols without an
+│              error flag as "Error: " + content; each request and event is logged at DEBUG
 ├── model-catalog/  otter-model-catalog  models chosen by provider, model, protocol and thinking
 │              level, routed to the provider packages it is given: `catalog(providers)` (each id once)
 │              lists their ids (`providers()`) and their own model summaries (`models(provider=None)`)
@@ -235,24 +248,30 @@ packages/
 │              package that reads it gives its own query), as a change to commit
 ├── zai-coding-plan/  otter-zai-coding-plan  Z.ai's GLM Coding Plan as a provider: `zai_coding_plan()`
 │              gives one whose `models()` lists the plan's models (from models-dev's copy) and whose
-│              `model(model, *, protocol, api_key, thinking=None, overrides={})` gives a neutral
-│              model through that protocol's streamer with Z.ai's endpoint and settings; the protocol
-│              is required, the key comes with each call (no environment read, no secret held);
-│              thinking levels map to the nearest reasoning_effort (chat-completions) or to thinking
-│              on/off with a budget kept below the max_tokens sent (anthropic-messages), and what a
-│              level became is logged; overrides are the streamer's arguments applied last (objects
-│              merged; base_url allowed; model and api_key refused; an override of the thinking
-│              argument replaces the level's)
-├── openai/    otter-openai   OpenAI as a provider, in the same shape: `openai()` gives one whose
+│              `model(model, *, protocol, api_key, thinking=None, overrides={})` builds a model from
+│              that protocol package's parts with Z.ai's endpoint, client options and request
+│              settings, the origin zai-coding-plan/<protocol> and, over chat-completions, Z.ai's
+│              dialect (ZAI_CHAT: reasoning in `reasoning_content`, both ways); the protocol is
+│              required, the key comes with each call (no environment read, no secret held);
+│              `zai_coding_plan(base_urls={protocol: url})` points a protocol elsewhere; thinking
+│              levels map to the nearest reasoning_effort (chat-completions) or to thinking on/off
+│              with a budget kept below the max_tokens sent (anthropic-messages), and what a level
+│              became is logged; overrides are request fields applied last (objects merged; model,
+│              api_key and base_url refused; an override of the thinking field replaces the level's)
+├── openai/    otter-openai   OpenAI as a provider, in the same shape: `openai(base_url=None)` gives one whose
 │              `models()` lists OpenAI's current chat models (from models-dev's copy) and whose
 │              `model(...)` builds one over chat-completions or openai-responses (the one for
 │              thinking with tools: some models refuse tools while thinking over chat); models
 │              that can't chat (embedding, image) and deprecated ones are refused; no token limit is
-│              set (reasoning counts against it); thinking maps to the nearest reasoning_effort
-│              (none -> the lowest effort for a model that can't turn thinking off, nothing for a
-│              model that doesn't reason). Each provider lists the protocols it speaks itself, never
-│              model-stream's whole list. Each provider keeps its types and knowledge to itself:
-│              providers share no code and don't import each other
+│              set (reasoning counts against it); thinking maps to the nearest effort
+│              (reasoning_effort over chat, reasoning.effort over responses; none -> the lowest
+│              effort for a model that can't turn thinking off, nothing for a model that doesn't
+│              reason); it speaks both standards, stating `STANDARD` over chat; origin
+│              openai/<protocol>. What is
+│              the same for every provider of a protocol lives in the protocol package; what
+│              differs by provider (endpoints, settings, thinking, dialect) in the provider
+│              package. Each provider lists the protocols it speaks itself, and keeps its types and
+│              knowledge to itself: providers share no code and don't import each other
 ├── agent-loop/  otter-agent-loop  runs a Model, offered tool definitions, until it answers,
 │              sending every call to a ToolExecutor; owns the Model, ToolExecutor and HookBus
 │              interfaces (interfaces.py); no factory: `service.run` is the loop (`abort`: an
@@ -381,9 +400,10 @@ announced only in its turn's `assistant_message`. A run's `done` says only why i
 are the `turn` events, its usage the sum of the `assistant_message` usages.
 
 Agent-facing code streams through model-stream's neutral shape (`model(system_message=...,
-messages=..., tools=...)`), not a protocol package: only it keeps the conversation the same
-whatever the protocol. A model is a callable; model factories hand out a built model's bound
-`stream`. A new protocol is a new protocol package plus an adapter in `model-stream`.
+messages=..., tools=...)`): every protocol package's model meets model-stream's `Model`, so the
+conversation is the same whatever the protocol. A new protocol is a new protocol package (a
+transport, the standard conversion and a model, built on model-stream); a provider that departs
+from a protocol's standard fills that protocol's dialect points in its own package.
 
 ## Package anatomy
 

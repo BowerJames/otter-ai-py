@@ -1,16 +1,18 @@
 [project]
 name = "otter-chat-completions"
 version = "0.1.0"
-description = "Stream chat completions from any OpenAI-compatible API"
+description = "Chat-completions models: the standard as written, for any OpenAI-compatible API"
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "openai>=3.66,<4",
     "otter-core",
+    "otter-model-stream",
 ]
 
 [tool.uv.sources]
 otter-core = { workspace = true }
+otter-model-stream = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8.12,<0.9.0"]

@@ -4,9 +4,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from otter_model_stream.conversation import Protocol
 
 __all__ = [
+    "PROTOCOLS",
+    "Protocol",
     "MODELS_DEV_QUERY",
     "PROVIDER_ID",
     "THINKING_LEVELS",
@@ -19,6 +20,10 @@ __all__ = [
 ]
 
 PROVIDER_ID = "openai"
+
+Protocol = Literal["chat-completions", "openai-responses"]
+PROTOCOLS: tuple[Protocol, ...] = ("chat-completions", "openai-responses")
+"""What OpenAI is used over here, named after the protocol packages that implement them."""
 
 MODELS_DEV_QUERY = "{openai: .openai | {models}}"
 """What the package reads from models.dev: OpenAI's models. scripts/update_models_dev.py keeps it in
