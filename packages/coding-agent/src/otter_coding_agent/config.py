@@ -19,7 +19,7 @@ class CodingPreset(BaseConfig):
     model_extension: Annotated[
         Extension | None,
         SkipValidation,
-        Field(description="Replaces the model extension; None: otter_model_extension's model_extension()."),
+        Field(description="Replaces the model extension; None: one over a catalog of zai-coding-plan and openai."),
     ] = None
     bash_extension: Annotated[
         Extension | None,

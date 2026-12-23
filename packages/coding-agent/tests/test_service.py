@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue, SecretStr, ValidationError
 
 from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition
 from otter_agent_session.interfaces import Extension, ExtensionCommandContext, ExtensionContext, SessionEntry
@@ -14,7 +14,8 @@ from otter_agent_session.service import AgentSession, AgentSessionError
 from otter_bash_extension.service import BashExtensionError, bash_extension
 from otter_coding_agent.config import CodingPreset
 from otter_coding_agent.service import CodingAgentError, with_coding
-from otter_model_extension.service import model_extension
+from otter_model_catalog.service import CatalogError
+from otter_model_extension.service import ModelExtensionError, given_api_keys, model_extension
 from otter_model_stream.conversation import AssistantMessage, TextBlock, ToolCallBlock
 from otter_model_stream.events import AssistantMessageEvent, StreamEvent
 
@@ -81,16 +82,26 @@ def commands(name: str) -> Extension:
     return extension
 
 
-class Source:
-    """A model source with one stand-in model."""
+class ScriptedCatalog:
+    """A catalog of one stand-in provider, zai, with one stand-in model, b."""
 
     def __init__(self) -> None:
         self.model_b = ScriptedModel()
 
-    def model(self, provider: str, model: str, protocol: Any, thinking: Any = None) -> Any:
+    def provider(self, provider_id: str, /) -> object:
+        if provider_id != "zai":
+            raise LookupError(f"no provider {provider_id}")
+        return provider_id
+
+    def model(self, provider: str, model: str, *, protocol: str, api_key: SecretStr, thinking: Any = None) -> Any:
         if (provider, model) != ("zai", "b"):
             raise LookupError(f"no model {provider}/{model}")
         return self.model_b
+
+
+def scripted_models() -> Extension:
+    """A model extension over the stand-in catalog, its key given."""
+    return model_extension(ScriptedCatalog(), given_api_keys({"zai": SecretStr("stand-in-key")}))
 
 
 # --- defaults ---------------------------------------------------------------------------------
@@ -112,6 +123,21 @@ async def test_the_model_extension_and_bash_come_first_and_the_rest_is_the_facto
     await session.wait_for_idle()
     assert model.system_messages == [""]  # agent_session's default: with_coding adds no prompt
     assert model.tools == [["bash"]]
+
+
+async def test_the_default_model_extension_offers_zai_coding_plan_and_openai(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for variable in ("ZAI_CODING_PLAN_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(variable, raising=False)
+    session = await with_coding(tmp_path)(agent_session)(ScriptedModel(), MemoryStore())
+    # a provider the catalog has gets as far as its key; one it doesn't is refused before that
+    with pytest.raises(ModelExtensionError, match="^no API key for zai-coding-plan: set ZAI_CODING_PLAN_API_KEY$"):
+        await session.command("model", "zai-coding-plan", "glm-5.4", "chat-completions")
+    with pytest.raises(ModelExtensionError, match="^no API key for openai: set OPENAI_API_KEY$"):
+        await session.command("model", "openai", "gpt-6-luna", "chat-completions")
+    with pytest.raises(CatalogError, match="^the catalog has no provider 'anthropic'"):
+        await session.command("model", "anthropic", "claude-opus-5-5", "anthropic-messages")
 
 
 def test_the_decorated_factory_keeps_the_factory_s_signature(tmp_path: Path) -> None:
@@ -138,8 +164,7 @@ async def test_the_factory_s_other_arguments_pass_through(tmp_path: Path) -> Non
 
 
 async def test_one_decorated_factory_builds_sessions_that_don_t_share_state(tmp_path: Path) -> None:
-    source = Source()
-    start = with_coding(tmp_path, CodingPreset(model_extension=model_extension(source=source)))(agent_session)
+    start = with_coding(tmp_path, CodingPreset(model_extension=scripted_models()))(agent_session)
     first = await start(ScriptedModel(), MemoryStore())
     second = await start(ScriptedModel(), MemoryStore())
     await first.command("model", "zai", "b", "chat-completions")
@@ -160,7 +185,7 @@ async def test_preset_bash_extension_replaces_the_default_bash(tmp_path: Path) -
 
 
 async def test_preset_model_extension_replaces_the_default_model_extension(tmp_path: Path) -> None:
-    preset = CodingPreset(model_extension=model_extension(source=Source()))
+    preset = CodingPreset(model_extension=scripted_models())
     session = await with_coding(tmp_path, preset)(agent_session)(ScriptedModel(), MemoryStore())
     assert await session.command("model", "zai", "b", "chat-completions") == {
         "provider": "zai",

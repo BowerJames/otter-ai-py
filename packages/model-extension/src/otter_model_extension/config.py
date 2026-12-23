@@ -14,7 +14,7 @@ MODEL_CHANGE = "model_change"
 
 
 class ModelChange(BaseConfig):
-    """A model, as the source builds it: the `model` command's arguments, and a `model_change`
+    """A model, as the catalog builds it: the `model` command's arguments, and a `model_change`
     entry's data."""
 
     provider: Annotated[str, Field(min_length=1, description="Provider id, e.g. zai-coding-plan.")]

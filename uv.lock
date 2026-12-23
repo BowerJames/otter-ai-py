@@ -812,7 +812,10 @@ dependencies = [
     { name = "otter-agent-session" },
     { name = "otter-bash-extension" },
     { name = "otter-core" },
+    { name = "otter-model-catalog" },
     { name = "otter-model-extension" },
+    { name = "otter-openai" },
+    { name = "otter-zai-coding-plan" },
     { name = "pydantic" },
 ]
 
@@ -823,7 +826,10 @@ requires-dist = [
     { name = "otter-agent-session", editable = "packages/agent-session" },
     { name = "otter-bash-extension", editable = "packages/bash-extension" },
     { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-catalog", editable = "packages/model-catalog" },
     { name = "otter-model-extension", editable = "packages/model-extension" },
+    { name = "otter-openai", editable = "packages/openai" },
+    { name = "otter-zai-coding-plan", editable = "packages/zai-coding-plan" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
 
@@ -900,8 +906,6 @@ dependencies = [
     { name = "otter-core" },
     { name = "otter-model-catalog" },
     { name = "otter-model-stream" },
-    { name = "otter-openai" },
-    { name = "otter-zai-coding-plan" },
     { name = "pydantic" },
 ]
 
@@ -912,8 +916,6 @@ requires-dist = [
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-catalog", editable = "packages/model-catalog" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
-    { name = "otter-openai", editable = "packages/openai" },
-    { name = "otter-zai-coding-plan", editable = "packages/zai-coding-plan" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
 

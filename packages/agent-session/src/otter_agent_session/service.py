@@ -72,7 +72,7 @@ Presets: `with_extensions(*preset)` wraps a function with agent_session's interf
 itself, or another preset) and returns one with the same interface whose sessions get the preset's
 extensions before the ones given:
 
-    coding_agent = with_extensions(model_extension())(agent_session)
+    coding_agent = with_extensions(model_extension(my_catalog))(agent_session)
     session = await coding_agent(model, store, [calculator])   # set up: model_extension, calculator
 
 Stacked, the preset nearest the function is set up first: with_extensions(c) over

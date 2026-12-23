@@ -1,7 +1,7 @@
 [project]
 name = "otter-model-extension"
 version = "0.1.0"
-description = "An agent-session extension that switches the session's model through the model catalog and keeps the switch in the session"
+description = "An agent-session extension that switches the session's model through the catalog it is given and keeps the switch in the session"
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
@@ -10,8 +10,6 @@ dependencies = [
     "otter-agent-session",
     "otter-model-catalog",
     "otter-model-stream",
-    "otter-openai",
-    "otter-zai-coding-plan",
     "pydantic>=2.11",
 ]
 
@@ -21,8 +19,6 @@ otter-agent-loop = { workspace = true }
 otter-agent-session = { workspace = true }
 otter-model-catalog = { workspace = true }
 otter-model-stream = { workspace = true }
-otter-openai = { workspace = true }
-otter-zai-coding-plan = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8.12,<0.9.0"]

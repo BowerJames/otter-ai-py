@@ -11,8 +11,10 @@
 `extensions` parameter is what it needs) so that its sessions set up two extensions first, before
 the ones given:
 
-- the model extension (otter_model_extension's `model_extension()`): the `model` command switches
-  models through the catalog, keys from the environment, and the session resumes on its last switch;
+- the model extension (otter_model_extension's `model_extension(catalog)`): the `model` command
+  switches models, keys from the environment, and the session resumes on its last switch. The
+  preset chooses the providers a coding agent offers: its catalog has zai-coding-plan's and
+  openai's;
 - the bash extension (otter_bash_extension's `bash_extension(cwd)`): a `bash` tool whose commands
   start in `cwd`.
 
@@ -44,11 +46,20 @@ from otter_agent_session.service import AgentSession, with_extensions
 from otter_bash_extension.service import bash_extension
 from otter_coding_agent.config import CodingPreset
 from otter_core.errors import OtterError
+from otter_model_catalog.interfaces import Provider
+from otter_model_catalog.service import catalog
 from otter_model_extension.service import model_extension
+from otter_openai.service import openai
+from otter_zai_coding_plan.service import zai_coding_plan
 
 __all__ = ["CodingAgentError", "with_coding"]
 
 SessionFactory = TypeVar("SessionFactory", bound=Callable[..., Awaitable[AgentSession]])
+
+
+def _providers() -> list[Provider]:
+    """The providers a coding agent offers by default: zai-coding-plan's and openai's."""
+    return [zai_coding_plan(), openai()]
 
 
 class CodingAgentError(OtterError):
@@ -76,7 +87,7 @@ def with_coding(
     models = _slot(preset, "model_extension")
     bash = _slot(preset, "bash_extension")
     extensions = [
-        models if models is not None else model_extension(),
+        models if models is not None else model_extension(catalog(_providers())),
         bash if bash is not None else bash_extension(cwd),
     ]
 

@@ -333,14 +333,14 @@ packages/
 │              inside its setup call, never on itself; one that doesn't goes in a preset as
 │              `extension_factory(factory, *args, **kwargs)`, called for each session built (in
 │              preset order), its arguments checked against the factory when the preset is made
-├── model-extension/  otter-model-extension  an extension: `model_extension(api_keys=None,
-│              source=None, providers=None)` registers `model provider model protocol [thinking]`,
-│              which builds the model with a model-catalog catalog over `providers` (None:
-│              `default_providers()`, zai-coding-plan's and openai's; an unknown provider is refused
-│              before any key is looked up) and the provider's key from an ApiKeys lookup
+├── model-extension/  otter-model-extension  an extension: `model_extension(catalog,
+│              api_keys=None)` registers `model provider model protocol [thinking]`, which builds
+│              the model with the `catalog` it is given (interfaces.py's ModelCatalog, such as
+│              model-catalog's `catalog(providers)`: whoever composes the agent chooses the
+│              providers, and the extension imports no provider package; an unknown provider is
+│              refused before any key is looked up) and the provider's key from an ApiKeys lookup
 │              (`environment_api_keys()` by default; `given_api_keys(keys, fallback)` for keys in
-│              config first), or through a whole `source` used as is, switches to it and
-│              keeps the arguments as a `model_change` entry; `model` alone returns the current
+│              config first), switches to it and keeps the arguments as a `model_change` entry; `model` alone returns the current
 │              switch (None: the host's model); at setup the last `model_change` is built again and
 │              the session starts on it, and one that can't be built, or has no protocol, fails the
 │              build
@@ -359,8 +359,9 @@ packages/
 │              commands run as the agent's user, and approval belongs in a `before_tool_call` hook
 └── coding-agent/  otter-coding-agent  `with_coding(cwd, preset=CodingPreset())`: a decorator
                for any async function with agent_session's interface (an `extensions` parameter),
-               whose sessions set up the model extension and `bash_extension(cwd)` first, then the
-               extensions given; it is with_extensions with those two, so the result keeps the
+               whose sessions set up the model extension (over a catalog of zai-coding-plan and
+               openai: the preset chooses a coding agent's providers) and `bash_extension(cwd)`
+               first, then the extensions given; it is with_extensions with those two, so the result keeps the
                function's signature, type and defaults, adds no prompt, and stacks like it (the
                decorator nearest the function first); `preset` (config.py's CodingPreset:
                `model_extension`, `bash_extension`) replaces either with one built by the caller;

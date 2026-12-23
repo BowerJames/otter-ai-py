@@ -10,7 +10,10 @@ dependencies = [
     "otter-agent-loop",
     "otter-agent-session",
     "otter-bash-extension",
+    "otter-model-catalog",
     "otter-model-extension",
+    "otter-openai",
+    "otter-zai-coding-plan",
     "pydantic>=2.11",
 ]
 
@@ -20,7 +23,10 @@ otter-agent-core = { workspace = true }
 otter-agent-loop = { workspace = true }
 otter-agent-session = { workspace = true }
 otter-bash-extension = { workspace = true }
+otter-model-catalog = { workspace = true }
 otter-model-extension = { workspace = true }
+otter-openai = { workspace = true }
+otter-zai-coding-plan = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8.12,<0.9.0"]
