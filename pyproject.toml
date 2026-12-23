@@ -54,6 +54,7 @@ root_packages = [
     "otter_core",
     "otter_chat_completions",
     "otter_anthropic_messages",
+    "otter_openai_responses",
     "otter_model_stream",
     "otter_model_catalog",
     "otter_models_dev",
@@ -75,6 +76,7 @@ source_modules = ["otter_core"]
 forbidden_modules = [
     "otter_chat_completions",
     "otter_anthropic_messages",
+    "otter_openai_responses",
     "otter_model_stream",
     "otter_model_catalog",
     "otter_models_dev",
@@ -95,6 +97,7 @@ type = "layers"
 containers = [
     "otter_chat_completions",
     "otter_anthropic_messages",
+    "otter_openai_responses",
     "otter_model_stream",
     "otter_model_catalog",
     "otter_models_dev",

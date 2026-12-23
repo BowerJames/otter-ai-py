@@ -218,6 +218,11 @@ def test_an_unknown_protocol_is_refused(zai: ZaiCodingPlan) -> None:
         zai.model("glm-5.4", protocol="responses", api_key=KEY)  # type: ignore[arg-type]  # the runtime guard
 
 
+def test_a_protocol_z_ai_doesnt_speak_is_refused(zai: ZaiCodingPlan) -> None:
+    with pytest.raises(ZaiCodingPlanError, match="^zai-coding-plan speaks chat-completions or anthropic-messages, not 'openai-responses'$"):
+        zai.model("glm-5.4", protocol="openai-responses", api_key=KEY)
+
+
 def test_an_unknown_thinking_level_is_refused(zai: ZaiCodingPlan) -> None:
     levels = ", ".join(THINKING_LEVELS)
     with pytest.raises(ZaiCodingPlanError, match=f"^thinking must be one of {levels}, not 'extreme'$"):

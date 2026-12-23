@@ -203,9 +203,18 @@ packages/
 ├── anthropic-messages/  otter-anthropic-messages  streams Anthropic Messages API turns via the
 │              anthropic SDK (content blocks, thinking signatures, prompt-cache breakpoints);
 │              `anthropic_messages_streamer` builds a model (messages in the protocol's own shape)
+├── openai-responses/  otter-openai-responses  streams OpenAI Responses API turns via the openai
+│              SDK, statelessly: each call sends the whole conversation with `store: false` and
+│              `include: [reasoning.encrypted_content]`, so reasoning (an id and encrypted content)
+│              comes back with the turn and is sent again with the next one, nothing kept by the
+│              API; the system message is sent as `instructions`, a tool's unset `strict` as false;
+│              `openai_responses_streamer` builds a model (input items in the protocol's own shape)
 ├── model-stream/  otter-model-stream  one turn through any protocol, with the conversation and
 │              events in one neutral shape; `neutral_streamer` adapts a protocol package's streamer
-│              (`streamer: !ref ...`) into a model
+│              (`streamer: !ref ...`) into a model. Protocols: chat-completions,
+│              anthropic-messages, openai-responses. Reasoning keeps the protocol that made it and
+│              its opaque fields (id, signature, encrypted), sent back only to that protocol; a
+│              failed tool result goes to protocols without an error flag as "Error: " + content
 ├── model-catalog/  otter-model-catalog  models chosen by provider, model, protocol and thinking
 │              level, routed to the provider packages it is given: `catalog(providers)` (each id once)
 │              lists their ids (`providers()`) and their own model summaries (`models(provider=None)`)
@@ -236,11 +245,13 @@ packages/
 │              argument replaces the level's)
 ├── openai/    otter-openai   OpenAI as a provider, in the same shape: `openai()` gives one whose
 │              `models()` lists OpenAI's current chat models (from models-dev's copy) and whose
-│              `model(...)` builds one over chat-completions only (no Responses package yet); models
+│              `model(...)` builds one over chat-completions or openai-responses (the one for
+│              thinking with tools: some models refuse tools while thinking over chat); models
 │              that can't chat (embedding, image) and deprecated ones are refused; no token limit is
 │              set (reasoning counts against it); thinking maps to the nearest reasoning_effort
 │              (none -> the lowest effort for a model that can't turn thinking off, nothing for a
-│              model that doesn't reason). Each provider keeps its types and knowledge to itself:
+│              model that doesn't reason). Each provider lists the protocols it speaks itself, never
+│              model-stream's whole list. Each provider keeps its types and knowledge to itself:
 │              providers share no code and don't import each other
 ├── agent-loop/  otter-agent-loop  runs a Model, offered tool definitions, until it answers,
 │              sending every call to a ToolExecutor; owns the Model, ToolExecutor and HookBus

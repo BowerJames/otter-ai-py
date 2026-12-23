@@ -1,12 +1,14 @@
-"""OpenAI as a provider: its current chat models over chat-completions.
+"""OpenAI as a provider: its current chat models over chat-completions or openai-responses.
 
     provider = openai()
     provider.models()                                        # the models model() builds
-    model = provider.model("gpt-6-luna", protocol="chat-completions", api_key=key, thinking="low")
+    model = provider.model("gpt-6-luna", protocol="openai-responses", api_key=key, thinking="low")
 
-`model()` gives a neutral model (model-stream's NeutralStreamer) through chat-completions' streamer,
+`model()` gives a neutral model (model-stream's NeutralStreamer) through the protocol's streamer,
 with what this package knows of OpenAI: its endpoint, its settings, and how a thinking level is sent.
-OpenAI is spoken to over chat-completions only (there is no Responses package yet). The key comes
+Every model is offered over both protocols. Over chat-completions, some models refuse tools while
+they think (gpt-6-luna says to set reasoning_effort none); openai-responses takes both, carrying the
+reasoning across tool turns, so it is the one to use for thinking with tools. The key comes
 with each call, so the provider reads no environment and holds no secret. `overrides` are the
 streamer's own arguments, applied last over OpenAI's settings, objects merged key by key; they may
 change `base_url` (a proxy, a test server), never the model or the key, which are model()'s own. An
@@ -16,8 +18,9 @@ The models come from models-dev's shipped copy of models.dev (config.py's MODELS
 when the provider is made; nothing is read from the network. Only current chat models are built and
 listed: embedding and image models can't chat, and models.dev's deprecated models are refused.
 
-No token limit is set: OpenAI's reasoning models count reasoning against max_completion_tokens, so
-a default limit could cut an answer off. Overrides can set one.
+No token limit is set: OpenAI's reasoning models count reasoning against the limit
+(max_completion_tokens, max_output_tokens), so a default limit could cut an answer off. Overrides
+can set one.
 
 Thinking, on the shared scale (none, minimal, low, medium, high, xhigh, max), is sent as
 `reasoning_effort`: the nearest of the model's effort levels (a tie goes to the higher). A model that
@@ -36,8 +39,9 @@ from pydantic import JsonValue, SecretStr, ValidationError
 from otter_chat_completions.service import chat_completions_streamer
 from otter_core.errors import OtterError
 from otter_model_stream.conversation import Protocol
-from otter_model_stream.service import NeutralStreamer, neutral_streamer
+from otter_model_stream.service import NeutralStreamer, ProtocolStreamer, neutral_streamer
 from otter_models_dev.service import ModelsDev, models_dev
+from otter_openai_responses.service import openai_responses_streamer
 from otter_openai.config import (
     MODELS_DEV_QUERY,
     PROVIDER_ID,
@@ -57,14 +61,20 @@ JsonObject = dict[str, JsonValue]
 BASE_URL = "https://api.openai.com/v1"
 """OpenAI's API; models.dev lists none for OpenAI."""
 
-PROTOCOL: Final = "chat-completions"
+PROTOCOLS: Final[tuple[Protocol, ...]] = ("chat-completions", "openai-responses")
 
-SETTINGS: Final[JsonObject] = {
-    "max_retries": 2,
-    "stream_options": {"include_usage": True},  # token usage at the end of the stream
+SETTINGS: Final[dict[Protocol, JsonObject]] = {
+    "chat-completions": {
+        "max_retries": 2,
+        "stream_options": {"include_usage": True},  # token usage at the end of the stream
+    },
+    "openai-responses": {
+        "max_retries": 2,  # usage always comes at the end of a response
+    },
 }
-"""OpenAI's settings: chat-completions streamer arguments, by their own names. The SDK's own timeout
-(10 minutes) is kept, which suits long reasoning."""
+"""OpenAI's settings for each protocol: its streamer's arguments, by their own names. The SDK's own
+timeout (10 minutes) is kept, which suits long reasoning. Both streamers take thinking as
+`reasoning_effort`."""
 
 RESERVED = ("api_key", "model")
 
@@ -94,8 +104,8 @@ class OpenAIProvider:
         thinking: ThinkingLevel | None = None,
         overrides: Mapping[str, JsonValue] = {},  # noqa: B006  # only read
     ) -> NeutralStreamer:
-        """`model` as a neutral model over `protocol` (chat-completions), at `thinking` (None sends
-        no thinking settings), with `overrides` applied last."""
+        """`model` as a neutral model over `protocol` (chat-completions or openai-responses), at
+        `thinking` (None sends no thinking settings), with `overrides` applied last."""
         found = self._data.models.get(model)
         if found is None:
             raise OpenAIProviderError(f"{PROVIDER_ID} has no model {model!r}{_did_you_mean(model, self._buildable())}")
@@ -104,8 +114,8 @@ class OpenAIProvider:
         if _deprecated(found):
             raise OpenAIProviderError(f"{PROVIDER_ID}'s {model} is deprecated; model() builds current models only")
         given: object = protocol  # the runtime guards: callers may pass any text
-        if given != PROTOCOL:
-            raise OpenAIProviderError(f"{PROVIDER_ID} speaks {PROTOCOL}, not {given!r}")
+        if given not in PROTOCOLS:
+            raise OpenAIProviderError(f"{PROVIDER_ID} speaks {' or '.join(PROTOCOLS)}, not {given!r}")
         level: object = thinking
         if level is not None and level not in THINKING_LEVELS:
             raise OpenAIProviderError(f"thinking must be one of {', '.join(THINKING_LEVELS)}, not {level!r}")
@@ -116,21 +126,28 @@ class OpenAIProvider:
         if taken := sorted(patch.keys() & overrides.keys()):  # an override of the setting itself replaces it
             patch = {key: value for key, value in patch.items() if key not in taken}
             said = f"{said}, replaced by the overrides' {', '.join(taken)}"
-        arguments = _merged(_merged(SETTINGS, patch), overrides)
+        arguments = _merged(_merged(SETTINGS[protocol], patch), overrides)
         arguments.setdefault("base_url", BASE_URL)
-        logger.info("%s: %s over %s, %s", PROVIDER_ID, model, PROTOCOL, said)
+        logger.info("%s: %s over %s, %s", PROVIDER_ID, model, protocol, said)
         try:
-            return neutral_streamer(chat_completions_streamer(api_key=api_key, model=model, **arguments))  # type: ignore[arg-type]  # checked by the streamer
+            return neutral_streamer(_streamer(protocol, api_key, model, arguments))
         except (TypeError, ValidationError) as exc:
-            raise OpenAIProviderError(f"{model} over {PROTOCOL}: the streamer refused the arguments: {exc}") from exc
+            raise OpenAIProviderError(f"{model} over {protocol}: the streamer refused the arguments: {exc}") from exc
 
     def _buildable(self) -> list[str]:
         return [model.id for model in self._data.models.values() if _chats(model) and not _deprecated(model)]
 
 
 def openai() -> OpenAIProvider:
-    """OpenAI: its current chat models over chat-completions."""
+    """OpenAI: its current chat models over chat-completions or openai-responses."""
     return OpenAIProvider(_read(models_dev()))
+
+
+def _streamer(protocol: Protocol, api_key: SecretStr, model: str, arguments: JsonObject) -> ProtocolStreamer:
+    """The protocol's streamer; it checks the arguments itself."""
+    if protocol == "openai-responses":
+        return openai_responses_streamer(api_key=api_key, model=model, **arguments)  # type: ignore[arg-type]
+    return chat_completions_streamer(api_key=api_key, model=model, **arguments)  # type: ignore[arg-type]
 
 
 # --- Models --------------------------------------------------------------------------------
@@ -149,7 +166,7 @@ def _summary(model: OpenAIModel) -> ModelSummary:
     return ModelSummary(
         id=model.id,
         name=model.name,
-        protocols=[PROTOCOL],
+        protocols=list(PROTOCOLS),
         reasoning=model.reasoning,
         efforts=_efforts(model),
         tool_call=model.tool_call,

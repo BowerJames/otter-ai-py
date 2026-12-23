@@ -15,20 +15,28 @@ KEY = SecretStr("stand-in-key")
 
 
 class Captured:
-    """Stands in for the chat-completions streamer and the neutral wrapper, keeping what was asked."""
+    """Stands in for both protocols' streamers and the neutral wrapper, keeping what was asked of which."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.protocols: list[str] = []
 
     def streamer(self, **arguments: Any) -> str:
         self.calls.append(arguments)
+        self.protocols.append("chat-completions")
         return "streamer"
+
+    def responses(self, **arguments: Any) -> str:
+        self.calls.append(arguments)
+        self.protocols.append("openai-responses")
+        return "responses streamer"
 
 
 @pytest.fixture
 def captured(monkeypatch: pytest.MonkeyPatch) -> Captured:
     seen = Captured()
     monkeypatch.setattr(service, "chat_completions_streamer", seen.streamer)
+    monkeypatch.setattr(service, "openai_responses_streamer", seen.responses)
     monkeypatch.setattr(service, "neutral_streamer", lambda streamer: f"neutral({streamer})")
     return seen
 
@@ -73,7 +81,7 @@ def test_the_current_chat_models_come_from_models_dev_s_copy(provider: OpenAIPro
         "provider": "openai",
         "id": "gpt-6-luna",
         "name": "GPT-6 Luna",
-        "protocols": ["chat-completions"],
+        "protocols": ["chat-completions", "openai-responses"],
         "reasoning": True,
         "efforts": ["none", "low", "medium", "high", "xhigh", "max"],
         "tool_call": True,
@@ -122,6 +130,27 @@ def test_chat_completions_gets_openai_s_settings_and_endpoint(provider: OpenAIPr
         "max_retries": 2,
         "stream_options": {"include_usage": True},
     }
+    assert captured.protocols == ["chat-completions"]
+
+
+def test_openai_responses_gets_openai_s_settings_and_endpoint(provider: OpenAIProvider, captured: Captured) -> None:
+    made: object = provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, thinking="low")
+    assert made == "neutral(responses streamer)"
+    assert sent(captured) == {
+        "api_key": "stand-in-key",
+        "model": "gpt-6-luna",
+        "base_url": "https://api.openai.com/v1",
+        "max_retries": 2,
+        "reasoning_effort": "low",
+    }
+    assert captured.protocols == ["openai-responses"]
+
+
+def test_openai_responses_builds_a_real_streamer(provider: OpenAIProvider) -> None:
+    from otter_model_stream.service import NeutralStreamer
+
+    made = provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, thinking="none")
+    assert isinstance(made, NeutralStreamer)
 
 
 @pytest.mark.parametrize(
@@ -238,7 +267,7 @@ def test_a_deprecated_model_is_refused(provider: OpenAIProvider) -> None:
 
 
 def test_anthropic_messages_is_refused(provider: OpenAIProvider) -> None:
-    with pytest.raises(OpenAIProviderError, match="^openai speaks chat-completions, not 'anthropic-messages'$"):
+    with pytest.raises(OpenAIProviderError, match="^openai speaks chat-completions or openai-responses, not 'anthropic-messages'$"):
         provider.model("gpt-6-luna", protocol="anthropic-messages", api_key=KEY)
 
 

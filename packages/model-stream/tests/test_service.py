@@ -15,6 +15,7 @@ from otter_anthropic_messages.config import RequestSettings as AnthropicSettings
 from otter_anthropic_messages.service import AnthropicMessagesStreamer
 from otter_chat_completions.config import RequestSettings as ChatSettings
 from otter_chat_completions.service import ChatCompletionsStreamer
+from otter_openai_responses.service import OpenAIResponsesStreamer
 from otter_model_stream.config import Tool
 from otter_model_stream.conversation import (
     AssistantMessage,
@@ -398,13 +399,17 @@ async def test_closing_closes_the_streamer() -> None:
 
 
 def test_only_a_protocol_streamer_is_accepted_by_its_component() -> None:
-    # neutral_streamer's parameter names the two protocol streamers; otter-dev checks it with isinstance.
+    # neutral_streamer's parameter names the protocol streamers; otter-dev checks it with isinstance.
     import typing
 
     from otter_model_stream import service
 
     hint = typing.get_type_hints(service.neutral_streamer, include_extras=True)["streamer"]
-    assert set(typing.get_args(typing.get_args(hint)[0])) == {ChatCompletionsStreamer, AnthropicMessagesStreamer}
+    assert set(typing.get_args(typing.get_args(hint)[0])) == {
+        ChatCompletionsStreamer,
+        AnthropicMessagesStreamer,
+        OpenAIResponsesStreamer,
+    }
 
 
 @pytest.mark.parametrize("fixture", ["zai_tool_use.sse"])

@@ -6,7 +6,7 @@ its own, into a model:
 
     factory: otter_model_stream:neutral_streamer
     config:
-      streamer: !ref chat_completions:streamer:glm    # or an anthropic-messages streamer
+      streamer: !ref chat_completions:streamer:glm    # or an anthropic-messages or openai-responses streamer
 
 Called like any model, `model(system_message=..., messages=..., tools=...)`, it turns the neutral
 conversation and tools into the streamer's protocol, and the streamer's events back into neutral
@@ -24,6 +24,7 @@ from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 import otter_anthropic_messages.events as am_events
 import otter_chat_completions.events as cc_events
+import otter_openai_responses.events as or_events
 from otter_anthropic_messages.config import Message as AnthropicMessage
 from otter_anthropic_messages.config import Tool as AnthropicTool
 from otter_anthropic_messages.service import AnthropicMessagesStreamer
@@ -31,6 +32,9 @@ from otter_chat_completions.config import Message as ChatMessage
 from otter_chat_completions.config import Tool as ChatTool
 from otter_chat_completions.service import ChatCompletionsStreamer
 from otter_core.errors import OtterError
+from otter_openai_responses.config import InputItem as ResponsesItem
+from otter_openai_responses.config import Tool as ResponsesTool
+from otter_openai_responses.service import OpenAIResponsesStreamer
 from otter_model_stream.config import Tool
 from otter_model_stream.conversation import (
     AssistantBlock,
@@ -70,13 +74,15 @@ ConversationMessage = UserMessage | AssistantMessage | ToolMessage
 """A message of the neutral conversation."""
 
 
-ProtocolStreamer = ChatCompletionsStreamer | AnthropicMessagesStreamer
+ProtocolStreamer = ChatCompletionsStreamer | AnthropicMessagesStreamer | OpenAIResponsesStreamer
 """A protocol package's own streamer, which a NeutralStreamer adapts."""
 
 _CHAT_MESSAGES = TypeAdapter(list[ChatMessage])
 _CHAT_TOOLS = TypeAdapter(list[ChatTool])
 _ANTHROPIC_MESSAGES = TypeAdapter(list[AnthropicMessage])
 _ANTHROPIC_TOOLS = TypeAdapter(list[AnthropicTool])
+_RESPONSES_ITEMS = TypeAdapter(list[ResponsesItem])
+_RESPONSES_TOOLS = TypeAdapter(list[ResponsesTool])
 
 
 class NeutralStreamer:
@@ -103,6 +109,14 @@ class NeutralStreamer:
             ) as chat_events:
                 async for event in _turn(_from_chat(raw) async for raw in chat_events):
                     yield event
+        elif isinstance(streamer, OpenAIResponsesStreamer):
+            items = _convert(_RESPONSES_ITEMS, _responses_items(messages), "openai-responses input items")
+            responses_tools = _convert(_RESPONSES_TOOLS, _responses_tools(tools), "openai-responses tools")
+            async with aclosing(
+                streamer(system_message=system_message, messages=items, tools=responses_tools)
+            ) as responses_events:
+                async for event in _turn(_from_responses(responses_events)):
+                    yield event
         else:
             anthropic_messages = _convert(
                 _ANTHROPIC_MESSAGES, _anthropic_messages(list(messages)), "anthropic-messages messages"
@@ -122,7 +136,7 @@ class NeutralStreamer:
 def neutral_streamer(
     streamer: Annotated[
         ProtocolStreamer,
-        Field(description="A protocol package's streamer: chat-completions or anthropic-messages."),
+        Field(description="A protocol package's streamer: chat-completions, anthropic-messages or openai-responses."),
     ],
 ) -> NeutralStreamer:
     """A model that streams turns of the neutral conversation through `streamer`'s protocol."""
@@ -389,6 +403,111 @@ def _anthropic_usage(usage: am_events.Usage) -> Usage:
         cache_read_tokens=usage.cache_read_input_tokens,
         cache_write_tokens=usage.cache_creation_input_tokens,
     )
+
+
+# --- openai-responses ------------------------------------------------------------------------
+
+RESPONSES_INCOMPLETE: dict[str, FinishReason] = {
+    "max_output_tokens": "length",
+    "content_filter": "refusal",
+}
+
+
+def _responses_items(conversation: Sequence[ConversationMessage]) -> list[JsonValue]:
+    """The conversation as input items, each block of an assistant message in the order the model
+    produced it: its reasoning goes back only if this protocol produced it with an id."""
+    items: list[JsonValue] = []
+    for message in conversation:
+        match message:
+            case UserMessage():
+                items.append({"type": "message", "role": "user", "content": message.content})
+            case ToolMessage():
+                output = f"Error: {message.content}" if message.is_error else message.content
+                items.append({"type": "function_call_output", "call_id": message.tool_call_id, "output": output})
+            case AssistantMessage():
+                for block in message.blocks():
+                    match block:
+                        case TextBlock(text=text):
+                            items.append({"type": "message", "role": "assistant", "content": text})
+                        case ReasoningBlock() if block.protocol == "openai-responses" and block.id is not None:
+                            items.append({
+                                "type": "reasoning",
+                                "id": block.id,
+                                "summary": [block.text] if block.text else [],
+                                "encrypted_content": block.encrypted,
+                            })
+                        case ToolCallBlock():
+                            items.append({
+                                "type": "function_call",
+                                "call_id": block.id,
+                                "name": block.name,
+                                "arguments": block.arguments,
+                            })
+    return items
+
+
+def _responses_tools(tools: Sequence[Tool]) -> list[JsonValue]:
+    return [{"type": "function", **_tool_fields(tool, "parameters")} for tool in tools]
+
+
+async def _from_responses(events: AsyncIterator[or_events.StreamEvent]) -> AsyncGenerator[_Mapped]:
+    """The protocol's events as neutral ones. A completed turn's reason depends on whether it made
+    function calls, which its Message, sent before its Finish, says."""
+    called = False
+    async for event in events:
+        match event:
+            case or_events.TextDelta(text=text):
+                yield TextDelta(text=text)
+            case or_events.ReasoningDelta(text=text):
+                yield ReasoningDelta(text=text)
+            case or_events.ToolCallDelta():
+                yield ToolCallDelta(index=event.index, id=event.id, name=event.name, arguments=event.arguments)
+            case or_events.ToolCall():
+                pass  # announced, complete, in the turn's AssistantMessageEvent
+            case or_events.Message(output=output):
+                blocks: list[AssistantBlock] = []
+                for item in output:
+                    match item:
+                        case or_events.ReplyText(text=text):
+                            if text:
+                                blocks.append(TextBlock(type="text", text=text))
+                        case or_events.ReplyReasoning():
+                            blocks.append(
+                                ReasoningBlock(
+                                    type="reasoning",
+                                    text="\n\n".join(item.summary or item.text),
+                                    protocol="openai-responses",
+                                    id=item.id,
+                                    encrypted=item.encrypted_content,
+                                )
+                            )
+                        case or_events.ReplyFunctionCall():
+                            called = True
+                            blocks.append(
+                                ToolCallBlock(type="tool_call", id=item.call_id, name=item.name, arguments=item.arguments)
+                            )
+                yield _reply(blocks)
+            case or_events.Finish(status=status, incomplete_reason=incomplete, usage=usage):
+                reason: FinishReason
+                if status == "completed":
+                    reason = "tool_calls" if called else "stop"
+                else:
+                    reason = RESPONSES_INCOMPLETE.get(incomplete or "", "other")
+                yield _Ending(
+                    reason=reason,
+                    provider_reason=incomplete or status,
+                    usage=(
+                        Usage(
+                            input_tokens=usage.input_tokens,
+                            output_tokens=usage.output_tokens,
+                            cache_read_tokens=usage.cached_tokens,
+                            cache_write_tokens=usage.cache_write_tokens,
+                            reasoning_tokens=usage.reasoning_tokens,
+                        )
+                        if usage is not None
+                        else None
+                    ),
+                )
 
 
 # --- shared ----------------------------------------------------------------------------------

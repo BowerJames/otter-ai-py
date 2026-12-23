@@ -1,7 +1,7 @@
 """The neutral conversation: the messages every protocol accepts, and that model-stream's events
 carry. config.py, events.py and interfaces.py all build on it, so it sits below them.
 
-Reasoning blocks record the protocol that produced them. Opaque fields (`signature`,
+Reasoning blocks record the protocol that produced them. Opaque fields (`id`, `signature`,
 `encrypted`) only work with that protocol, so adapters send them only there; plain reasoning
 text goes wherever the protocol accepts it.
 
@@ -28,8 +28,8 @@ __all__ = [
     "UserMessage",
 ]
 
-Protocol = Literal["chat-completions", "anthropic-messages"]
-PROTOCOLS: tuple[Protocol, ...] = ("chat-completions", "anthropic-messages")
+Protocol = Literal["chat-completions", "anthropic-messages", "openai-responses"]
+PROTOCOLS: tuple[Protocol, ...] = ("chat-completions", "anthropic-messages", "openai-responses")
 """Supported protocols, named after the packages that implement them."""
 
 
@@ -49,13 +49,14 @@ class ReasoningBlock(BaseConfig):
     type: Literal["reasoning"]
     text: str = Field(default="", description="The reasoning text; empty when the API withheld it.")
     protocol: Protocol | None = Field(default=None, description="The protocol that produced it.")
+    id: str | None = Field(default=None, description="The API's id for the reasoning; only valid for `protocol`.")
     signature: str | None = Field(default=None, description="The API's signature; only valid for `protocol`.")
     encrypted: str | None = Field(default=None, description="Encrypted reasoning; only valid for `protocol`.")
 
     @model_validator(mode="after")
     def _opaque_fields_name_their_protocol(self) -> Self:
-        if (self.signature is not None or self.encrypted is not None) and self.protocol is None:
-            raise ValueError("reasoning with a signature or encrypted data must say which protocol produced it")
+        if (self.id is not None or self.signature is not None or self.encrypted is not None) and self.protocol is None:
+            raise ValueError("reasoning with an id, a signature or encrypted data must say which protocol produced it")
         return self
 
 

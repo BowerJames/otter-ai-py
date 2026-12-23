@@ -39,7 +39,7 @@ from pydantic import JsonValue, SecretStr, ValidationError
 from otter_anthropic_messages.service import anthropic_messages_streamer
 from otter_chat_completions.service import chat_completions_streamer
 from otter_core.errors import OtterError
-from otter_model_stream.conversation import PROTOCOLS, Protocol
+from otter_model_stream.conversation import Protocol
 from otter_model_stream.service import NeutralStreamer, neutral_streamer
 from otter_models_dev.service import ModelsDev, models_dev
 from otter_zai_coding_plan.config import (
@@ -60,6 +60,9 @@ JsonObject = dict[str, JsonValue]
 
 ANTHROPIC_BASE_URL = "https://api.z.ai/api/anthropic"
 """Z.ai's Anthropic-compatible endpoint; models.dev lists only the OpenAI-compatible one."""
+
+PROTOCOLS: Final[tuple[Protocol, ...]] = ("chat-completions", "anthropic-messages")
+"""What Z.ai speaks: its own list, not every protocol model-stream knows."""
 
 SETTINGS: Final[dict[Protocol, JsonObject]] = {
     "chat-completions": {
