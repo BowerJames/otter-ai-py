@@ -24,7 +24,6 @@ uv run otter-dev run ... --log-level info            # record info logs too, not
 uv run otter-dev rerun ID                            # run a recorded run again, with the code as it is now
 uv run otter-dev root                    # print the local root directory and its source
 uv run otter-dev runs list               # run files, newest first (--scenario, --component, --status, --last N)
-uv run scripts/generate_catalog.py       # regenerate model-catalog's models/<id>.json from models.dev
 uv run scripts/update_models_dev.py      # update models-dev's shipped copy of models.dev
 uv run otter-dev runs clean --older-than 7d -y   # remove runs (--keep N, --status, --all, --dry-run)
 ```
@@ -65,6 +64,8 @@ components:                                     # each entry: an id and how to b
       catalog: !id catalog                      # the scenario's component with that id
       provider: zai-coding-plan
       model: glm-5.4
+      protocol: chat-completions
+      api_key: !secret ZAI_CODING_PLAN_API_KEY
       thinking: low
 actions:                                        # in order; leave out to check only that it builds
   - target: model                               # the id of the component to act on
@@ -78,7 +79,7 @@ actions:                                        # in order; leave out to check o
 # local/components/model_catalog/catalog/zai.yaml
 factory: otter_model_catalog:catalog
 config:
-  api_keys: {zai-coding-plan: !secret ZAI_CODING_PLAN_API_KEY}
+  providers: [!component {factory: otter_zai_coding_plan:zai_coding_plan}]
 ```
 ```yaml
 # local/actions/stream/ask.yaml: an action file never says what it acts on
@@ -147,8 +148,8 @@ def agent_core(
   parameters, each `Annotated[..., Field(description=...)]`, typed with ordinary hints. A config
   model may be a parameter's type. They import nothing from otter-dev; the signature is the
   interface.
-- Everything a factory needs comes through its parameters (model-catalog's `catalog` takes API keys
-  as `api_keys: {provider: !secret NAME}`), never from the working folder or the environment. The
+- Everything a factory needs comes through its parameters (model-catalog's `model` takes its API
+  key as `api_key: !secret NAME`), never from the working folder or the environment. The
   one exception is model-extension's default key lookup (see Secrets).
 - Check that what you are given fits your interface when you build (agent-core checks the model
   is callable), with an `OtterError` that says what was wrong.
@@ -206,8 +207,14 @@ packages/
 │              events in one neutral shape; `neutral_streamer` adapts a protocol package's streamer
 │              (`streamer: !ref ...`) into a model
 ├── model-catalog/  otter-model-catalog  models chosen by provider, model, protocol and thinking
-│              level (`catalog`, `model`): a protocol streamer built from shipped provider data, made
-│              neutral; the reference for package data (providers/ by hand, models/ generated)
+│              level, routed to the provider packages it is given: `catalog(providers)` (each id once)
+│              lists their ids (`providers()`) and their own model summaries (`models(provider=None)`)
+│              and sends `model(provider, model, *, protocol, api_key, thinking=None, overrides={})`
+│              to the provider with that id, passing its errors on as they are; it refuses only a
+│              provider it wasn't given. The component factory `model(catalog, ...)` takes the same,
+│              protocol and api_key required. interfaces.py says what it asks of a provider
+│              (Provider, Summary, ThinkingLevel), by shape: providers never import it. It knows no
+│              provider itself, holds no key and reads nothing
 ├── models-dev/  otter-models-dev  a saved copy of the parts of models.dev we use, in models.dev's own
 │              shape: `models_dev(path=<shipped copy>, source=<models.dev's api.json>)`; `query(jq)`
 │              reads the copy and returns its one result (null for what isn't there; callers
@@ -216,8 +223,7 @@ packages/
 │              changed, else refused and the copy left alone). Nothing of ours goes in it:
 │              corrections belong to whoever reads it. The shipped copy, models-dev.json, is written
 │              only by scripts/update_models_dev.py, whose KEPT says what to keep (each provider
-│              package that reads it gives its own query), as a change to commit; model-catalog
-│              doesn't use it yet
+│              package that reads it gives its own query), as a change to commit
 ├── zai-coding-plan/  otter-zai-coding-plan  Z.ai's GLM Coding Plan as a provider: `zai_coding_plan()`
 │              gives one whose `models()` lists the plan's models (from models-dev's copy) and whose
 │              `model(model, *, protocol, api_key, thinking=None, overrides={})` gives a neutral
@@ -298,13 +304,16 @@ packages/
 │              `extension_factory(factory, *args, **kwargs)`, called for each session built (in
 │              preset order), its arguments checked against the factory when the preset is made
 ├── model-extension/  otter-model-extension  an extension: `model_extension(api_keys=None,
-│              source=None)` registers `model provider model [protocol] [thinking]`, which builds the
-│              model with model-catalog's catalog and the provider's key from an ApiKeys lookup
+│              source=None, providers=None)` registers `model provider model protocol [thinking]`,
+│              which builds the model with a model-catalog catalog over `providers` (None:
+│              `default_providers()`, zai-coding-plan's and openai's; an unknown provider is refused
+│              before any key is looked up) and the provider's key from an ApiKeys lookup
 │              (`environment_api_keys()` by default; `given_api_keys(keys, fallback)` for keys in
 │              config first), or through a whole `source` used as is, switches to it and
 │              keeps the arguments as a `model_change` entry; `model` alone returns the current
 │              switch (None: the host's model); at setup the last `model_change` is built again and
-│              the session starts on it, and one that can't be built fails the build
+│              the session starts on it, and one that can't be built, or has no protocol, fails the
+│              build
 ├── bash-extension/  otter-bash-extension  an extension: `bash_extension(cwd, timeout=120,
 │              max_output=30_000, env={}, inherit_env=False)` registers a `bash` tool: each call
 │              runs `bash -c` as its own process in `cwd` (nothing carries between calls), in its
@@ -398,12 +407,13 @@ match the Protocols structurally and never import the consumer.
 A package may import another package's `config`, `events`, `interfaces` and `service`. Declare it
 as a workspace dependency. Build on the other package's models rather than copying them.
 Composition across packages normally happens in components (`model: !ref model_catalog:model:glm-chat-low`),
-not imports.
+not imports. Provider packages (zai-coding-plan, openai) are the exception that proves it: each keeps
+its own types and knowledge, shares no code with the others and imports none of them, and meets
+model-catalog's interfaces by shape.
 
 Data that ships with a package lives inside `src/otter_<name>/`, is tracked, and has a test that
-loads every file. model-catalog ships two kinds per provider: `providers/<id>.yaml`, written by
-hand, and `models/<id>.json`, generated from models.dev by `scripts/generate_catalog.py` and never
-edited (correct models.dev in the YAML's `models:` section). Show where values came from.
+loads it. models-dev's `models-dev.json` is written only by `scripts/update_models_dev.py`, never by
+hand; what a provider knows beyond it is code in the provider package. Show where values came from.
 
 ## External APIs (see packages/chat-completions)
 

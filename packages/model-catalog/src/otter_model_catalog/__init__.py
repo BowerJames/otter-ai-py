@@ -1,4 +1,4 @@
-"""Models chosen by provider, model, protocol and thinking level, from shipped provider data."""
+"""Models chosen by provider, model, protocol and thinking level, routed to the provider packages it is given."""
 
 from otter_model_catalog.service import catalog, model
 

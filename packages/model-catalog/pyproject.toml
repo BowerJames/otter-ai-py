@@ -1,20 +1,16 @@
 [project]
 name = "otter-model-catalog"
 version = "0.1.0"
-description = "Models chosen by provider, model, protocol and thinking level, from shipped provider data generated from models.dev"
+description = "Models chosen by provider, model, protocol and thinking level, routed to the provider packages it is given"
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
-    "otter-anthropic-messages",
-    "otter-chat-completions",
     "otter-core",
     "otter-model-stream",
     "pydantic>=2.11",
 ]
 
 [tool.uv.sources]
-otter-anthropic-messages = { workspace = true }
-otter-chat-completions = { workspace = true }
 otter-core = { workspace = true }
 otter-model-stream = { workspace = true }
 

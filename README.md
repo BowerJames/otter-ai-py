@@ -16,7 +16,7 @@ composed in code or described in files.
 | `chat-completions` | Streams OpenAI-style chat completions |
 | `anthropic-messages` | Streams Anthropic Messages API turns (thinking, prompt caching) |
 | `model-stream` | One neutral conversation and event shape over any protocol |
-| `model-catalog` | Models chosen by provider, model, protocol and thinking level |
+| `model-catalog` | Models chosen by provider, model, protocol and thinking level, routed to the provider packages it is given |
 | `models-dev` | A saved copy of the parts of models.dev we use, updated and read with jq |
 | `zai-coding-plan` | Z.ai's GLM Coding Plan as a provider: its models over chat-completions or anthropic-messages |
 | `openai` | OpenAI as a provider: its current chat models over chat-completions |

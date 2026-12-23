@@ -73,7 +73,7 @@ def read_config_file(path: str | Path) -> dict[str, object]:
 
 def load_config[ConfigT: BaseModel](path: str | Path, model: type[ConfigT]) -> ConfigT:
     """Read the config file at `path` and validate it as `model`: data files a package reads
-    itself, such as model-catalog's providers."""
+    itself."""
     data = read_config_file(path)
     try:
         return model.model_validate(data)

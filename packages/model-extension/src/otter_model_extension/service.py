@@ -4,7 +4,7 @@
     await session.command("model", "zai-coding-plan", "glm-5.4", "anthropic-messages", "low")
     await session.command("model")   # which model the session is on: the last switch, or None
 
-- `model provider model [protocol] [thinking]` builds the model, switches the session to it with
+- `model provider model protocol [thinking]` builds the model, switches the session to it with
   `set_model` (for the runs that start afterwards; a run in progress keeps its model), and keeps
   the switch as a `model_change` entry: the arguments (config.py's ModelChange), never the model.
   It returns that data. If the model can't be built, the command fails and nothing changes.
@@ -15,10 +15,12 @@
   can't be built, or doesn't fit, fails the build, naming the entry: the session never quietly
   runs on a model other than the one it recorded.
 
-Models are built with model-catalog's catalog. The extension asks its `api_keys` lookup for a
-provider's key each time it builds a model of that provider (interfaces.py's ApiKeys), and builds a
-catalog with just that key; a provider with no key fails the build of its models, saying how to
-give one. Two lookups ship here:
+Models are built by a model-catalog catalog over the extension's `providers`: by default the
+provider packages that ship, zai-coding-plan's and openai's; each knows its own models, protocols
+and thinking. A provider the catalog doesn't have is refused before any key is looked up. The
+extension asks its `api_keys` lookup for a provider's key each time it builds a model of that
+provider (interfaces.py's ApiKeys), and gives it to the catalog with that one model; a provider
+with no key fails the build of its models, saying how to give one. Two lookups ship here:
 
 - `environment_api_keys()`, the default: the environment variable `api_key_variable(provider)`
   names (the provider id in capitals, each character that isn't a letter or digit an underscore,
@@ -28,8 +30,9 @@ give one. Two lookups ship here:
 - `given_api_keys(keys, fallback)`: keys by provider id (given with !secret in config), then the
   fallback lookup for the others, such as `environment_api_keys()`.
 
-Each lookup logs where a key came from, never the key. Instead of `api_keys`, the extension can be
-given a whole `source` (interfaces.py's ModelSource), used as is: it then looks up no keys.
+Each lookup logs where a key came from, never the key. Instead of `providers` and `api_keys`, the
+extension can be given a whole `source` (interfaces.py's ModelSource), used as is: it then looks up
+no keys.
 
 In a scenario:
 
@@ -56,17 +59,20 @@ from pydantic import Field, JsonValue, SecretStr, ValidationError
 from otter_agent_loop.interfaces import Model
 from otter_agent_session.interfaces import Extension, ExtensionCommandContext, ExtensionContext
 from otter_core.errors import OtterError
-from otter_model_catalog.config import ThinkingLevel
-from otter_model_catalog.service import catalog
+from otter_model_catalog.interfaces import Provider, ThinkingLevel
+from otter_model_catalog.service import Catalog
 from otter_model_extension.config import MODEL_CHANGE, ModelChange
 from otter_model_extension.interfaces import ApiKeys, ModelSource
 from otter_model_stream.conversation import Protocol
+from otter_openai.service import openai
+from otter_zai_coding_plan.service import zai_coding_plan
 
 __all__ = [
     "EnvironmentApiKeys",
     "GivenApiKeys",
     "ModelExtensionError",
     "api_key_variable",
+    "default_providers",
     "environment_api_keys",
     "given_api_keys",
     "model_extension",
@@ -159,6 +165,11 @@ def _because(exc: Exception) -> str:
     return str(exc) if isinstance(exc, ModelExtensionError) else f"{type(exc).__name__}: {exc}"
 
 
+def default_providers() -> list[Provider]:
+    """The provider packages that ship: zai-coding-plan's and openai's."""
+    return [zai_coding_plan(), openai()]
+
+
 def model_extension(
     api_keys: Annotated[
         ApiKeys | None,
@@ -166,23 +177,31 @@ def model_extension(
     ] = None,
     source: Annotated[
         ModelSource | None,
-        Field(description="Instead of API keys, a whole source to build models with, used as is."),
+        Field(description="Instead of providers and API keys, a whole source to build models with, used as is."),
+    ] = None,
+    providers: Annotated[
+        list[Provider] | None,
+        Field(description="Provider components to build models with; None: the ones that ship (zai-coding-plan, openai)."),
     ] = None,
 ) -> Extension:
     """An extension that registers the `model` command and starts the session on its last switch."""
-    if api_keys is not None and source is not None:
+    if source is not None and (api_keys is not None or providers is not None):
         raise ModelExtensionError(
-            "model_extension takes api_keys or a source, not both: a source builds models with its own keys"
+            "model_extension takes providers and api_keys, or a source, not both: a source builds models "
+            "with its own providers and keys"
         )
     if api_keys is not None and not callable(api_keys):
         raise ModelExtensionError(f"api_keys must be an API key lookup, not {type(api_keys).__name__}")
     keys: ApiKeys = api_keys if api_keys is not None else environment_api_keys()
+    models = Catalog(providers if providers is not None else default_providers()) if source is None else None
 
     async def build(change: ModelChange) -> Model:
-        """The model `change` names: from the source, or from a catalog with its provider's key."""
+        """The model `change` names: from the source, or from the catalog with its provider's key."""
         if source is not None:
             return source.model(change.provider, change.model, change.protocol, change.thinking)
+        assert models is not None
         provider = change.provider
+        models.provider(provider)  # a provider it doesn't have fails before any key is looked up
         try:
             key = await keys(provider)
         except Exception as exc:
@@ -190,7 +209,7 @@ def model_extension(
         if key is None:
             hint = _hint(keys, provider)
             raise ModelExtensionError(f"no API key for {provider}" + (f": {hint}" if hint else ""))
-        return catalog(api_keys={provider: key}).model(provider, change.model, change.protocol, change.thinking)
+        return models.model(provider, change.model, protocol=change.protocol, api_key=key, thinking=change.thinking)
 
     async def model_extension(api: ExtensionContext) -> None:
         current: ModelChange | None = None
@@ -220,9 +239,10 @@ def model_extension(
             nonlocal current
             if provider is None and model is None and protocol is None and thinking is None:
                 return current.model_dump(mode="json") if current is not None else None
-            if provider is None or model is None:
+            if provider is None or model is None or protocol is None:
                 raise ModelExtensionError(
-                    "the model command takes a provider and a model, or nothing to say which model the session is on"
+                    "the model command takes a provider, a model and a protocol (then a thinking level, if any), "
+                    "or nothing to say which model the session is on"
                 )
             try:
                 change = ModelChange(provider=provider, model=model, protocol=protocol, thinking=thinking)

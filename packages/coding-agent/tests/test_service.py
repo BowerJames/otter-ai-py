@@ -87,7 +87,7 @@ class Source:
     def __init__(self) -> None:
         self.model_b = ScriptedModel()
 
-    def model(self, provider: str, model: str, protocol: Any = None, thinking: Any = None) -> Any:
+    def model(self, provider: str, model: str, protocol: Any, thinking: Any = None) -> Any:
         if (provider, model) != ("zai", "b"):
             raise LookupError(f"no model {provider}/{model}")
         return self.model_b
@@ -142,8 +142,8 @@ async def test_one_decorated_factory_builds_sessions_that_don_t_share_state(tmp_
     start = with_coding(tmp_path, CodingPreset(model_extension=model_extension(source=source)))(agent_session)
     first = await start(ScriptedModel(), MemoryStore())
     second = await start(ScriptedModel(), MemoryStore())
-    await first.command("model", "zai", "b")
-    assert await first.command("model") == {"provider": "zai", "model": "b", "protocol": None, "thinking": None}
+    await first.command("model", "zai", "b", "chat-completions")
+    assert await first.command("model") == {"provider": "zai", "model": "b", "protocol": "chat-completions", "thinking": None}
     assert await second.command("model") is None
 
 
@@ -162,7 +162,12 @@ async def test_preset_bash_extension_replaces_the_default_bash(tmp_path: Path) -
 async def test_preset_model_extension_replaces_the_default_model_extension(tmp_path: Path) -> None:
     preset = CodingPreset(model_extension=model_extension(source=Source()))
     session = await with_coding(tmp_path, preset)(agent_session)(ScriptedModel(), MemoryStore())
-    assert await session.command("model", "zai", "b") == {"provider": "zai", "model": "b", "protocol": None, "thinking": None}
+    assert await session.command("model", "zai", "b", "chat-completions") == {
+        "provider": "zai",
+        "model": "b",
+        "protocol": "chat-completions",
+        "thinking": None,
+    }
 
 
 async def test_extensions_given_come_after_with_coding_s(tmp_path: Path) -> None:
