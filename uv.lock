@@ -12,6 +12,7 @@ members = [
     "otter-agent-loop",
     "otter-agent-session",
     "otter-anthropic-messages",
+    "otter-audio-stream",
     "otter-bash-extension",
     "otter-chat-completions",
     "otter-coding-agent",
@@ -772,6 +773,21 @@ requires-dist = [
 ]
 
 [[package]]
+name = "otter-audio-stream"
+version = "0.1.0"
+source = { editable = "packages/audio-stream" }
+dependencies = [
+    { name = "otter-core" },
+    { name = "otter-model-stream" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-stream", editable = "packages/model-stream" },
+]
+
+[[package]]
 name = "otter-bash-extension"
 version = "0.1.0"
 source = { editable = "packages/bash-extension" }
@@ -1002,6 +1018,7 @@ version = "0.1.0"
 source = { editable = "packages/openai-realtime" }
 dependencies = [
     { name = "openai", extra = ["realtime"] },
+    { name = "otter-audio-stream" },
     { name = "otter-core" },
     { name = "websockets" },
 ]
@@ -1009,6 +1026,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "openai", extras = ["realtime"], specifier = ">=3.66,<4" },
+    { name = "otter-audio-stream", editable = "packages/audio-stream" },
     { name = "otter-core", editable = "packages/core" },
     { name = "websockets", specifier = ">=13,<18" },
 ]

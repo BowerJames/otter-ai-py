@@ -16,7 +16,8 @@ composed in code or described in files.
 | `chat-completions` | Chat-completions models: the standard as written, with dialect points for providers that depart from it |
 | `anthropic-messages` | Anthropic-messages models: the Messages standard as written (thinking, prompt caching) |
 | `openai-responses` | Openai-responses models: the Responses standard, statelessly (reasoning carried across tool turns) |
-| `openai-realtime` | Openai-realtime audio models: the Realtime standard, as sessions over a WebSocket |
+| `audio-stream` | The audio model interface and the neutral events of a call, which audio protocol packages build on |
+| `openai-realtime` | Openai-realtime audio models: the Realtime standard, as sessions over a WebSocket, or as an audio-stream `AudioModel` |
 | `openai-live` | Openai-live audio models: the Live standard (full duplex), as sessions over a WebSocket |
 | `model-stream` | The neutral conversation, events and model interface every protocol package builds on |
 | `model-catalog` | Models chosen by provider, model, protocol and thinking level, routed to the provider packages it is given |

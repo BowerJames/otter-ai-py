@@ -1,0 +1,18 @@
+[project]
+name = "otter-audio-stream"
+version = "0.1.0"
+description = "The audio model interface and the neutral events of a call, which every audio protocol package builds on"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "otter-core",
+    "otter-model-stream",
+]
+
+[tool.uv.sources]
+otter-core = { workspace = true }
+otter-model-stream = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"

@@ -228,10 +228,21 @@ packages/
 │              doesn't know is skipped; one that breaks the standard raises, naming the endpoint,
 │              the event's number and the field; a failed tool result goes to protocols without an
 │              error flag as "Error: " + content; each request and event is logged at DEBUG
+├── audio-stream/  otter-audio-stream  what model-stream is to text, for audio models: `AudioModel`
+│              (`connect(system_message, tools, history)` opens a call) and `AudioConnection`
+│              (`events()`, `send_audio`, `send_tool_result`, `report_played`, `aclose`), and the
+│              events: `audio`, `user_transcript`, `model_transcript`, `tool_call`, `interrupted`
+│              (drop what isn't played, then `report_played`: the ms played since the interruption
+│              before, or the start), `error`, `closed` (last; why, and the usage in tokens or
+│              seconds). No turns and no started/stopped talking: not every model has them.
+│              Transcript pieces carry an `utterance` number, the order they belong in, which
+│              isn't always the order they come in. Audio is 24 kHz 16-bit mono PCM both ways,
+│              sent without pause at the pace of speech. Tools are model-stream's `Tool`; nothing
+│              else is shared with text. It names no protocol and exports no factory
 ├── openai-realtime/  otter-openai-realtime  the Realtime standard for audio models, over a WebSocket
 │              via the openai SDK. A session is held open by both sides, so this is not a
-│              model-stream `Model` and doesn't import it: audio agents get structures of their own,
-│              parallel to the text ones. `openai_realtime_model(base_url, api_key, settings)`;
+│              model-stream `Model`: audio agents get structures of their own, parallel to the text
+│              ones. `openai_realtime_model(base_url, api_key, settings)`;
 │              `await model.connect(session=None)` starts a `RealtimeSession` (the settings, with
 │              `session` merged over them, once the server has taken them; what it refuses raises);
 │              `events()` yields the standard's own events, typed (events.py: audio as bytes, base64
@@ -243,7 +254,12 @@ packages/
 │              Nothing reconnects (a new connection is a new session). Playback is the caller's:
 │              after an interruption, `truncate_item` to what was heard. No WebRTC, SIP or
 │              transcription sessions; no dialect yet. The websockets library logs the
-│              Authorization header at DEBUG, so its logger is held at INFO: keep it so
+│              Authorization header at DEBUG, so its logger is held at INFO: keep it so.
+│              `openai_realtime_audio_model(...)` is the same as an audio-stream `AudioModel`:
+│              turn detection must be on; the user's words come only if the settings name a
+│              transcription model; the model is asked to go on once every tool call is answered
+│              and nothing is being said; what follows an interruption in the same response is
+│              dropped, and `report_played` cuts each reply to what was heard
 ├── openai-live/  otter-openai-live  the Live standard for audio models, in openai-realtime's shape
 │              (sharing no code with it) via the openai SDK: `openai_live_model(base_url, api_key,
 │              settings)`, `connect(session=None)` to a `LiveSession`, `events()`, a method for each

@@ -21,6 +21,9 @@ As a component:
       api_key: !secret OPENAI_API_KEY
       settings: {model: some-model, output_modalities: [text]}
 
+`openai_realtime_audio_model` builds one that meets audio-stream's `AudioModel` instead: the same
+sessions behind the neutral interface, for callers that don't care which protocol they are on.
+
 It has three parts. The `Transport` opens a `Connection` through the SDK, which keeps auth and
 errors; a connection sends and receives JSON, exactly as sent. `RealtimeSession` is one
 conversation over a connection: a method for each common client event, and the server's events, read
@@ -39,8 +42,9 @@ import base64
 import contextlib
 import json
 import logging
-from collections.abc import AsyncGenerator, Mapping
-from typing import Annotated, cast
+from collections.abc import AsyncGenerator, Mapping, Sequence
+from contextlib import aclosing
+from typing import Annotated, Literal, cast
 from uuid import uuid4
 
 import openai
@@ -50,17 +54,47 @@ from openai.types.websocket_connection_options import WebSocketConnectionOptions
 from pydantic import Field, HttpUrl, JsonValue, SecretStr, ValidationError
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 
+from otter_audio_stream.config import BYTES_PER_MS, SAMPLE_RATE, Said, Tool
+from otter_audio_stream.events import (
+    Audio,
+    AudioEvent,
+    Closed,
+    Error,
+    Interrupted,
+    ModelTranscript,
+    ToolCall,
+    Usage,
+    UserTranscript,
+)
 from otter_core.errors import OtterError
 from otter_openai_realtime.config import JsonObject, laid_over
-from otter_openai_realtime.events import EVENTS, RealtimeEvent
+from otter_openai_realtime.events import (
+    EVENTS,
+    ErrorEvent,
+    InputTranscriptionCompleted,
+    InputTranscriptionDelta,
+    InputTranscriptionFailed,
+    OutputAudioDelta,
+    OutputAudioTranscriptDelta,
+    OutputItemAdded,
+    OutputItemDone,
+    RealtimeEvent,
+    ResponseCreated,
+    ResponseDone,
+    SpeechStarted,
+)
+from otter_openai_realtime.events import Usage as ResponseUsage
 
 __all__ = [
     "Connection",
     "ConnectionOver",
+    "OpenAIRealtimeAudioConnection",
+    "OpenAIRealtimeAudioModel",
     "OpenAIRealtimeError",
     "OpenAIRealtimeModel",
     "RealtimeSession",
     "Transport",
+    "openai_realtime_audio_model",
     "openai_realtime_model",
 ]
 
@@ -366,3 +400,254 @@ def openai_realtime_model(
     """An openai-realtime model that speaks the standard: how to reach the API, and the settings
     each session starts with."""
     return OpenAIRealtimeModel(Transport(base_url=str(base_url), api_key=api_key), settings=settings, timeout=timeout)
+
+
+# --- As a neutral audio model ----------------------------------------------------------------
+
+AUDIO_FORMAT: JsonObject = {"type": "audio/pcm", "rate": SAMPLE_RATE}
+
+ACTIVE_RESPONSE = "conversation_already_has_active_response"
+"""The API's code for a response asked for while another is in progress."""
+
+
+class OpenAIRealtimeAudioModel:
+    """An openai-realtime model as audio-stream's `AudioModel`. The server's turn detection decides
+    when the user has finished and when they interrupt, so it has to be on. The user's words are
+    transcribed only if the settings name a transcription model."""
+
+    def __init__(self, model: OpenAIRealtimeModel, *, settings: Mapping[str, JsonValue]) -> None:
+        """`settings` are those `model` was built with: checked here, sent by it."""
+        _check_call(settings)
+        self._model = model
+
+    async def connect(
+        self, *, system_message: str | None, tools: Sequence[Tool] = (), history: Sequence[Said] = ()
+    ) -> "OpenAIRealtimeAudioConnection":
+        names = [tool.name for tool in tools]
+        if repeated := sorted({name for name in names if names.count(name) > 1}):
+            raise OpenAIRealtimeError(f"tool names must be unique; repeated: {', '.join(repeated)}")
+        settings: JsonObject = {
+            "output_modalities": ["audio"],
+            "audio": {"input": {"format": AUDIO_FORMAT}, "output": {"format": AUDIO_FORMAT}},
+        }
+        if system_message is not None:
+            settings["instructions"] = system_message
+        if tools:
+            settings["tools"] = [_tool(tool) for tool in tools]
+        session = await self._model.connect(settings)
+        try:
+            for said in history:
+                kind = "input_text" if said.role == "user" else "output_text"
+                await session.create_item(
+                    {"type": "message", "role": said.role, "content": [{"type": kind, "text": said.text}]}
+                )
+        except BaseException:
+            await session.aclose()
+            raise
+        return OpenAIRealtimeAudioConnection(session)
+
+    async def aclose(self) -> None:
+        """Close the model beneath. Calls already open are their holders' to close."""
+        await self._model.aclose()
+
+
+class OpenAIRealtimeAudioConnection:
+    """One call over a `RealtimeSession`. What it keeps track of moves on as `events()` is read."""
+
+    def __init__(self, session: RealtimeSession) -> None:
+        self._session = session
+        self._closing = False
+        self._closed = False
+        self._expired = False
+        self._usage: list[ResponseUsage] = []
+        # Transcripts
+        self._utterances: dict[str, int] = {}
+        """The utterance each item is, numbered in the order the server started them."""
+        self._transcribed: set[str] = set()
+        """User items some of whose words have come."""
+        # Playback
+        self._sent: list[tuple[str, int, int]] = []
+        """The replies' audio since the last interruption: item, content part and bytes."""
+        self._interrupted: list[tuple[str, int, int]] = []
+        """The same, as it was at the last interruption, until it is reported how much was played."""
+        self._dropped: str | None = None
+        """The response that was interrupted: the rest of it isn't wanted."""
+        # Tool calls
+        self._response: str | None = None
+        """The response in progress."""
+        self._pending: set[str] = set()
+        self._owed = False
+        """Whether the model still has to be asked to go on from its tools' results."""
+
+    async def events(self) -> AsyncGenerator[AudioEvent]:
+        if self._closed:
+            return
+        async with aclosing(self._session.events()) as events:
+            async for event in events:
+                if (neutral := await self._neutral(event)) is not None:
+                    yield neutral
+        self._closed = True
+        reason: Literal["requested", "expired", "ended"] = "expired" if self._expired else "ended"
+        yield Closed(reason="requested" if self._closing else reason, usage=_total(self._usage))
+
+    async def _neutral(self, event: RealtimeEvent) -> AudioEvent | None:
+        match event:
+            case SpeechStarted():
+                self._utterance(event.item_id)
+                return self._interrupt()
+            case InputTranscriptionDelta() if event.delta:
+                self._transcribed.add(event.item_id)
+                return UserTranscript(text=event.delta, utterance=self._utterance(event.item_id))
+            case InputTranscriptionCompleted() if event.transcript and event.item_id not in self._transcribed:
+                return UserTranscript(text=event.transcript, utterance=self._utterance(event.item_id))
+            case InputTranscriptionFailed():
+                return Error(message=f"the user's words weren't transcribed: {event.error.message or event.error.code}")
+            case ResponseCreated():
+                self._response = event.response.id
+            case OutputItemAdded() if event.item.type == "message" and event.item.id is not None:
+                self._utterance(event.item.id)
+            case OutputAudioDelta() if event.response_id != self._dropped:
+                self._note_sent(event.item_id, event.content_index, len(event.delta))
+                return Audio(data=event.delta)
+            case OutputAudioTranscriptDelta() if event.response_id != self._dropped:
+                return ModelTranscript(text=event.delta, utterance=self._utterance(event.item_id))
+            case OutputItemDone() if event.item.type == "function_call" and event.item.status != "incomplete":
+                call_id, name = event.item.call_id, event.item.name
+                if call_id is None or name is None:
+                    raise OpenAIRealtimeError(f"function call {event.item.id} has no call_id or name")
+                self._pending.add(call_id)
+                return ToolCall(id=call_id, name=name, arguments=event.item.arguments or "")
+            case ResponseDone():
+                return await self._response_done(event)
+            case ErrorEvent() if event.error.code == ACTIVE_RESPONSE:
+                # The server had just started one itself: ask again once that is done.
+                self._owed = True
+                logger.info("the model is already speaking: it goes on from its tools' results afterwards")
+            case ErrorEvent():
+                self._expired = self._expired or event.error.code == "session_expired"
+                return Error(message=event.error.message or event.error.code or "unknown error")
+        return None
+
+    def _utterance(self, item_id: str) -> int:
+        return self._utterances.setdefault(item_id, len(self._utterances) + 1)
+
+    # Playback
+
+    def _note_sent(self, item_id: str, content_index: int, size: int) -> None:
+        if self._sent and self._sent[-1][:2] == (item_id, content_index):
+            size += self._sent.pop()[2]
+        self._sent.append((item_id, content_index, size))
+
+    def _interrupt(self) -> Interrupted | None:
+        """The user started to speak. The server stops the response in progress by itself; what it
+        had sent may still be playing."""
+        self._dropped = self._response
+        if not self._sent:
+            return None
+        self._interrupted, self._sent = self._sent, []
+        return Interrupted()
+
+    async def report_played(self, ms: int) -> None:
+        interrupted, self._interrupted = self._interrupted, []
+        left = max(0, ms) * BYTES_PER_MS
+        for item_id, content_index, size in interrupted:
+            if left < size:
+                await self._session.truncate_item(item_id, left // BYTES_PER_MS, content_index)
+            left = max(0, left - size)
+
+    # Tool calls
+
+    async def send_tool_result(self, call_id: str, output: str, *, is_error: bool = False) -> None:
+        if call_id not in self._pending:
+            raise OpenAIRealtimeError(f"no tool call {call_id!r} is waiting for a result")
+        self._pending.remove(call_id)
+        await self._session.create_item(
+            {"type": "function_call_output", "call_id": call_id, "output": f"Error: {output}" if is_error else output}
+        )
+        self._owed = True
+        await self._go_on()
+
+    async def _response_done(self, event: ResponseDone) -> Error | None:
+        self._response = None
+        response = event.response
+        if response.usage is not None:
+            self._usage.append(response.usage)
+        await self._go_on()
+        details = response.status_details
+        if response.status == "failed":
+            failure = details.error if details is not None else None
+            return Error(message=f"the reply failed: {(failure.message or failure.code) if failure else 'no reason given'}")
+        if response.status == "incomplete":
+            return Error(message=f"the reply was cut short: {(details.reason if details else None) or 'no reason given'}")
+        return None
+
+    async def _go_on(self) -> None:
+        """Ask for the reply to the tools' results, once all are in and nothing is being said."""
+        if self._owed and not self._pending and self._response is None and not self._closing:
+            self._owed = False
+            await self._session.create_response()
+
+    # The rest
+
+    async def send_audio(self, data: bytes) -> None:
+        await self._session.append_audio(data)
+
+    async def aclose(self) -> None:
+        self._closing = True
+        await self._session.aclose()
+
+
+def _check_call(settings: Mapping[str, JsonValue]) -> None:
+    """Refuse settings the call gives, and those a call can't work with."""
+    if taken := [name for name in ("instructions", "tools", "output_modalities") if name in settings]:
+        raise OpenAIRealtimeError(f"settings can't set {', '.join(taken)}: the call gives them")
+    audio = settings.get("audio")
+    sides = audio if isinstance(audio, dict) else {}
+    for name, side in sides.items():
+        if isinstance(side, dict) and "format" in side:
+            raise OpenAIRealtimeError(f"settings can't set audio.{name}.format: audio-stream's is used")
+    given = sides.get("input")
+    if isinstance(given, dict) and "turn_detection" in given:
+        detection = given["turn_detection"]
+        if not isinstance(detection, dict) or False in (detection.get("create_response"), detection.get("interrupt_response")):
+            raise OpenAIRealtimeError("a call needs turn detection that creates and interrupts responses")
+
+
+def _tool(tool: Tool) -> JsonObject:
+    """A function tool. The protocol has no `strict`."""
+    fields: JsonObject = {"type": "function", "name": tool.name}
+    if tool.description is not None:
+        fields["description"] = tool.description
+    fields["parameters"] = tool.parameters if tool.parameters is not None else {"type": "object", "properties": {}}
+    return fields
+
+
+def _total(usages: Sequence[ResponseUsage]) -> Usage:
+    """The replies' tokens, added up. Transcribing the user is counted separately by the API, and
+    not here."""
+    given = [usage.input_token_details for usage in usages if usage.input_token_details is not None]
+    produced = [usage.output_token_details for usage in usages if usage.output_token_details is not None]
+    return Usage(
+        input_tokens=sum(usage.input_tokens or 0 for usage in usages),
+        input_audio_tokens=sum(details.audio_tokens or 0 for details in given),
+        cached_tokens=sum(details.cached_tokens or 0 for details in given),
+        output_tokens=sum(usage.output_tokens or 0 for usage in usages),
+        output_audio_tokens=sum(details.audio_tokens or 0 for details in produced),
+    )
+
+
+def openai_realtime_audio_model(
+    base_url: Annotated[HttpUrl, Field(description="Base URL of the API, as http(s): /realtime is added to it.")],
+    api_key: Annotated[SecretStr, Field(description="API key; give it with !secret NAME.")],
+    settings: Annotated[
+        dict[str, JsonValue],
+        Field(
+            description="The rest of the session as JSON: model (required), reasoning, audio.output.voice, "
+            "audio.input.transcription (without it the user's words aren't transcribed), ..."
+        ),
+    ],
+    timeout: Annotated[float, Field(gt=0, description="How long starting a call may take, in seconds.")] = 30,
+) -> OpenAIRealtimeAudioModel:
+    """An openai-realtime model as audio-stream's `AudioModel`: how to reach the API, and the
+    settings every call starts with."""
+    return OpenAIRealtimeAudioModel(openai_realtime_model(base_url, api_key, settings, timeout), settings=settings)
