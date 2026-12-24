@@ -228,6 +228,22 @@ packages/
 │              doesn't know is skipped; one that breaks the standard raises, naming the endpoint,
 │              the event's number and the field; a failed tool result goes to protocols without an
 │              error flag as "Error: " + content; each request and event is logged at DEBUG
+├── openai-realtime/  otter-openai-realtime  the Realtime standard for audio models, over a WebSocket
+│              via the openai SDK. A session is held open by both sides, so this is not a
+│              model-stream `Model` and doesn't import it: audio agents get structures of their own,
+│              parallel to the text ones. `openai_realtime_model(base_url, api_key, settings)`;
+│              `await model.connect(session=None)` starts a `RealtimeSession` (the settings, with
+│              `session` merged over them, once the server has taken them; what it refuses raises);
+│              `events()` yields the standard's own events, typed (events.py: audio as bytes, base64
+│              in JSON), to one reader at a time, until the session ends; an `error` is yielded, a
+│              lost connection raises, an unknown type is logged and skipped; a method for each
+│              common client event (`append_audio`, `create_item`, `create_response`,
+│              `truncate_item`, ...) and `send` for any, each returning the event's id, which an
+│              `error` about it names. Items, tools and settings are the protocol's own JSON.
+│              Nothing reconnects (a new connection is a new session). Playback is the caller's:
+│              after an interruption, `truncate_item` to what was heard. No WebRTC, SIP or
+│              transcription sessions; no dialect yet. The websockets library logs the
+│              Authorization header at DEBUG, so its logger is held at INFO: keep it so
 ├── model-catalog/  otter-model-catalog  models chosen by provider, model, protocol and thinking
 │              level, routed to the provider packages it is given: `catalog(providers)` (each id once)
 │              lists their ids (`providers()`) and their own model summaries (`models(provider=None)`)
