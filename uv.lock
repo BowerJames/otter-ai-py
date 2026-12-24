@@ -22,6 +22,7 @@ members = [
     "otter-model-stream",
     "otter-models-dev",
     "otter-openai",
+    "otter-openai-live",
     "otter-openai-realtime",
     "otter-openai-responses",
     "otter-zai-coding-plan",
@@ -976,6 +977,23 @@ requires-dist = [
     { name = "otter-models-dev", editable = "packages/models-dev" },
     { name = "otter-openai-responses", editable = "packages/openai-responses" },
     { name = "pydantic", specifier = ">=2.11" },
+]
+
+[[package]]
+name = "otter-openai-live"
+version = "0.1.0"
+source = { editable = "packages/openai-live" }
+dependencies = [
+    { name = "openai", extra = ["realtime"] },
+    { name = "otter-core" },
+    { name = "websockets" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "openai", extras = ["realtime"], specifier = ">=3.66,<4" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "websockets", specifier = ">=13,<18" },
 ]
 
 [[package]]

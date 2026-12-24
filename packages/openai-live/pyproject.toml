@@ -1,0 +1,18 @@
+[project]
+name = "otter-openai-live"
+version = "0.1.0"
+description = "Openai-live audio models: the Live standard (full duplex) as written, over a WebSocket"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "openai[realtime]>=3.66,<4",
+    "otter-core",
+    "websockets>=13,<18",
+]
+
+[tool.uv.sources]
+otter-core = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"

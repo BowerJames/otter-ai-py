@@ -244,7 +244,23 @@ packages/
 │              after an interruption, `truncate_item` to what was heard. No WebRTC, SIP or
 │              transcription sessions; no dialect yet. The websockets library logs the
 │              Authorization header at DEBUG, so its logger is held at INFO: keep it so
-├── model-catalog/  otter-model-catalog  models chosen by provider, model, protocol and thinking
+├── openai-live/  otter-openai-live  the Live standard for audio models, in openai-realtime's shape
+│              (sharing no code with it) via the openai SDK: `openai_live_model(base_url, api_key,
+│              settings)`, `connect(session=None)` to a `LiveSession`, `events()`, a method for each
+│              common client event, `send`. Full duplex: both sides speak at once, with no turns, no
+│              event for the end of an utterance and none for an interruption; input audio must
+│              keep coming, silence included. The model has no tools but delegates work, as
+│              `settings.delegation` says: to the client (`session.delegation.created` doesn't say
+│              what the work is: that is in the transcripts; answer with `append_commentary`, to be
+│              said, or `append_thinking`, silently, under the delegation's id) or to a Responses
+│              model the API runs (its events nested in `response.event`; take function calls from
+│              `response.output_item.done`, answer each with `create_response_item`, then
+│              `create_response`). `aclose()` sends `session.close` and waits (`close_timeout`) for
+│              `session.closed`, which confirms the usage (seconds, a running total); what comes
+│              meanwhile stays to be read; unconfirmed is logged as a warning. A connection that
+│              ends without it raises. No WebRTC, SIP, sideband, fork or decision events; the
+│              websockets logger is held at INFO here too
+  models chosen by provider, model, protocol and thinking
 │              level, routed to the provider packages it is given: `catalog(providers)` (each id once)
 │              lists their ids (`providers()`) and their own model summaries (`models(provider=None)`)
 │              and sends `model(provider, model, *, protocol, api_key, thinking=None, overrides={})`
