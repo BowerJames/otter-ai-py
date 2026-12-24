@@ -1001,6 +1001,7 @@ version = "0.1.0"
 source = { editable = "packages/openai-live" }
 dependencies = [
     { name = "openai", extra = ["realtime"] },
+    { name = "otter-audio-stream" },
     { name = "otter-core" },
     { name = "websockets" },
 ]
@@ -1008,6 +1009,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "openai", extras = ["realtime"], specifier = ">=3.66,<4" },
+    { name = "otter-audio-stream", editable = "packages/audio-stream" },
     { name = "otter-core", editable = "packages/core" },
     { name = "websockets", specifier = ">=13,<18" },
 ]

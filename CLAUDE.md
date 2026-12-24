@@ -275,8 +275,17 @@ packages/
 │              `session.closed`, which confirms the usage (seconds, a running total); what comes
 │              meanwhile stays to be read; unconfirmed is logged as a warning. A connection that
 │              ends without it raises. No WebRTC, SIP, sideband, fork or decision events; the
-│              websockets logger is held at INFO here too
-  models chosen by provider, model, protocol and thinking
+│              websockets logger is held at INFO here too.
+│              `openai_live_audio_model(...)` is the same as an audio-stream `AudioModel`: one tool
+│              at most (more are refused), described to the model in its system message (logged); each
+│              delegation is a `tool_call` to it with arguments `{}`, as Live never says what it
+│              wants: a tool reads that from the transcripts, whose last words can come after the
+│              call. The result goes back as commentary (500 tokens at most). With no tool, a
+│              delegation is answered at once with "That can't be done here." Utterances are told
+│              apart by a pause on the speaker's own side; `interrupted` never comes and
+│              `report_played` does nothing. Responses delegation is only in the protocol's own
+│              `openai_live_model`
+├── model-catalog/  otter-model-catalog  models chosen by provider, model, protocol and thinking
 │              level, routed to the provider packages it is given: `catalog(providers)` (each id once)
 │              lists their ids (`providers()`) and their own model summaries (`models(provider=None)`)
 │              and sends `model(provider, model, *, protocol, api_key, thinking=None, overrides={})`

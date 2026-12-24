@@ -10,7 +10,7 @@ like, and is closed.
         async for event in events:
             ...
 
-audio-stream names no protocol. A protocol package (openai-realtime) builds models that meet
+audio-stream names no protocol. A protocol package (openai-realtime, openai-live) builds models that meet
 `AudioModel`. What only one protocol can do isn't here: for that, use the protocol package itself.
 """
 
@@ -58,7 +58,8 @@ class AudioModel(Interface):
         self, *, system_message: str | None, tools: Sequence[Tool] = (), history: Sequence[Said] = ()
     ) -> AudioConnection:
         """Open a call, ready for audio. None sends no system message, which leaves the API's own;
-        `history` is what was said before, oldest first. What the API refuses raises."""
+        `history` is what was said before, oldest first. What the API or the model can't take raises: not every model
+        takes more than one tool."""
         ...
 
     async def aclose(self) -> None: ...

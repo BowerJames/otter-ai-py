@@ -54,7 +54,8 @@ class ModelTranscript(_Transcript):
 
 
 class ToolCall(_Event):
-    """The model calls a tool. Answer with `send_tool_result`; the conversation goes on meanwhile."""
+    """The model calls a tool. Answer with `send_tool_result`; the conversation goes on meanwhile. Not
+    every model can say what it wants: its arguments are then `{}`, and it is in the transcripts."""
 
     type: Literal["tool_call"] = "tool_call"
     id: str
@@ -64,7 +65,8 @@ class ToolCall(_Event):
 
 class Interrupted(_Event):
     """Audio not played yet is no longer wanted. Drop it, and `report_played`. It comes whether or
-    not any is left: the model can't know."""
+    not any is left: the model can't know. A model that sends audio as it is to be played never sends
+    it: it just stops."""
 
     type: Literal["interrupted"] = "interrupted"
 

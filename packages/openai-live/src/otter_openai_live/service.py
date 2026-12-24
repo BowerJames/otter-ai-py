@@ -20,6 +20,9 @@ As a component:
       api_key: !secret OPENAI_API_KEY
       settings: {model: some-model, instructions: Be brief., delegation: {type: client}}
 
+`openai_live_audio_model` builds one that meets audio-stream's `AudioModel` instead: the same
+sessions behind the neutral interface, for callers that don't care which protocol they are on.
+
 It has three parts. The `Transport` opens a `Connection` through the SDK, which keeps auth and
 errors; a connection sends and receives JSON, exactly as sent. `LiveSession` is one conversation
 over a connection: a method for each common client event, and the server's events, read by the
@@ -45,8 +48,10 @@ import base64
 import contextlib
 import json
 import logging
-from collections.abc import AsyncGenerator, Mapping
-from typing import Annotated, cast
+from collections.abc import AsyncGenerator, Mapping, Sequence
+from contextlib import aclosing
+from dataclasses import dataclass
+from typing import Annotated, Literal, cast
 from uuid import uuid4
 
 import openai
@@ -56,17 +61,32 @@ from openai.types.websocket_connection_options import WebSocketConnectionOptions
 from pydantic import Field, HttpUrl, JsonValue, SecretStr, ValidationError
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 
+from otter_audio_stream.config import SAMPLE_RATE, Said, Tool
+from otter_audio_stream.events import Audio, AudioEvent, Closed, Error, ModelTranscript, ToolCall, Usage, UserTranscript
 from otter_core.errors import OtterError
 from otter_openai_live.config import JsonObject, laid_over
-from otter_openai_live.events import EVENTS, LiveEvent
+from otter_openai_live.events import (
+    EVENTS,
+    DelegationCreated,
+    ErrorEvent,
+    InputTranscriptDelta,
+    LiveEvent,
+    OutputAudioDelta,
+    OutputTranscriptDelta,
+    SessionClosed,
+    UsageUpdated,
+)
 
 __all__ = [
     "Connection",
     "ConnectionOver",
     "LiveSession",
+    "OpenAILiveAudioConnection",
+    "OpenAILiveAudioModel",
     "OpenAILiveError",
     "OpenAILiveModel",
     "Transport",
+    "openai_live_audio_model",
     "openai_live_model",
 ]
 
@@ -427,3 +447,192 @@ def openai_live_model(
     each session starts with."""
     transport = Transport(base_url=str(base_url), api_key=api_key)
     return OpenAILiveModel(transport, settings=settings, timeout=timeout, close_timeout=close_timeout)
+
+
+# --- As a neutral audio model ----------------------------------------------------------------
+
+AUDIO_FORMAT: JsonObject = {"type": "audio/pcm", "rate": SAMPLE_RATE}
+
+PAUSE_MS = 1500
+"""A silence longer than this on one side ends its utterance. The API's times leave gaps of over half
+a second within a sentence."""
+
+NOTHING_TO_HAND_OVER = "That can't be done here."
+"""What the model is told of work it hands over when it was given no tool."""
+
+
+class OpenAILiveAudioModel:
+    """An openai-live model as audio-stream's `AudioModel`. The model hands work over without saying
+    what it is, so it takes one tool at most: each piece of work is a call to it, with no arguments,
+    and the tool finds out what is wanted from the transcripts. Both sides may speak at once, and
+    the model stops by itself when it is interrupted: `Interrupted` never comes."""
+
+    def __init__(self, model: OpenAILiveModel, *, settings: Mapping[str, JsonValue]) -> None:
+        """`settings` are those `model` was built with: checked here, sent by it."""
+        _check_call(settings)
+        self._model = model
+
+    async def connect(
+        self, *, system_message: str | None, tools: Sequence[Tool] = (), history: Sequence[Said] = ()
+    ) -> "OpenAILiveAudioConnection":
+        if len(tools) > 1:
+            raise OpenAILiveError(
+                f"an openai-live model can't say which tool it wants, so it takes one: got {', '.join(t.name for t in tools)}. "
+                "Give it a single tool, such as delegate, that decides what to do"
+            )
+        tool = tools[0] if tools else None
+        settings: JsonObject = {"audio": {"format": AUDIO_FORMAT}, "delegation": {"type": "client"}}
+        instructions = [] if system_message is None else [system_message]
+        if tool is not None:
+            instructions.append(_handing_over(tool))
+            logger.info("added to the system message, for the tool %s: %s", tool.name, instructions[-1])
+        if instructions:
+            settings["instructions"] = "\n\n".join(instructions)
+        if history:
+            settings["input"] = [
+                {
+                    "type": "message",
+                    "role": said.role,
+                    "content": [{"type": "input_text" if said.role == "user" else "output_text", "text": said.text}],
+                }
+                for said in history
+            ]
+        return OpenAILiveAudioConnection(await self._model.connect(settings), tool=tool.name if tool else None)
+
+    async def aclose(self) -> None:
+        """Close the model beneath. Calls already open are their holders' to close."""
+        await self._model.aclose()
+
+
+@dataclass
+class _Side:
+    """What one side is saying: its latest utterance, and its end on the session's timeline."""
+
+    utterance: int = 0
+    end_ms: int = 0
+
+
+class OpenAILiveAudioConnection:
+    """One call over a `LiveSession`. What it keeps track of moves on as `events()` is read."""
+
+    def __init__(self, session: LiveSession, *, tool: str | None) -> None:
+        self._session = session
+        self._tool = tool
+        self._pending: set[str] = set()
+        self._utterances = 0
+        self._user = _Side()
+        self._model = _Side()
+        self._closing = False
+        self._closed = False
+        self._reason: str | None = None
+        self._seconds: float | None = None
+
+    async def events(self) -> AsyncGenerator[AudioEvent]:
+        if self._closed:
+            return
+        async with aclosing(self._session.events()) as events:
+            async for event in events:
+                if (neutral := await self._neutral(event)) is not None:
+                    yield neutral
+        self._closed = True
+        reason: Literal["requested", "expired", "ended"] = "ended"
+        if self._reason == "expired":
+            reason = "expired"
+        elif self._closing:
+            reason = "requested"
+        yield Closed(reason=reason, usage=Usage(seconds=self._seconds))
+
+    async def _neutral(self, event: LiveEvent) -> AudioEvent | None:
+        match event:
+            case OutputAudioDelta():
+                return Audio(data=event.delta)
+            case InputTranscriptDelta():
+                return UserTranscript(text=event.delta, utterance=self._utterance(self._user, event))
+            case OutputTranscriptDelta():
+                return ModelTranscript(text=event.delta, utterance=self._utterance(self._model, event))
+            case DelegationCreated():
+                return await self._handed_over(event.delegation.id)
+            case ErrorEvent():
+                return Error(message=event.error.message or event.error.code or "unknown error")
+            case UsageUpdated():
+                self._seconds = event.usage.seconds
+            case SessionClosed():
+                self._reason = event.reason
+                if event.usage is not None:
+                    self._seconds = event.usage.seconds
+        return None
+
+    def _utterance(self, side: _Side, piece: InputTranscriptDelta | OutputTranscriptDelta) -> int:
+        """Which utterance a piece belongs to, which the protocol doesn't say: a new one after a
+        pause on its own side. What the other side says in between tells nothing: the user's last
+        words come, by their times too, among the first of the answer."""
+        if side.utterance == 0 or piece.start_ms - side.end_ms > PAUSE_MS:
+            self._utterances += 1
+            side.utterance = self._utterances
+        side.end_ms = max(side.end_ms, piece.end_ms)
+        return side.utterance
+
+    async def _handed_over(self, delegation_id: str) -> ToolCall | None:
+        if self._tool is None:
+            logger.info("the model handed over work, and has no tool: told it that it can't be done")
+            await self._session.append_commentary(NOTHING_TO_HAND_OVER, delegation_id)
+            return None
+        self._pending.add(delegation_id)
+        return ToolCall(id=delegation_id, name=self._tool, arguments="{}")
+
+    async def send_audio(self, data: bytes) -> None:
+        await self._session.append_audio(data)
+
+    async def send_tool_result(self, call_id: str, output: str, *, is_error: bool = False) -> None:
+        """The model says it in its own words. The API takes 500 tokens at most, and answers more
+        with an `Error`: give it something short enough to say."""
+        if call_id not in self._pending:
+            raise OpenAILiveError(f"no tool call {call_id!r} is waiting for a result")
+        self._pending.remove(call_id)
+        await self._session.append_commentary(f"Error: {output}" if is_error else output, call_id)
+
+    async def report_played(self, ms: int) -> None:
+        """Nothing to do: the audio comes as it is to be played, and the model stops by itself."""
+
+    async def aclose(self) -> None:
+        self._closing = True
+        await self._session.aclose()
+
+
+def _check_call(settings: Mapping[str, JsonValue]) -> None:
+    """Refuse settings the call gives, and those a call can't work with."""
+    if taken := [name for name in ("instructions", "input") if name in settings]:
+        raise OpenAILiveError(f"settings can't set {', '.join(taken)}: the call gives them")
+    audio = settings.get("audio")
+    if isinstance(audio, dict) and "format" in audio:
+        raise OpenAILiveError("settings can't set audio.format: audio-stream's is used")
+    delegation = settings.get("delegation")
+    if isinstance(delegation, dict) and delegation.get("type", "client") != "client":
+        raise OpenAILiveError("a call's work is handed to the client: settings can't set another delegation.type")
+
+
+def _handing_over(tool: Tool) -> str:
+    """What tells the model that it has a tool: the protocol has no other place for it."""
+    return (
+        f"You can hand work over to a tool, {tool.name}, and then say what came of it. "
+        f"What it does: {tool.description or tool.name}\n"
+        "Hand over whatever it can do instead of answering from memory, and never say it is done, or what "
+        "came of it, before you are told. Anything it can't do, you can't either: say so."
+    )
+
+
+def openai_live_audio_model(
+    base_url: Annotated[HttpUrl, Field(description="Base URL of the API, as http(s): /live/sessions is added to it.")],
+    api_key: Annotated[SecretStr, Field(description="API key; give it with !secret NAME.")],
+    settings: Annotated[
+        dict[str, JsonValue],
+        Field(description="The rest of the session as JSON: model (required), audio.output.voice, speech_eagerness, ..."),
+    ],
+    timeout: Annotated[float, Field(gt=0, description="How long starting a call may take, in seconds.")] = 30,
+    close_timeout: Annotated[
+        float, Field(gt=0, description="How long closing a call waits for the server to confirm it, in seconds.")
+    ] = 15,
+) -> OpenAILiveAudioModel:
+    """An openai-live model as audio-stream's `AudioModel`: how to reach the API, and the settings
+    every call starts with."""
+    return OpenAILiveAudioModel(openai_live_model(base_url, api_key, settings, timeout, close_timeout), settings=settings)
