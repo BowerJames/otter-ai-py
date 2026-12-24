@@ -1,4 +1,5 @@
-"""OpenAI as a provider: its current chat models over chat-completions or openai-responses.
+"""OpenAI as a provider: its current chat models over chat-completions or openai-responses, and its
+voice models.
 
     provider = openai()
     provider.models()                                        # the models model() builds
@@ -31,6 +32,18 @@ Thinking, on the shared scale (none, minimal, low, medium, high, xhigh, max), is
 model's effort levels (a tie goes to the higher). A model that
 can't turn thinking off is sent its lowest effort for none; a model that doesn't reason is sent
 nothing. What a level became, and why, is logged at INFO when the model is made.
+
+Voice models have methods of their own, as they are another kind of model (audio-stream's
+AudioModel, which opens calls):
+
+    provider.audio_models()
+    model = provider.audio_model("gpt-realtime-2.1-mini", api_key=key, thinking="low")
+
+Each speaks one protocol, openai-realtime or openai-live, so there is none to choose. They are listed
+in config.py. Thinking and `overrides` work as above, the overrides being session settings (the
+voice is `audio.output.voice`); live models don't think, they hand work over. Over openai-realtime
+the user's words are transcribed by TRANSCRIBER, at a small cost, so that there is a record of them:
+overriding `audio.input.transcription` changes that, and null turns it off.
 """
 
 import copy
@@ -41,13 +54,19 @@ from typing import Annotated, Final
 
 from pydantic import Field, HttpUrl, JsonValue, SecretStr, ValidationError
 
+from otter_audio_stream.service import AudioModel
 from otter_chat_completions import service as chat_completions
 from otter_chat_completions.config import STANDARD
 from otter_core.errors import OtterError
 from otter_model_stream.service import Model
 from otter_models_dev.service import ModelsDev, models_dev
+from otter_openai_live import service as openai_live
+from otter_openai_realtime import service as openai_realtime
 from otter_openai_responses import service as openai_responses
 from otter_openai.config import (
+    AUDIO_MODELS,
+    AudioModelSummary,
+    AudioProtocol,
     MODELS_DEV_QUERY,
     PROTOCOLS,
     PROVIDER_ID,
@@ -81,6 +100,15 @@ SETTINGS: Final[dict[Protocol, JsonObject]] = {
 }
 """OpenAI's request settings for each protocol, sent on every call."""
 
+TRANSCRIBER: Final = "gpt-4o-mini-transcribe"
+"""What transcribes the user over openai-realtime: OpenAI's cheapest ($0.003 a minute)."""
+
+AUDIO_SETTINGS: Final[dict[AudioProtocol, JsonObject]] = {
+    "openai-realtime": {"audio": {"input": {"transcription": {"model": TRANSCRIBER}}}},
+    "openai-live": {},  # always transcribes
+}
+"""OpenAI's session settings for each voice protocol."""
+
 RESERVED = ("api_key", "model", "base_url")
 
 
@@ -89,7 +117,7 @@ class OpenAIProviderError(OtterError):
 
 
 class OpenAIProvider:
-    """OpenAI's current chat models, made into models. Built by openai."""
+    """OpenAI's current chat and voice models, made into models. Built by openai."""
 
     id: Final = PROVIDER_ID
 
@@ -121,20 +149,10 @@ class OpenAIProvider:
             raise OpenAIProviderError(f"{PROVIDER_ID}'s {model} is deprecated; model() builds current models only")
         if protocol not in PROTOCOLS:
             raise OpenAIProviderError(f"{PROVIDER_ID} speaks {' or '.join(PROTOCOLS)}, not {protocol!r}")
-        level: object = thinking
-        if level is not None and level not in THINKING_LEVELS:
-            raise OpenAIProviderError(f"thinking must be one of {', '.join(THINKING_LEVELS)}, not {level!r}")
-        if reserved := [name for name in RESERVED if name in overrides]:
-            raise OpenAIProviderError(
-                f"overrides can't set {' or '.join(reserved)}: the model and key are model()'s own arguments, "
-                "and the endpoint openai(base_url=...)'s"
-            )
+        _check(thinking, overrides)
 
         patch, said = _thinking(found, protocol, thinking)
-        if taken := sorted(patch.keys() & overrides.keys()):  # an override of the setting itself replaces it
-            patch = {key: value for key, value in patch.items() if key not in taken}
-            said = f"{said}, replaced by the overrides' {', '.join(taken)}"
-        settings = {"model": model, **_merged(_merged(SETTINGS[protocol], patch), overrides)}
+        settings, said = _settings(model, SETTINGS[protocol], patch, said, overrides)
         logger.info("%s: %s over %s, %s", PROVIDER_ID, model, protocol, said)
         origin = f"{PROVIDER_ID}/{protocol}"
         try:
@@ -153,6 +171,43 @@ class OpenAIProvider:
         except (chat_completions.ChatCompletionsError, openai_responses.OpenAIResponsesError) as exc:
             raise OpenAIProviderError(f"{model} over {protocol}: {exc}") from exc
 
+    def audio_models(self) -> list[AudioModelSummary]:
+        """The voice models audio_model() builds, by id."""
+        return [AUDIO_MODELS[model_id] for model_id in sorted(AUDIO_MODELS)]
+
+    def audio_model(
+        self,
+        model: str,
+        *,
+        api_key: SecretStr,
+        thinking: ThinkingLevel | None = None,
+        overrides: Mapping[str, JsonValue] = {},  # noqa: B006  # only read
+    ) -> AudioModel:
+        """The voice model `model`, over the protocol it speaks, at `thinking` (None sends no thinking
+        settings), with `overrides` of its session settings applied last."""
+        found = AUDIO_MODELS.get(model)
+        if found is None:
+            raise OpenAIProviderError(
+                f"{PROVIDER_ID} has no voice model {model!r}{_did_you_mean(model, list(AUDIO_MODELS), 'audio_models()')}"
+            )
+        _check(thinking, overrides)
+
+        patch, said = _session_thinking(found, thinking)
+        settings, said = _settings(model, AUDIO_SETTINGS[found.protocol], patch, said, overrides)
+        logger.info("%s: %s over %s, %s", PROVIDER_ID, model, found.protocol, said)
+        try:
+            if found.protocol == "openai-live":
+                live = openai_live.OpenAILiveModel(
+                    openai_live.Transport(base_url=self._base_url, api_key=api_key), settings=settings
+                )
+                return openai_live.OpenAILiveAudioModel(live, settings=settings)
+            realtime = openai_realtime.OpenAIRealtimeModel(
+                openai_realtime.Transport(base_url=self._base_url, api_key=api_key), settings=settings
+            )
+            return openai_realtime.OpenAIRealtimeAudioModel(realtime, settings=settings)
+        except (openai_live.OpenAILiveError, openai_realtime.OpenAIRealtimeError) as exc:
+            raise OpenAIProviderError(f"{model} over {found.protocol}: {exc}") from exc
+
     def _buildable(self) -> list[str]:
         return [model.id for model in self._data.models.values() if _chats(model) and not _deprecated(model)]
 
@@ -160,7 +215,7 @@ class OpenAIProvider:
 def openai(
     base_url: Annotated[HttpUrl | None, Field(description="An endpoint in place of OpenAI's: a proxy or a test server.")] = None,
 ) -> OpenAIProvider:
-    """OpenAI: its current chat models over chat-completions or openai-responses."""
+    """OpenAI: its current chat models over chat-completions or openai-responses, and its voice models."""
     return OpenAIProvider(_read(models_dev()), str(base_url) if base_url is not None else BASE_URL)
 
 
@@ -210,6 +265,16 @@ def _thinking(model: OpenAIModel, protocol: Protocol, level: ThinkingLevel | Non
     return patch, f"thinking {level}: {field} {chosen}"
 
 
+def _session_thinking(model: AudioModelSummary, level: ThinkingLevel | None) -> tuple[JsonObject, str]:
+    """The session settings that send `level` for a voice model, and what was done, for the log."""
+    if level is None:
+        return {}, "no thinking settings"
+    if not model.efforts:
+        return {}, f"thinking {level}: nothing sent, {model.id} has no effort levels"
+    chosen = _nearest(level, model.efforts)
+    return {"reasoning": {"effort": chosen}}, f"thinking {level}: reasoning.effort {chosen}"
+
+
 def _effort(protocol: Protocol, effort: ThinkingLevel) -> tuple[JsonObject, str]:
     """The request field each protocol takes an effort in, and its name for the log."""
     if protocol == "openai-responses":
@@ -229,6 +294,27 @@ def _nearest(level: ThinkingLevel, candidates: list[ThinkingLevel]) -> ThinkingL
 
 
 # --- Helpers -------------------------------------------------------------------------------
+
+
+def _check(thinking: object, overrides: Mapping[str, JsonValue]) -> None:
+    """Refuse a thinking level that isn't one, and overrides of what isn't theirs to set."""
+    if thinking is not None and thinking not in THINKING_LEVELS:
+        raise OpenAIProviderError(f"thinking must be one of {', '.join(THINKING_LEVELS)}, not {thinking!r}")
+    if reserved := [name for name in RESERVED if name in overrides]:
+        raise OpenAIProviderError(
+            f"overrides can't set {' or '.join(reserved)}: the model and key are arguments of their own, "
+            "and the endpoint openai(base_url=...)'s"
+        )
+
+
+def _settings(
+    model: str, base: JsonObject, patch: JsonObject, said: str, overrides: Mapping[str, JsonValue]
+) -> tuple[JsonObject, str]:
+    """OpenAI's settings with the thinking `patch`, then the overrides; and what was done, for the log."""
+    if taken := sorted(patch.keys() & overrides.keys()):  # an override of the setting itself replaces it
+        patch = {key: value for key, value in patch.items() if key not in taken}
+        said = f"{said}, replaced by the overrides' {', '.join(taken)}"
+    return {"model": model, **_merged(_merged(base, patch), overrides)}, said
 
 
 def _read(source: ModelsDev) -> OpenAIData:
@@ -254,8 +340,8 @@ def _merged(base: Mapping[str, JsonValue], changes: Mapping[str, JsonValue]) -> 
     return merged
 
 
-def _did_you_mean(name: str, choices: list[str]) -> str:
+def _did_you_mean(name: str, choices: list[str], listed_by: str = "models()") -> str:
     close = difflib.get_close_matches(name, choices, n=3, cutoff=0.6)
     if not close:
-        return "; models() lists the ones it has"
+        return f"; {listed_by} lists the ones it has"
     return f"; did you mean {', '.join(repr(choice) for choice in close)}?"

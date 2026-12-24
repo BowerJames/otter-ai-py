@@ -1,23 +1,29 @@
 [project]
 name = "otter-openai"
 version = "0.1.0"
-description = "OpenAI as a provider: its current chat models over chat-completions or openai-responses"
+description = "OpenAI as a provider: its current chat models over chat-completions or openai-responses, and its voice models"
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
+    "otter-audio-stream",
     "otter-core",
     "otter-model-stream",
     "otter-chat-completions",
     "otter-models-dev",
+    "otter-openai-live",
+    "otter-openai-realtime",
     "otter-openai-responses",
     "pydantic>=2.11",
 ]
 
 [tool.uv.sources]
+otter-audio-stream = { workspace = true }
 otter-core = { workspace = true }
 otter-model-stream = { workspace = true }
 otter-chat-completions = { workspace = true }
 otter-models-dev = { workspace = true }
+otter-openai-live = { workspace = true }
+otter-openai-realtime = { workspace = true }
 otter-openai-responses = { workspace = true }
 
 [build-system]

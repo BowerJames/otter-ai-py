@@ -324,7 +324,13 @@ packages/
 │              (reasoning_effort over chat, reasoning.effort over responses; none -> the lowest
 │              effort for a model that can't turn thinking off, nothing for a model that doesn't
 │              reason); it speaks both standards, stating `STANDARD` over chat; origin
-│              openai/<protocol>. What is
+│              openai/<protocol>. Voice models have methods of their own: `audio_models()` lists them
+│              (by hand in config.py, as models.dev has none) and
+│              `audio_model(model, *, api_key, thinking=None, overrides={})` builds one as an
+│              audio-stream `AudioModel` over the one protocol it speaks (openai-realtime or
+│              openai-live); thinking and overrides (session settings) work the same, live models
+│              have no levels, and over openai-realtime the user is transcribed by
+│              gpt-4o-mini-transcribe unless an override changes it or turns it off (null). What is
 │              the same for every provider of a protocol lives in the protocol package; what
 │              differs by provider (endpoints, settings, thinking, dialect) in the provider
 │              package. Each provider lists the protocols it speaks itself, and keeps its types and

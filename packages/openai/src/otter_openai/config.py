@@ -6,7 +6,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 __all__ = [
+    "AUDIO_MODELS",
     "PROTOCOLS",
+    "AudioModelSummary",
+    "AudioProtocol",
     "Protocol",
     "MODELS_DEV_QUERY",
     "PROVIDER_ID",
@@ -82,3 +85,41 @@ class ModelSummary(BaseModel):
     tool_call: bool
     context: int = Field(description="Context window, in tokens.")
     output: int = Field(description="Most output tokens.")
+
+
+# --- Voice models ---------------------------------------------------------------------------
+
+AudioProtocol = Literal["openai-realtime", "openai-live"]
+"""What OpenAI's voice models speak, one each, named after the protocol packages."""
+
+
+class AudioModelSummary(BaseModel):
+    """One of OpenAI's voice models, as `audio_models()` lists it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    provider: str = PROVIDER_ID
+    id: str
+    name: str
+    protocol: AudioProtocol
+    efforts: list[ThinkingLevel] = Field(description="Its effort levels, lowest first; empty if it has none.")
+
+
+_REALTIME_EFFORTS: list[ThinkingLevel] = ["minimal", "low", "medium", "high", "xhigh"]
+
+AUDIO_MODELS: dict[str, AudioModelSummary] = {
+    model.id: model
+    for model in (
+        AudioModelSummary(id="gpt-live-1.1", name="GPT-Live-1.1", protocol="openai-live", efforts=[]),
+        AudioModelSummary(id="gpt-live-1.2", name="GPT-Live-1.2", protocol="openai-live", efforts=[]),
+        AudioModelSummary(id="gpt-realtime-1.5", name="GPT-Realtime-1.5", protocol="openai-realtime", efforts=[]),
+        AudioModelSummary(id="gpt-realtime-2.1", name="GPT-Realtime-2.1", protocol="openai-realtime", efforts=_REALTIME_EFFORTS),
+        AudioModelSummary(
+            id="gpt-realtime-2.1-mini", name="GPT-Realtime-2.1 mini", protocol="openai-realtime", efforts=_REALTIME_EFFORTS
+        ),
+    )
+}
+"""OpenAI's current voice models. models.dev doesn't list them, so they are kept here by hand, from
+OpenAI's own pages (December 2026): the models from https://developers.openai.com/api/docs/models,
+the efforts from the Realtime reference's `reasoning.effort`. Transcription and translation models
+aren't among them: they don't converse."""

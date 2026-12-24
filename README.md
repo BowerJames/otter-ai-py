@@ -23,7 +23,7 @@ composed in code or described in files.
 | `model-catalog` | Models chosen by provider, model, protocol and thinking level, routed to the provider packages it is given |
 | `models-dev` | A saved copy of the parts of models.dev we use, updated and read with jq |
 | `zai-coding-plan` | Z.ai's GLM Coding Plan as a provider: its models over chat-completions or anthropic-messages |
-| `openai` | OpenAI as a provider: its current chat models over chat-completions or openai-responses |
+| `openai` | OpenAI as a provider: its current chat models over chat-completions or openai-responses, and its voice models |
 | `agent-loop` | Runs a model with tools until it answers |
 | `hooks` | A hook bus components emit hook points on |
 | `agent-core` | A persistent agent that keeps a conversation and runs prompts in the background |

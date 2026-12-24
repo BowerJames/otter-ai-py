@@ -977,20 +977,26 @@ name = "otter-openai"
 version = "0.1.0"
 source = { editable = "packages/openai" }
 dependencies = [
+    { name = "otter-audio-stream" },
     { name = "otter-chat-completions" },
     { name = "otter-core" },
     { name = "otter-model-stream" },
     { name = "otter-models-dev" },
+    { name = "otter-openai-live" },
+    { name = "otter-openai-realtime" },
     { name = "otter-openai-responses" },
     { name = "pydantic" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "otter-audio-stream", editable = "packages/audio-stream" },
     { name = "otter-chat-completions", editable = "packages/chat-completions" },
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
     { name = "otter-models-dev", editable = "packages/models-dev" },
+    { name = "otter-openai-live", editable = "packages/openai-live" },
+    { name = "otter-openai-realtime", editable = "packages/openai-realtime" },
     { name = "otter-openai-responses", editable = "packages/openai-responses" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
