@@ -1,6 +1,6 @@
 """Chat-completions models: the standard as written, for any OpenAI-compatible API. Async and CLI-free.
 
-A model meets model-stream's `Model`: the neutral conversation goes in, neutral events come out.
+A model meets chat-stream's `Model`: the neutral conversation goes in, neutral events come out.
 
     model = chat_completions_model(base_url=..., api_key=..., settings={"model": ..., ...})
     async with contextlib.aclosing(model(system_message=..., messages=..., tools=...)) as events:
@@ -40,10 +40,10 @@ from pydantic import BaseModel, Field, HttpUrl, JsonValue, SecretStr, Validation
 
 from otter_chat_completions.config import OWN_FIELDS, STANDARD, ChatDialect, JsonObject
 from otter_chat_completions.events import Chunk, ChunkUsage
+from otter_chat_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock, ToolMessage, UserMessage
+from otter_chat_stream.events import FinishReason, StreamEvent, Usage
+from otter_chat_stream.service import ConversationMessage, ChatStreamError, Turn
 from otter_core.errors import OtterError
-from otter_model_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock, ToolMessage, UserMessage
-from otter_model_stream.events import FinishReason, StreamEvent, Usage
-from otter_model_stream.service import ConversationMessage, ModelStreamError, Turn
 from otter_tools.config import Tool
 from otter_tools.conversation import ToolCallBlock
 
@@ -316,7 +316,7 @@ async def events(
             finish = choice.finish_reason
     try:
         yield turn.event(reason=FINISH.get(finish or "", "other"), provider_reason=finish, usage=usage)
-    except ModelStreamError as exc:
+    except ChatStreamError as exc:
         raise ChatCompletionsError(f"{base_url}: {exc}") from exc
 
 

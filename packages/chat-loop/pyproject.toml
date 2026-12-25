@@ -1,0 +1,20 @@
+[project]
+name = "otter-chat-loop"
+version = "0.1.0"
+description = "Run a model in a loop: stream a turn, run its tool calls, send the results back, until it answers"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "otter-chat-stream",
+    "otter-core",
+    "otter-tools",
+]
+
+[tool.uv.sources]
+otter-chat-stream = { workspace = true }
+otter-core = { workspace = true }
+otter-tools = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"

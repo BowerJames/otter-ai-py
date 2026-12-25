@@ -58,16 +58,16 @@ root_packages = [
     "otter_openai_realtime",
     "otter_openai_live",
     "otter_tools",
-    "otter_model_stream",
-    "otter_model_catalog",
+    "otter_chat_stream",
+    "otter_chat_catalog",
     "otter_models_dev",
     "otter_zai_coding_plan",
     "otter_openai",
-    "otter_agent_loop",
+    "otter_chat_loop",
     "otter_hooks",
-    "otter_agent_core",
-    "otter_agent_session",
-    "otter_model_extension",
+    "otter_chat_core",
+    "otter_chat_session",
+    "otter_chat_model_extension",
     "otter_bash_extension",
     "otter_coding_agent",
 ]
@@ -83,16 +83,16 @@ forbidden_modules = [
     "otter_openai_realtime",
     "otter_openai_live",
     "otter_tools",
-    "otter_model_stream",
-    "otter_model_catalog",
+    "otter_chat_stream",
+    "otter_chat_catalog",
     "otter_models_dev",
     "otter_zai_coding_plan",
     "otter_openai",
-    "otter_agent_loop",
+    "otter_chat_loop",
     "otter_hooks",
-    "otter_agent_core",
-    "otter_agent_session",
-    "otter_model_extension",
+    "otter_chat_core",
+    "otter_chat_session",
+    "otter_chat_model_extension",
     "otter_bash_extension",
     "otter_coding_agent",
 ]
@@ -100,7 +100,7 @@ forbidden_modules = [
 [[tool.importlinter.contracts]]
 name = "The model extension chooses no providers: it imports no provider package"
 type = "forbidden"
-source_modules = ["otter_model_extension"]
+source_modules = ["otter_chat_model_extension"]
 forbidden_modules = ["otter_zai_coding_plan", "otter_openai", "otter_models_dev"]
 
 [[tool.importlinter.contracts]]
@@ -113,16 +113,16 @@ containers = [
     "otter_openai_realtime",
     "otter_openai_live",
     "otter_tools",
-    "otter_model_stream",
-    "otter_model_catalog",
+    "otter_chat_stream",
+    "otter_chat_catalog",
     "otter_models_dev",
     "otter_zai_coding_plan",
     "otter_openai",
-    "otter_agent_loop",
+    "otter_chat_loop",
     "otter_hooks",
-    "otter_agent_core",
-    "otter_agent_session",
-    "otter_model_extension",
+    "otter_chat_core",
+    "otter_chat_session",
+    "otter_chat_model_extension",
     "otter_bash_extension",
     "otter_coding_agent",
 ]

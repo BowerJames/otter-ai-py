@@ -1,6 +1,6 @@
-"""An agent-session extension that gives the model a `bash` tool.
+"""An chat-session extension that gives the model a `bash` tool.
 
-    session = await agent_session(model, store, [bash_extension(Path("."))])
+    session = await chat_session(model, store, [bash_extension(Path("."))])
 
 Each call runs `bash -c <command>` as a process of its own, started in `cwd`, so nothing carries
 from one call to the next: a `cd` or `export` lasts for its call only (chain with `&&`). The call
@@ -10,7 +10,7 @@ every process a call starts ends with it.
 - Timeout: the model may give `timeout` (seconds) on a call, longer or shorter; a call that
   doesn't gets the extension's `timeout`. A command still running then is killed, with every
   process it started (it runs in a process group of its own), and the call is an error that says
-  so, with what it printed until then. A call cancelled from outside (agent-loop's tool_timeout,
+  so, with what it printed until then. A call cancelled from outside (chat-loop's tool_timeout,
   or the session aborting) kills them too, rather than leave them running.
 - Output: stdout and stderr together, as the model would see them in a terminal, decoded as UTF-8
   (bytes that aren't, as U+FFFD). At most `max_output` characters reach the model: past that, the
@@ -50,8 +50,8 @@ from typing import Annotated, Any
 
 from pydantic import Field, JsonValue, ValidationError
 
-from otter_agent_session.interfaces import Extension, ExtensionContext, RunContext
 from otter_bash_extension.config import BashCall
+from otter_chat_session.interfaces import Extension, ExtensionContext, RunContext
 from otter_core.errors import OtterError
 from otter_tools.config import Tool as ToolDefinition
 from otter_tools.interfaces import ToolOutput

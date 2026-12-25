@@ -1,7 +1,7 @@
 """Anthropic-messages models: the Messages standard as written, for any compatible API. Async and
 CLI-free.
 
-A model meets model-stream's `Model`: the neutral conversation goes in, neutral events come out.
+A model meets chat-stream's `Model`: the neutral conversation goes in, neutral events come out.
 
     model = anthropic_messages_model(base_url=..., api_key=..., settings={"model": ..., "max_tokens": ...})
     async with contextlib.aclosing(model(system_message=..., messages=..., tools=...)) as events:
@@ -55,10 +55,10 @@ from otter_anthropic_messages.events import (
     ThinkingStart,
     ToolUseStart,
 )
+from otter_chat_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock, ToolMessage, UserMessage
+from otter_chat_stream.events import FinishReason, StreamEvent, Usage
+from otter_chat_stream.service import ConversationMessage, ChatStreamError, Turn
 from otter_core.errors import OtterError
-from otter_model_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock, ToolMessage, UserMessage
-from otter_model_stream.events import FinishReason, StreamEvent, Usage
-from otter_model_stream.service import ConversationMessage, ModelStreamError, Turn
 from otter_tools.config import Tool
 from otter_tools.conversation import ToolCallBlock
 
@@ -326,7 +326,7 @@ async def events(stream: AsyncIterator[JsonObject], *, origin: str, base_url: st
         yield turn.event(
             reason=FINISH.get(stop or "", "other"), provider_reason=stop, usage=_usage(usage) if usage else None
         )
-    except (ModelStreamError, ValueError) as exc:
+    except (ChatStreamError, ValueError) as exc:
         raise AnthropicMessagesError(f"{base_url}: {exc}") from exc
 
 

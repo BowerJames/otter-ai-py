@@ -14,9 +14,9 @@ from otter_anthropic_messages.service import (
     Transport,
     anthropic_messages_model,
 )
-from otter_model_stream.conversation import AssistantMessage, Message, ReasoningBlock, TextBlock
-from otter_model_stream.events import AssistantMessageEvent, ReasoningDelta, StreamEvent, TextDelta, ToolCallDelta, Usage
-from otter_model_stream.service import ConversationMessage
+from otter_chat_stream.conversation import AssistantMessage, Message, ReasoningBlock, TextBlock
+from otter_chat_stream.events import AssistantMessageEvent, ReasoningDelta, StreamEvent, TextDelta, ToolCallDelta, Usage
+from otter_chat_stream.service import ConversationMessage
 from otter_tools.config import Tool
 from otter_tools.conversation import ToolCallBlock
 

@@ -8,18 +8,18 @@ resolution-markers = [
 
 [manifest]
 members = [
-    "otter-agent-core",
-    "otter-agent-loop",
-    "otter-agent-session",
     "otter-anthropic-messages",
     "otter-bash-extension",
+    "otter-chat-catalog",
     "otter-chat-completions",
+    "otter-chat-core",
+    "otter-chat-loop",
+    "otter-chat-model-extension",
+    "otter-chat-session",
+    "otter-chat-stream",
     "otter-coding-agent",
     "otter-core",
     "otter-hooks",
-    "otter-model-catalog",
-    "otter-model-extension",
-    "otter-model-stream",
     "otter-models-dev",
     "otter-openai",
     "otter-openai-live",
@@ -699,84 +699,21 @@ wheels = [
 ]
 
 [[package]]
-name = "otter-agent-core"
-version = "0.1.0"
-source = { editable = "packages/agent-core" }
-dependencies = [
-    { name = "otter-agent-loop" },
-    { name = "otter-core" },
-    { name = "otter-model-stream" },
-    { name = "otter-tools" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "otter-agent-loop", editable = "packages/agent-loop" },
-    { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
-    { name = "otter-tools", editable = "packages/tools" },
-    { name = "pydantic", specifier = ">=2.11" },
-]
-
-[[package]]
-name = "otter-agent-loop"
-version = "0.1.0"
-source = { editable = "packages/agent-loop" }
-dependencies = [
-    { name = "otter-core" },
-    { name = "otter-model-stream" },
-    { name = "otter-tools" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
-    { name = "otter-tools", editable = "packages/tools" },
-]
-
-[[package]]
-name = "otter-agent-session"
-version = "0.1.0"
-source = { editable = "packages/agent-session" }
-dependencies = [
-    { name = "otter-agent-core" },
-    { name = "otter-agent-loop" },
-    { name = "otter-core" },
-    { name = "otter-hooks" },
-    { name = "otter-model-stream" },
-    { name = "otter-tools" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "otter-agent-core", editable = "packages/agent-core" },
-    { name = "otter-agent-loop", editable = "packages/agent-loop" },
-    { name = "otter-core", editable = "packages/core" },
-    { name = "otter-hooks", editable = "packages/hooks" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
-    { name = "otter-tools", editable = "packages/tools" },
-    { name = "pydantic", specifier = ">=2.11" },
-]
-
-[[package]]
 name = "otter-anthropic-messages"
 version = "0.1.0"
 source = { editable = "packages/anthropic-messages" }
 dependencies = [
     { name = "anthropic" },
+    { name = "otter-chat-stream" },
     { name = "otter-core" },
-    { name = "otter-model-stream" },
     { name = "otter-tools" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.19,<3" },
+    { name = "otter-chat-stream", editable = "packages/chat-stream" },
     { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
     { name = "otter-tools", editable = "packages/tools" },
 ]
 
@@ -785,21 +722,38 @@ name = "otter-bash-extension"
 version = "0.1.0"
 source = { editable = "packages/bash-extension" }
 dependencies = [
-    { name = "otter-agent-loop" },
-    { name = "otter-agent-session" },
+    { name = "otter-chat-loop" },
+    { name = "otter-chat-session" },
+    { name = "otter-chat-stream" },
     { name = "otter-core" },
-    { name = "otter-model-stream" },
     { name = "otter-tools" },
     { name = "pydantic" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "otter-agent-loop", editable = "packages/agent-loop" },
-    { name = "otter-agent-session", editable = "packages/agent-session" },
+    { name = "otter-chat-loop", editable = "packages/chat-loop" },
+    { name = "otter-chat-session", editable = "packages/chat-session" },
+    { name = "otter-chat-stream", editable = "packages/chat-stream" },
     { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
     { name = "otter-tools", editable = "packages/tools" },
+    { name = "pydantic", specifier = ">=2.11" },
+]
+
+[[package]]
+name = "otter-chat-catalog"
+version = "0.1.0"
+source = { editable = "packages/chat-catalog" }
+dependencies = [
+    { name = "otter-chat-stream" },
+    { name = "otter-core" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-chat-stream", editable = "packages/chat-stream" },
+    { name = "otter-core", editable = "packages/core" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
 
@@ -809,16 +763,119 @@ version = "0.1.0"
 source = { editable = "packages/chat-completions" }
 dependencies = [
     { name = "openai" },
+    { name = "otter-chat-stream" },
     { name = "otter-core" },
-    { name = "otter-model-stream" },
     { name = "otter-tools" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "openai", specifier = ">=3.66,<4" },
+    { name = "otter-chat-stream", editable = "packages/chat-stream" },
     { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "otter-tools", editable = "packages/tools" },
+]
+
+[[package]]
+name = "otter-chat-core"
+version = "0.1.0"
+source = { editable = "packages/chat-core" }
+dependencies = [
+    { name = "otter-chat-loop" },
+    { name = "otter-chat-stream" },
+    { name = "otter-core" },
+    { name = "otter-tools" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-chat-loop", editable = "packages/chat-loop" },
+    { name = "otter-chat-stream", editable = "packages/chat-stream" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-tools", editable = "packages/tools" },
+    { name = "pydantic", specifier = ">=2.11" },
+]
+
+[[package]]
+name = "otter-chat-loop"
+version = "0.1.0"
+source = { editable = "packages/chat-loop" }
+dependencies = [
+    { name = "otter-chat-stream" },
+    { name = "otter-core" },
+    { name = "otter-tools" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-chat-stream", editable = "packages/chat-stream" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-tools", editable = "packages/tools" },
+]
+
+[[package]]
+name = "otter-chat-model-extension"
+version = "0.1.0"
+source = { editable = "packages/chat-model-extension" }
+dependencies = [
+    { name = "otter-chat-catalog" },
+    { name = "otter-chat-loop" },
+    { name = "otter-chat-session" },
+    { name = "otter-chat-stream" },
+    { name = "otter-core" },
+    { name = "otter-tools" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-chat-catalog", editable = "packages/chat-catalog" },
+    { name = "otter-chat-loop", editable = "packages/chat-loop" },
+    { name = "otter-chat-session", editable = "packages/chat-session" },
+    { name = "otter-chat-stream", editable = "packages/chat-stream" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-tools", editable = "packages/tools" },
+    { name = "pydantic", specifier = ">=2.11" },
+]
+
+[[package]]
+name = "otter-chat-session"
+version = "0.1.0"
+source = { editable = "packages/chat-session" }
+dependencies = [
+    { name = "otter-chat-core" },
+    { name = "otter-chat-loop" },
+    { name = "otter-chat-stream" },
+    { name = "otter-core" },
+    { name = "otter-hooks" },
+    { name = "otter-tools" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-chat-core", editable = "packages/chat-core" },
+    { name = "otter-chat-loop", editable = "packages/chat-loop" },
+    { name = "otter-chat-stream", editable = "packages/chat-stream" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-hooks", editable = "packages/hooks" },
+    { name = "otter-tools", editable = "packages/tools" },
+    { name = "pydantic", specifier = ">=2.11" },
+]
+
+[[package]]
+name = "otter-chat-stream"
+version = "0.1.0"
+source = { editable = "packages/chat-stream" }
+dependencies = [
+    { name = "otter-core" },
+    { name = "otter-tools" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-core", editable = "packages/core" },
     { name = "otter-tools", editable = "packages/tools" },
 ]
 
@@ -827,13 +884,13 @@ name = "otter-coding-agent"
 version = "0.1.0"
 source = { editable = "packages/coding-agent" }
 dependencies = [
-    { name = "otter-agent-core" },
-    { name = "otter-agent-loop" },
-    { name = "otter-agent-session" },
     { name = "otter-bash-extension" },
+    { name = "otter-chat-catalog" },
+    { name = "otter-chat-core" },
+    { name = "otter-chat-loop" },
+    { name = "otter-chat-model-extension" },
+    { name = "otter-chat-session" },
     { name = "otter-core" },
-    { name = "otter-model-catalog" },
-    { name = "otter-model-extension" },
     { name = "otter-openai" },
     { name = "otter-tools" },
     { name = "otter-zai-coding-plan" },
@@ -842,13 +899,13 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "otter-agent-core", editable = "packages/agent-core" },
-    { name = "otter-agent-loop", editable = "packages/agent-loop" },
-    { name = "otter-agent-session", editable = "packages/agent-session" },
     { name = "otter-bash-extension", editable = "packages/bash-extension" },
+    { name = "otter-chat-catalog", editable = "packages/chat-catalog" },
+    { name = "otter-chat-core", editable = "packages/chat-core" },
+    { name = "otter-chat-loop", editable = "packages/chat-loop" },
+    { name = "otter-chat-model-extension", editable = "packages/chat-model-extension" },
+    { name = "otter-chat-session", editable = "packages/chat-session" },
     { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-catalog", editable = "packages/model-catalog" },
-    { name = "otter-model-extension", editable = "packages/model-extension" },
     { name = "otter-openai", editable = "packages/openai" },
     { name = "otter-tools", editable = "packages/tools" },
     { name = "otter-zai-coding-plan", editable = "packages/zai-coding-plan" },
@@ -902,63 +959,6 @@ requires-dist = [
 ]
 
 [[package]]
-name = "otter-model-catalog"
-version = "0.1.0"
-source = { editable = "packages/model-catalog" }
-dependencies = [
-    { name = "otter-core" },
-    { name = "otter-model-stream" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
-    { name = "pydantic", specifier = ">=2.11" },
-]
-
-[[package]]
-name = "otter-model-extension"
-version = "0.1.0"
-source = { editable = "packages/model-extension" }
-dependencies = [
-    { name = "otter-agent-loop" },
-    { name = "otter-agent-session" },
-    { name = "otter-core" },
-    { name = "otter-model-catalog" },
-    { name = "otter-model-stream" },
-    { name = "otter-tools" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "otter-agent-loop", editable = "packages/agent-loop" },
-    { name = "otter-agent-session", editable = "packages/agent-session" },
-    { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-catalog", editable = "packages/model-catalog" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
-    { name = "otter-tools", editable = "packages/tools" },
-    { name = "pydantic", specifier = ">=2.11" },
-]
-
-[[package]]
-name = "otter-model-stream"
-version = "0.1.0"
-source = { editable = "packages/model-stream" }
-dependencies = [
-    { name = "otter-core" },
-    { name = "otter-tools" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "otter-core", editable = "packages/core" },
-    { name = "otter-tools", editable = "packages/tools" },
-]
-
-[[package]]
 name = "otter-models-dev"
 version = "0.1.0"
 source = { editable = "packages/models-dev" }
@@ -983,8 +983,8 @@ version = "0.1.0"
 source = { editable = "packages/openai" }
 dependencies = [
     { name = "otter-chat-completions" },
+    { name = "otter-chat-stream" },
     { name = "otter-core" },
-    { name = "otter-model-stream" },
     { name = "otter-models-dev" },
     { name = "otter-openai-responses" },
     { name = "pydantic" },
@@ -993,8 +993,8 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "otter-chat-completions", editable = "packages/chat-completions" },
+    { name = "otter-chat-stream", editable = "packages/chat-stream" },
     { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
     { name = "otter-models-dev", editable = "packages/models-dev" },
     { name = "otter-openai-responses", editable = "packages/openai-responses" },
     { name = "pydantic", specifier = ">=2.11" },
@@ -1040,16 +1040,16 @@ version = "0.1.0"
 source = { editable = "packages/openai-responses" }
 dependencies = [
     { name = "openai" },
+    { name = "otter-chat-stream" },
     { name = "otter-core" },
-    { name = "otter-model-stream" },
     { name = "otter-tools" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "openai", specifier = ">=3.66,<4" },
+    { name = "otter-chat-stream", editable = "packages/chat-stream" },
     { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
     { name = "otter-tools", editable = "packages/tools" },
 ]
 
@@ -1071,8 +1071,8 @@ source = { editable = "packages/zai-coding-plan" }
 dependencies = [
     { name = "otter-anthropic-messages" },
     { name = "otter-chat-completions" },
+    { name = "otter-chat-stream" },
     { name = "otter-core" },
-    { name = "otter-model-stream" },
     { name = "otter-models-dev" },
     { name = "otter-tools" },
     { name = "pydantic" },
@@ -1082,8 +1082,8 @@ dependencies = [
 requires-dist = [
     { name = "otter-anthropic-messages", editable = "packages/anthropic-messages" },
     { name = "otter-chat-completions", editable = "packages/chat-completions" },
+    { name = "otter-chat-stream", editable = "packages/chat-stream" },
     { name = "otter-core", editable = "packages/core" },
-    { name = "otter-model-stream", editable = "packages/model-stream" },
     { name = "otter-models-dev", editable = "packages/models-dev" },
     { name = "otter-tools", editable = "packages/tools" },
     { name = "pydantic", specifier = ">=2.11" },

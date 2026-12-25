@@ -5,18 +5,18 @@ description = "OpenAI as a provider: its current chat models over chat-completio
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
-    "otter-core",
-    "otter-model-stream",
     "otter-chat-completions",
+    "otter-chat-stream",
+    "otter-core",
     "otter-models-dev",
     "otter-openai-responses",
     "pydantic>=2.11",
 ]
 
 [tool.uv.sources]
-otter-core = { workspace = true }
-otter-model-stream = { workspace = true }
 otter-chat-completions = { workspace = true }
+otter-chat-stream = { workspace = true }
+otter-core = { workspace = true }
 otter-models-dev = { workspace = true }
 otter-openai-responses = { workspace = true }
 

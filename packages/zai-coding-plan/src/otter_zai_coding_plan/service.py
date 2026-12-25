@@ -4,7 +4,7 @@
     zai.models()                                            # the plan's models
     model = zai.model("glm-5.4", protocol="chat-completions", api_key=key, thinking="low")
 
-`model()` gives a model (model-stream's Model) built from the protocol package's parts, with what
+`model()` gives a model (chat-stream's Model) built from the protocol package's parts, with what
 this package knows of Z.ai: each endpoint, its client options and request settings, how a thinking
 level is sent over each protocol, and where Z.ai departs from the protocol's standard. The
 protocol is always the caller's choice; the key comes with each call, so the provider reads no
@@ -47,8 +47,8 @@ from pydantic import Field, HttpUrl, JsonValue, SecretStr, ValidationError
 from otter_anthropic_messages import service as anthropic_messages
 from otter_chat_completions import service as chat_completions
 from otter_chat_completions.config import ChatDialect
+from otter_chat_stream.service import Model
 from otter_core.errors import OtterError
-from otter_model_stream.service import Model
 from otter_models_dev.service import ModelsDev, models_dev
 from otter_zai_coding_plan.config import (
     MODELS_DEV_QUERY,

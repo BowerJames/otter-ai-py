@@ -7,17 +7,17 @@ from typing import Any
 import pytest
 from pydantic import JsonValue, SecretStr, ValidationError
 
-from otter_agent_loop.interfaces import ConversationMessage
-from otter_agent_session.interfaces import Extension, ExtensionCommandContext, ExtensionContext, SessionEntry
-from otter_agent_session import agent_session, with_extensions
-from otter_agent_session.service import AgentSession, AgentSessionError
 from otter_bash_extension.service import BashExtensionError, bash_extension
+from otter_chat_catalog.service import CatalogError
+from otter_chat_loop.interfaces import ConversationMessage
+from otter_chat_model_extension.service import ChatModelExtensionError, chat_model_extension, given_api_keys
+from otter_chat_session import chat_session, with_extensions
+from otter_chat_session.interfaces import Extension, ExtensionCommandContext, ExtensionContext, SessionEntry
+from otter_chat_session.service import ChatSession, ChatSessionError
+from otter_chat_stream.conversation import AssistantMessage, TextBlock
+from otter_chat_stream.events import AssistantMessageEvent, StreamEvent
 from otter_coding_agent.config import CodingPreset
 from otter_coding_agent.service import CodingAgentError, with_coding
-from otter_model_catalog.service import CatalogError
-from otter_model_extension.service import ModelExtensionError, given_api_keys, model_extension
-from otter_model_stream.conversation import AssistantMessage, TextBlock
-from otter_model_stream.events import AssistantMessageEvent, StreamEvent
 from otter_tools.config import Tool as ToolDefinition
 from otter_tools.conversation import ToolCallBlock
 
@@ -103,7 +103,7 @@ class ScriptedCatalog:
 
 def scripted_models() -> Extension:
     """A model extension over the stand-in catalog, its key given."""
-    return model_extension(ScriptedCatalog(), given_api_keys({"zai": SecretStr("stand-in-key")}))
+    return chat_model_extension(ScriptedCatalog(), given_api_keys({"zai": SecretStr("stand-in-key")}))
 
 
 # --- defaults ---------------------------------------------------------------------------------
@@ -113,18 +113,18 @@ async def test_the_model_extension_and_bash_come_first_and_the_rest_is_the_facto
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     model = ScriptedModel(done())
-    with caplog.at_level(logging.INFO, logger="otter_agent_session"):
-        session = await with_coding(agent_session, tmp_path)(model, MemoryStore())
+    with caplog.at_level(logging.INFO, logger="otter_chat_session"):
+        session = await with_coding(chat_session, tmp_path)(model, MemoryStore())
     assert session.commands() == ["model", "thinking"]
     assert [message for message in caplog.messages if "registered" in message] == [
-        "extensions[0] (model_extension) registered command model",
-        "extensions[0] (model_extension) registered command thinking",
+        "extensions[0] (chat_model_extension) registered command model",
+        "extensions[0] (chat_model_extension) registered command thinking",
         "extensions[1] (bash_extension) registered tool bash",
     ]
 
     await session.prompt("Hello")
     await session.wait_for_idle()
-    assert model.system_messages == [""]  # agent_session's default: with_coding adds no prompt
+    assert model.system_messages == [""]  # chat_session's default: with_coding adds no prompt
     assert model.tools == [["bash"]]
 
 
@@ -133,26 +133,26 @@ async def test_the_default_model_extension_offers_zai_coding_plan_and_openai(
 ) -> None:
     for variable in ("ZAI_CODING_PLAN_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.delenv(variable, raising=False)
-    session = await with_coding(agent_session, tmp_path)(ScriptedModel(), MemoryStore())
+    session = await with_coding(chat_session, tmp_path)(ScriptedModel(), MemoryStore())
     # a provider the catalog has gets as far as its key; one it doesn't is refused before that
-    with pytest.raises(ModelExtensionError, match="^no API key for zai-coding-plan: set ZAI_CODING_PLAN_API_KEY$"):
+    with pytest.raises(ChatModelExtensionError, match="^no API key for zai-coding-plan: set ZAI_CODING_PLAN_API_KEY$"):
         await session.command("model", "zai-coding-plan", "glm-5.4", "chat-completions", "low")
-    with pytest.raises(ModelExtensionError, match="^no API key for openai: set OPENAI_API_KEY$"):
+    with pytest.raises(ChatModelExtensionError, match="^no API key for openai: set OPENAI_API_KEY$"):
         await session.command("model", "openai", "gpt-6-luna", "chat-completions", "low")
     with pytest.raises(CatalogError, match="^the catalog has no provider 'anthropic'"):
         await session.command("model", "anthropic", "claude-opus-5-5", "anthropic-messages", "low")
 
 
 def test_the_result_keeps_the_factory_s_signature(tmp_path: Path) -> None:
-    start = with_coding(agent_session, tmp_path)
-    assert inspect.signature(start) == inspect.signature(agent_session)
-    assert start.__name__ == "agent_session"
+    start = with_coding(chat_session, tmp_path)
+    assert inspect.signature(start) == inspect.signature(chat_session)
+    assert start.__name__ == "chat_session"
 
 
 async def test_bash_commands_start_in_cwd(tmp_path: Path) -> None:
     (tmp_path / "notes.txt").write_text("hi\n")
     model = ScriptedModel(bash_call("pwd && ls"), done())
-    session = await with_coding(agent_session, tmp_path)(model, MemoryStore())
+    session = await with_coding(chat_session, tmp_path)(model, MemoryStore())
     await session.prompt("Go")
     await session.wait_for_idle()
     assert tool_result(model) == f"{tmp_path.resolve()}\nnotes.txt\n\n[exit code 0]"
@@ -160,14 +160,14 @@ async def test_bash_commands_start_in_cwd(tmp_path: Path) -> None:
 
 async def test_the_factory_s_other_arguments_pass_through(tmp_path: Path) -> None:
     model = ScriptedModel(done())
-    session = await with_coding(agent_session, tmp_path)(model, MemoryStore(), system_message="Only French.")
+    session = await with_coding(chat_session, tmp_path)(model, MemoryStore(), system_message="Only French.")
     await session.prompt("Hello")
     await session.wait_for_idle()
     assert model.system_messages == ["Only French."]
 
 
 async def test_one_result_builds_sessions_that_don_t_share_state(tmp_path: Path) -> None:
-    start = with_coding(agent_session, tmp_path, CodingPreset(model_extension=scripted_models()))
+    start = with_coding(chat_session, tmp_path, CodingPreset(model_extension=scripted_models()))
     first = await start(ScriptedModel(), MemoryStore())
     second = await start(ScriptedModel(), MemoryStore())
     await first.command("model", "zai", "b", "chat-completions", "low")
@@ -181,7 +181,7 @@ async def test_one_result_builds_sessions_that_don_t_share_state(tmp_path: Path)
 async def test_preset_bash_extension_replaces_the_default_bash(tmp_path: Path) -> None:
     model = ScriptedModel(bash_call("echo $GREETING"), done())
     mine = bash_extension(tmp_path, env={"GREETING": "hi"})
-    session = await with_coding(agent_session, tmp_path, CodingPreset(bash_extension=mine))(model, MemoryStore())
+    session = await with_coding(chat_session, tmp_path, CodingPreset(bash_extension=mine))(model, MemoryStore())
     await session.prompt("Go")
     await session.wait_for_idle()
     assert tool_result(model) == "hi\n\n[exit code 0]"
@@ -189,7 +189,7 @@ async def test_preset_bash_extension_replaces_the_default_bash(tmp_path: Path) -
 
 async def test_preset_model_extension_replaces_the_default_model_extension(tmp_path: Path) -> None:
     preset = CodingPreset(model_extension=scripted_models())
-    session = await with_coding(agent_session, tmp_path, preset)(ScriptedModel(), MemoryStore())
+    session = await with_coding(chat_session, tmp_path, preset)(ScriptedModel(), MemoryStore())
     assert await session.command("model", "zai", "b", "chat-completions", "low") == {
         "provider": "zai",
         "model": "b",
@@ -199,7 +199,7 @@ async def test_preset_model_extension_replaces_the_default_model_extension(tmp_p
 
 
 async def test_extensions_given_come_after_with_coding_s(tmp_path: Path) -> None:
-    session = await with_coding(agent_session, tmp_path)(ScriptedModel(), MemoryStore(), [commands("mine")])
+    session = await with_coding(chat_session, tmp_path)(ScriptedModel(), MemoryStore(), [commands("mine")])
     assert session.commands() == ["model", "thinking", "mine"]
 
 
@@ -210,16 +210,16 @@ async def test_stacked_the_innermost_preset_comes_first(
     tmp_path: Path, coding_outside: bool, expected: list[str]
 ) -> None:
     if coding_outside:
-        start = with_coding(with_extensions(agent_session, [commands("audit")]), tmp_path)
+        start = with_coding(with_extensions(chat_session, [commands("audit")]), tmp_path)
     else:
-        start = with_extensions(with_coding(agent_session, tmp_path), [commands("audit")])
+        start = with_extensions(with_coding(chat_session, tmp_path), [commands("audit")])
     session = await start(ScriptedModel(), MemoryStore())
     assert session.commands() == expected
 
 
 async def test_it_wraps_a_function_of_the_caller_s_own(tmp_path: Path) -> None:
-    async def brief(model: ScriptedModel, extensions: list[Extension] = []) -> AgentSession:  # noqa: B006
-        return await agent_session(model, MemoryStore(), extensions, system_message="Be brief.")
+    async def brief(model: ScriptedModel, extensions: list[Extension] = []) -> ChatSession:  # noqa: B006
+        return await chat_session(model, MemoryStore(), extensions, system_message="Be brief.")
 
     model = ScriptedModel(done())
     session = await with_coding(brief, tmp_path)(model)
@@ -231,8 +231,8 @@ async def test_it_wraps_a_function_of_the_caller_s_own(tmp_path: Path) -> None:
 
 
 async def test_a_second_bash_extension_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(AgentSessionError) as raised:
-        await with_coding(agent_session, tmp_path)(ScriptedModel(), MemoryStore(), [bash_extension(tmp_path)])
+    with pytest.raises(ChatSessionError) as raised:
+        await with_coding(chat_session, tmp_path)(ScriptedModel(), MemoryStore(), [bash_extension(tmp_path)])
     assert str(raised.value) == (
         "extensions[2] (bash_extension): a tool named 'bash' is already registered by extensions[1] (bash_extension)"
     )
@@ -249,29 +249,29 @@ def test_an_unknown_preset_slot_is_refused() -> None:
 def test_a_slot_that_isn_t_an_extension_is_refused(tmp_path: Path) -> None:
     preset = CodingPreset.model_validate({"bash_extension": "not an extension"})  # the slots aren't validated
     with pytest.raises(CodingAgentError, match="^with_coding: preset.bash_extension must be an extension, not str$"):
-        with_coding(agent_session, tmp_path, preset)
+        with_coding(chat_session, tmp_path, preset)
 
 
 def test_a_preset_that_isn_t_a_coding_preset_is_refused(tmp_path: Path) -> None:
     with pytest.raises(CodingAgentError, match="^with_coding: preset must be a CodingPreset, not dict$"):
-        with_coding(agent_session, tmp_path, {})  # type: ignore[arg-type]  # the runtime guard
+        with_coding(chat_session, tmp_path, {})  # type: ignore[arg-type]  # the runtime guard
 
 
 def test_a_cwd_that_doesn_t_exist_is_refused_by_the_default_bash(tmp_path: Path) -> None:
     with pytest.raises(BashExtensionError, match="^cwd must be an existing directory: .*missing isn't$"):
-        with_coding(agent_session, tmp_path / "missing")
+        with_coding(chat_session, tmp_path / "missing")
 
 
 def test_a_function_that_isn_t_async_is_refused(tmp_path: Path) -> None:
-    def plain(model: object, extensions: list[Extension] = []) -> AgentSession:  # noqa: B006
+    def plain(model: object, extensions: list[Extension] = []) -> ChatSession:  # noqa: B006
         raise AssertionError
 
-    with pytest.raises(CodingAgentError, match="^with_coding wraps an async function like agent_session; plain isn't one$"):
+    with pytest.raises(CodingAgentError, match="^with_coding wraps an async function like chat_session; plain isn't one$"):
         with_coding(plain, tmp_path)  # type: ignore[type-var]  # the runtime guard
 
 
 async def test_a_function_without_an_extensions_parameter_is_refused(tmp_path: Path) -> None:
-    async def bare(model: object) -> AgentSession:
+    async def bare(model: object) -> ChatSession:
         raise AssertionError
 
     with pytest.raises(CodingAgentError, match="with an extensions parameter; bare has none$"):

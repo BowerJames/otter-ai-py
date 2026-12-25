@@ -2,7 +2,7 @@
 
 A Live conversation is a session in which both sides listen and speak at once. It has no turns: the
 model decides when to speak, and no event marks where an utterance ends. So a model here isn't
-model-stream's `Model`; it opens sessions.
+chat-stream's `Model`; it opens sessions.
 
     model = openai_live_model(base_url=..., api_key=..., settings={"model": ...})
     session = await model.connect()

@@ -1,0 +1,27 @@
+[project]
+name = "otter-chat-model-extension"
+version = "0.1.0"
+description = "An chat-session extension that switches the session's model through the catalog it is given and keeps the switch in the session"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "otter-chat-catalog",
+    "otter-chat-loop",
+    "otter-chat-session",
+    "otter-chat-stream",
+    "otter-core",
+    "otter-tools",
+    "pydantic>=2.11",
+]
+
+[tool.uv.sources]
+otter-chat-catalog = { workspace = true }
+otter-chat-loop = { workspace = true }
+otter-chat-session = { workspace = true }
+otter-chat-stream = { workspace = true }
+otter-core = { workspace = true }
+otter-tools = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"

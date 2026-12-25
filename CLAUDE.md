@@ -57,9 +57,9 @@ local/
 ```yaml
 # local/scenarios/stream/ask-glm.yaml
 components:                                     # each entry: an id and how to build it
-  catalog: !ref model_catalog:catalog:zai       # from a component file
+  catalog: !ref chat_catalog:catalog:zai       # from a component file
   model: !component                             # or written here
-    factory: otter_model_catalog:model          # a factory: <module>:<name>
+    factory: otter_chat_catalog:model          # a factory: <module>:<name>
     config:                                     # its arguments, checked against its signature
       catalog: !id catalog                      # the scenario's component with that id
       provider: zai-coding-plan
@@ -76,8 +76,8 @@ actions:                                        # in order; leave out to check o
   - {target: model, action: stream:ask}         # the call and args from an action file
 ```
 ```yaml
-# local/components/model_catalog/catalog/zai.yaml
-factory: otter_model_catalog:catalog
+# local/components/chat_catalog/catalog/zai.yaml
+factory: otter_chat_catalog:catalog
 config:
   providers: [!component {factory: otter_zai_coding_plan:zai_coding_plan}]
 ```
@@ -135,12 +135,12 @@ of them. Explore with jq (a system tool, installed here; not managed by uv), e.g
 ## Factories
 
 ```python
-def agent_core(
+def chat_core(
     model: Annotated[Model, Field(description="A model: anything that streams a turn when called.")],
     tool_definitions: Annotated[list[ToolDefinition], Field(description="The tools the model is offered.")],
     tool_executor: Annotated[ToolExecutor, Field(description="Runs every tool call the model makes.")],
     limits: Annotated[Limits, Field(description="...")] = Limits(),
-) -> AgentCore: ...
+) -> ChatCore: ...
 ```
 
 - Factories are plain functions defined in the package's `service.py` and exported from its
@@ -148,10 +148,10 @@ def agent_core(
   parameters, each `Annotated[..., Field(description=...)]`, typed with ordinary hints. A config
   model may be a parameter's type. They import nothing from otter-dev; the signature is the
   interface.
-- Everything a factory needs comes through its parameters (model-catalog's `model` takes its API
+- Everything a factory needs comes through its parameters (chat-catalog's `model` takes its API
   key as `api_key: !secret NAME`), never from the working folder or the environment. The
-  one exception is model-extension's default key lookup (see Secrets).
-- Check that what you are given fits your interface when you build (agent-core checks the model
+  one exception is chat-model-extension's default key lookup (see Secrets).
+- Check that what you are given fits your interface when you build (chat-core checks the model
   is callable), with an `OtterError` that says what was wrong.
 - A factory may be async. Instances may have `aclose()`/`close()`; otter-dev calls it at the end.
 
@@ -176,7 +176,7 @@ def chat_completions_model(
 api_key: !secret ZAI_CODING_PLAN_API_KEY
 ```
 
-- One documented exception reads the environment itself: model-extension's
+- One documented exception reads the environment itself: chat-model-extension's
   `environment_api_keys()`, its default, takes a provider's key from the variable
   `api_key_variable(provider)` names (zai-coding-plan: `ZAI_CODING_PLAN_API_KEY`) when it builds a
   model, keeps it as a `SecretStr`, and logs only the variable's name. Keys given in config
@@ -197,7 +197,7 @@ api_key: !secret ZAI_CODING_PLAN_API_KEY
 packages/
 ├── core/      otter-core     shared foundations: BaseConfig, load_config, OtterError; imports no
 │              other otter package
-├── model-stream/  otter-model-stream  the neutral conversation, events and `Model` interface every
+├── chat-stream/  otter-chat-stream  the neutral conversation, events and `Model` interface every
 │              protocol package builds on, and `Turn`, the shared builder of a turn's deltas and its
 │              AssistantMessageEvent; it names no protocol and exports no factory. Reasoning records
 │              its origin (`<provider>/<protocol>`, e.g. zai-coding-plan/anthropic-messages); its
@@ -230,7 +230,7 @@ packages/
 │              error flag as "Error: " + content; each request and event is logged at DEBUG
 ├── openai-realtime/  otter-openai-realtime  the Realtime standard for audio models, over a WebSocket
 │              via the openai SDK. A session is held open by both sides, so this is not a
-│              model-stream `Model` and doesn't import it: audio agents get structures of their own,
+│              chat-stream `Model` and doesn't import it: audio agents get structures of their own,
 │              parallel to the text ones. `openai_realtime_model(base_url, api_key, settings)`;
 │              `await model.connect(session=None)` starts a `RealtimeSession` (the settings, with
 │              `session` merged over them, once the server has taken them; what it refuses raises);
@@ -304,13 +304,13 @@ packages/
 │              differs by provider (endpoints, settings, thinking, dialect) in the provider
 │              package. Each provider lists the protocols it speaks itself, and keeps its types and
 │              knowledge to itself: providers share no code and don't import each other
-├── agent-loop/  otter-agent-loop  runs a Model, offered tool definitions, until it answers,
+├── chat-loop/  otter-chat-loop  runs a Model, offered tool definitions, until it answers,
 │              sending every call to a ToolExecutor; owns the Model, ToolExecutor and HookBus
 │              interfaces (interfaces.py); no factory: `service.run` is the loop (`abort`: an
-│              asyncio.Event checked before each model call), used by agent-core
+│              asyncio.Event checked before each model call), used by chat-core
 ├── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
 │              name, run in order, first decision wins)
-├── agent-core/  otter-agent-core  a persistent agent over agent-loop: `agent_core` keeps a
+├── chat-core/  otter-chat-core  a persistent agent over chat-loop: `chat_core` keeps a
 │              conversation and runs each prompt in the background (`prompt`, `is_idle`,
 │              `wait_for_idle`, `abort`, `add_listener`, `messages`: the conversation so far, the
 │              run in progress included, `add_custom_message`: already-formatted
@@ -321,8 +321,8 @@ packages/
 │              a RunFailed if a run raises, a PromptBlocked if `before_run` blocks a prompt, a
 │              ModelChanged on `set_model`, and a PromptsDropped for queued prompts that will never run (after an abort, a failure or
 │              a block)
-├── agent-session/  otter-agent-session  an agent-core agent whose conversation lives in a
-│              session store: `agent_session` (async) rebuilds it from the store's append-only
+├── chat-session/  otter-chat-session  an chat-core agent whose conversation lives in a
+│              session store: `chat_session` (async) rebuilds it from the store's append-only
 │              entries (SessionStore in interfaces.py: each entry a `type` and JSON `data`, the store knowing
 │              nothing of either) and appends each message as it is added; it reads only its own
 │              three types (conversation.py) and skips the rest, so others' entries can sit among them;
@@ -355,18 +355,18 @@ packages/
 │              CustomToolCall parts (tool call ids come from the custom message's id), each time
 │              the session is built; the model, extensions and system message are arguments each
 │              time, never stored (the system message defaults to "", sent as is; None sends none); tools, hook handlers and commands can `append_entry(type, data)`
-│              of their own types (agent-session's three are refused), appended in the order asked
+│              of their own types (chat-session's three are refused), appended in the order asked
 │              among the messages, and one extension may `api.set_model(model)` at setup to start
 │              the session on it instead of the host's model; `with_extensions(factory, extensions)`
-│              takes a function with agent_session's interface (agent_session or another preset) and returns one
+│              takes a function with chat_session's interface (chat_session or another preset) and returns one
 │              whose sessions get the preset's extensions before the ones given (stacked, the
 │              innermost first), keeping its signature for otter-dev; a preset's extensions are
 │              called for every session built from it, so an extension keeps per-session state
 │              inside its setup call, never on itself
-├── model-extension/  otter-model-extension  an extension: `model_extension(catalog,
+├── chat-model-extension/  otter-chat-model-extension  an extension: `chat_model_extension(catalog,
 │              api_keys=None)` registers `model provider model protocol thinking`, which builds
 │              the model with the `catalog` it is given (interfaces.py's ModelCatalog, such as
-│              model-catalog's `catalog(providers)`: whoever composes the agent chooses the
+│              chat-catalog's `catalog(providers)`: whoever composes the agent chooses the
 │              providers, and the extension imports no provider package; an unknown provider is
 │              refused before any key is looked up) and the provider's key from an ApiKeys lookup
 │              (`environment_api_keys()` by default; `given_api_keys(keys, fallback)` for keys in
@@ -390,7 +390,7 @@ packages/
 │              exit code and duration, never the output; a tool per session; NOT a sandbox:
 │              commands run as the agent's user, and approval belongs in a `before_tool_call` hook
 └── coding-agent/  otter-coding-agent  `with_coding(factory, cwd, preset=CodingPreset())`: takes
-               any async function with agent_session's interface (an `extensions` parameter) and returns one
+               any async function with chat_session's interface (an `extensions` parameter) and returns one
                whose sessions set up the model extension (over a catalog of zai-coding-plan and
                openai: the preset chooses a coding agent's providers) and `bash_extension(cwd)`
                first, then the extensions given; it is with_extensions with those two, so the result keeps the
@@ -402,12 +402,12 @@ packages/
 tests/         workspace contracts (tests/test_contracts.py)
 ```
 
-agent-loop has no notion of a tool. It takes the definitions the model is offered
+chat-loop has no notion of a tool. It takes the definitions the model is offered
 (`ToolDefinition`s) and a `ToolExecutor`, `await executor(call)` on the whole `ToolCallBlock`
 (id, name, arguments as sent) returning a `ToolOutput`. Every call goes to the executor, a name
 never offered or arguments that don't parse included: what those become is the executor's
 choice, and nothing checks that the two halves agree. Coupling a definition with a call is the
-caller's business: agent-session's `ExtensionTool` (a `definition` and `await tool(context,
+caller's business: chat-session's `ExtensionTool` (a `definition` and `await tool(context,
 arguments)`) is one, and the session is the executor over the registered tools. Failures the
 model can act on are an output with `is_error=True`, never an exception. Tools refuse anything a
 model should never reach.
@@ -415,26 +415,26 @@ model should never reach.
 A component that offers hook points takes an optional hook bus and emits on it:
 `await hooks.emit(name, payload)` returns a decision (a JSON object) or None for no change. The
 emitter names its hook points and defines their payloads and decisions; it declares a `HookBus`
-Protocol in its own `interfaces.py` and yields an event per emit so runs show them (agent-core:
-`before_run` may replace or block a prompt; agent-loop: `before_tool_call` may block a call,
-`tool_result` may replace the result). One bus can serve several emitters: agent-core passes its bus
-on to the loop. agent-session builds its bus from the handlers its extensions register, calling
+Protocol in its own `interfaces.py` and yields an event per emit so runs show them (chat-core:
+`before_run` may replace or block a prompt; chat-loop: `before_tool_call` may block a call,
+`tool_result` may replace the result). One bus can serve several emitters: chat-core passes its bus
+on to the loop. chat-session builds its bus from the handlers its extensions register, calling
 each with a HookContext before the payload.
 
 An event that adds a message to the conversation is named by the message's role and carries it
-as it was added, in `message`: `user_message` (agent-core), `assistant_message` (model-stream; it ends
+as it was added, in `message`: `user_message` (chat-core), `assistant_message` (chat-stream; it ends
 the turn, with the finish reason and the turn's usage, and its `message` is null for a turn with
-no content), `tool_message` (agent-loop). Each `message` is the conversation's own type, so the
+no content), `tool_message` (chat-loop). Each `message` is the conversation's own type, so the
 conversation is the `message` of each, in order, nulls left out, plus what each `custom_message`
-(agent-core) became: that event names the custom message (id, type, content), not its messages. Deltas are `text_delta`,
+(chat-core) became: that event names the custom message (id, type, content), not its messages. Deltas are `text_delta`,
 `reasoning_delta` and `tool_call_delta`: a preview, abandoned if the turn fails; a tool call is
 announced only in its turn's `assistant_message`. A run's `done` says only why it ended: its turns
 are the `turn` events, its usage the sum of the `assistant_message` usages.
 
-Agent-facing code streams through model-stream's neutral shape (`model(system_message=...,
-messages=..., tools=...)`): every protocol package's model meets model-stream's `Model`, so the
+Agent-facing code streams through chat-stream's neutral shape (`model(system_message=...,
+messages=..., tools=...)`): every protocol package's model meets chat-stream's `Model`, so the
 conversation is the same whatever the protocol. A new protocol is a new protocol package (a
-transport, the standard conversion and a model, built on model-stream); a provider that departs
+transport, the standard conversion and a model, built on chat-stream); a provider that departs
 from a protocol's standard fills that protocol's dialect points in its own package.
 
 ## Package anatomy
@@ -456,11 +456,11 @@ packages/<name>/
 Layers, enforced by import-linter: `service -> config | events | interfaces -> conversation`
 (all but config optional). A layer may import the ones below it, never above; `config`, `events` and
 `interfaces` sit side by side and must not import each other. Data types more than one of them
-needs go in `conversation.py` below them, which imports none of them (model-stream: the neutral
+needs go in `conversation.py` below them, which imports none of them (chat-stream: the neutral
 conversation, which its config takes and its events carry).
 
 An interface belongs to the package that consumes it, in `interfaces.py`: Protocols for what it
-is given (agent-loop's `Model` and `ToolExecutor`, both callables) plus the
+is given (chat-loop's `Model` and `ToolExecutor`, both callables) plus the
 data types providers must use (`ToolOutput`). Keep an interface as small as its use: if the
 consumer only calls it, make it a callable Protocol, not an object with a method. Providers
 match the Protocols structurally and never import the consumer.
@@ -469,10 +469,10 @@ match the Protocols structurally and never import the consumer.
 
 A package may import another package's `config`, `events`, `interfaces` and `service`. Declare it
 as a workspace dependency. Build on the other package's models rather than copying them.
-Composition across packages normally happens in components (`model: !ref model_catalog:model:glm-chat-low`),
+Composition across packages normally happens in components (`model: !ref chat_catalog:model:glm-chat-low`),
 not imports. Provider packages (zai-coding-plan, openai) are the exception that proves it: each keeps
 its own types and knowledge, shares no code with the others and imports none of them, and meets
-model-catalog's interfaces by shape.
+chat-catalog's interfaces by shape.
 
 Data that ships with a package lives inside `src/otter_<name>/`, is tracked, and has a test that
 loads it. models-dev's `models-dev.json` is written only by `scripts/update_models_dev.py`, never by
@@ -488,7 +488,7 @@ hand; what a provider knows beyond it is code in the provider package. Show wher
 - Streaming services are async generators annotated `AsyncGenerator[Event]`; callers wrap them
   in `contextlib.aclosing(...)` so the HTTP stream closes as soon as they stop iterating.
 - When output feeds a later input, also emit it whole in the input's shape. A model turn ends with
-  an event holding the whole turn (model-stream's `assistant_message`) that is a valid assistant
+  an event holding the whole turn (chat-stream's `assistant_message`) that is a valid assistant
   message for the next conversation.
 
 ## Conventions
@@ -503,7 +503,7 @@ hand; what a provider knows beyond it is code in the provider package. Show wher
 - **Services are async and CLI-free**, so tests and other packages can call them directly.
 - **A package's `__init__.py` exports its factories and nothing else**: they are its public
   names for components. Code imports from submodules (`otter_core.config`,
-  `otter_model_stream.service`).
+  `otter_chat_stream.service`).
 - **Workspace dependencies** go in `[project] dependencies` plus
   `[tool.uv.sources] <dist-name> = { workspace = true }`.
 - **mypy is strict.** `# type: ignore` needs an error code and a reason.

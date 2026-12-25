@@ -1,0 +1,27 @@
+[project]
+name = "otter-chat-session"
+version = "0.1.0"
+description = "A persistent agent whose conversation lives in a session store: append-only entries it is rebuilt from exactly"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "otter-chat-core",
+    "otter-chat-loop",
+    "otter-chat-stream",
+    "otter-core",
+    "otter-hooks",
+    "otter-tools",
+    "pydantic>=2.11",
+]
+
+[tool.uv.sources]
+otter-chat-core = { workspace = true }
+otter-chat-loop = { workspace = true }
+otter-chat-stream = { workspace = true }
+otter-core = { workspace = true }
+otter-hooks = { workspace = true }
+otter-tools = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"

@@ -1,0 +1,89 @@
+"""The package's output contract: the neutral events `service.stream` yields, whatever the protocol.
+
+A stream yields, in order of arrival, any number of TextDelta, ReasoningDelta and ToolCallDelta
+events; then exactly one AssistantMessageEvent, always last: the whole turn, why it ended and its
+token usage. Each event serializes to one line of JSON with `event.model_dump_json()`; its `type`
+names it (`text_delta`, `reasoning_delta`, `tool_call_delta`, `assistant_message`).
+
+The deltas are a preview of the turn as it is generated. Only the AssistantMessageEvent is final:
+a stream that fails before it leaves its deltas behind, and no text, reasoning or tool call of
+that turn counts. So a tool call is announced, complete, only in the AssistantMessageEvent.
+
+AssistantMessageEvent.message is the conversation's own AssistantMessage (conversation.py), or
+None for a turn that produced no content: continuing a conversation is appending it to
+`messages`, then a tool message per tool call.
+"""
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from otter_chat_stream.conversation import AssistantMessage
+
+__all__ = [
+    "AssistantMessageEvent",
+    "ReasoningDelta",
+    "TextDelta",
+    "ToolCallDelta",
+    "Usage",
+]
+
+FinishReason = Literal["stop", "tool_calls", "length", "refusal", "other"]
+
+
+class _Event(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class TextDelta(_Event):
+    """The next piece of the answer text."""
+
+    type: Literal["text_delta"] = "text_delta"
+    text: str = Field(min_length=1)
+
+
+class ReasoningDelta(_Event):
+    """The next piece of the model's reasoning."""
+
+    type: Literal["reasoning_delta"] = "reasoning_delta"
+    text: str = Field(min_length=1)
+
+
+class ToolCallDelta(_Event):
+    """A fragment of a tool call as it streams in. Fragments with the same index form one call;
+    the first carries the id and name, later ones more of the arguments' JSON text."""
+
+    type: Literal["tool_call_delta"] = "tool_call_delta"
+    index: int = Field(ge=0, description="Groups the fragments of one call within this turn.")
+    id: str | None = Field(default=None, description="The call's id, if this fragment carries it.")
+    name: str | None = Field(default=None, description="The tool's name, if this fragment carries it.")
+    arguments: str = Field(default="", description="The next piece of the arguments' JSON text.")
+
+
+class Usage(_Event):
+    """Token counts. `input_tokens` is the whole prompt, cached parts included, in every protocol."""
+
+    input_tokens: int = Field(description="The whole prompt, including tokens read from or written to a cache.")
+    output_tokens: int = Field(description="Tokens generated, reasoning included.")
+    cache_read_tokens: int | None = Field(default=None, description="Prompt tokens served from a cache.")
+    cache_write_tokens: int | None = Field(default=None, description="Prompt tokens written to a cache.")
+    reasoning_tokens: int | None = Field(default=None, description="Generated tokens spent reasoning, if reported.")
+
+
+class AssistantMessageEvent(_Event):
+    """The whole turn, as the assistant message it adds to the conversation, with why it ended and
+    what it cost. Always the last event. Copy `message` into the next config to continue the
+    conversation."""
+
+    type: Literal["assistant_message"] = "assistant_message"
+    message: AssistantMessage | None = Field(
+        description="The assistant message added to the conversation; None if the turn produced no content."
+    )
+    reason: FinishReason = Field(description="Why generation stopped, the same for every protocol.")
+    provider_reason: str | None = Field(description="The protocol's own value, e.g. end_turn or tool_use.")
+    usage: Usage | None = Field(default=None, description="This turn's token usage, if the API reported it.")
+
+
+StreamEvent = Annotated[
+    TextDelta | ReasoningDelta | ToolCallDelta | AssistantMessageEvent, Field(discriminator="type")
+]

@@ -7,10 +7,10 @@ import pytest
 from pydantic import HttpUrl, JsonValue, SecretStr
 
 import otter_openai.service as service
-from otter_models_dev.service import ModelsDev
-from otter_openai.config import THINKING_LEVELS, ThinkingLevel
 from otter_chat_completions.config import STANDARD
 from otter_chat_completions.service import ChatCompletionsModel
+from otter_models_dev.service import ModelsDev
+from otter_openai.config import THINKING_LEVELS, ThinkingLevel
 from otter_openai.service import OpenAIProvider, OpenAIProviderError, openai
 from otter_openai_responses.service import OpenAIResponsesModel
 

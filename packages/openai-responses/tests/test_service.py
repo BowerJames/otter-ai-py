@@ -7,9 +7,9 @@ import httpx2
 import pytest
 from pydantic import HttpUrl, SecretStr, TypeAdapter
 
-from otter_model_stream.conversation import AssistantMessage, Message, ReasoningBlock, TextBlock
-from otter_model_stream.events import AssistantMessageEvent, ReasoningDelta, StreamEvent, TextDelta, ToolCallDelta, Usage
-from otter_model_stream.service import ConversationMessage
+from otter_chat_stream.conversation import AssistantMessage, Message, ReasoningBlock, TextBlock
+from otter_chat_stream.events import AssistantMessageEvent, ReasoningDelta, StreamEvent, TextDelta, ToolCallDelta, Usage
+from otter_chat_stream.service import ConversationMessage
 from otter_openai_responses.config import JsonObject
 from otter_openai_responses.service import OpenAIResponsesError, OpenAIResponsesModel, Transport, openai_responses_model
 from otter_tools.config import Tool

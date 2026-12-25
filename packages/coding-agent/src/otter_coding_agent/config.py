@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from otter_agent_session.interfaces import Extension
+from otter_chat_session.interfaces import Extension
 from otter_core.config import BaseConfig
 from pydantic import ConfigDict, Field, SkipValidation
 

@@ -1,23 +1,23 @@
 [project]
 name = "otter-bash-extension"
 version = "0.1.0"
-description = "An agent-session extension that gives the model a bash tool: one process per call, in a working directory, with a timeout and capped output"
+description = "An chat-session extension that gives the model a bash tool: one process per call, in a working directory, with a timeout and capped output"
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
-    "otter-agent-loop",
-    "otter-agent-session",
+    "otter-chat-loop",
+    "otter-chat-session",
+    "otter-chat-stream",
     "otter-core",
-    "otter-model-stream",
     "otter-tools",
     "pydantic>=2.11",
 ]
 
 [tool.uv.sources]
-otter-agent-loop = { workspace = true }
-otter-agent-session = { workspace = true }
+otter-chat-loop = { workspace = true }
+otter-chat-session = { workspace = true }
+otter-chat-stream = { workspace = true }
 otter-core = { workspace = true }
-otter-model-stream = { workspace = true }
 otter-tools = { workspace = true }
 
 [build-system]

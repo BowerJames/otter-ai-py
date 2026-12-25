@@ -7,4 +7,4 @@ from pydantic import Field
 __all__ = ["HookName"]
 
 HookName = Annotated[str, Field(min_length=1, description="A hook point's name, as its emitter names it.")]
-"""A hook point's name, such as agent-loop's before_tool_call."""
+"""A hook point's name, such as chat-loop's before_tool_call."""

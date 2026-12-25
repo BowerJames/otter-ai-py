@@ -3,7 +3,7 @@ CLI-free.
 
 A Realtime conversation is a session, held open by both sides, not a request and its answer: the
 client sends events whenever it likes and the server does the same. So a model here isn't
-model-stream's `Model`; it opens sessions.
+chat-stream's `Model`; it opens sessions.
 
     model = openai_realtime_model(base_url=..., api_key=..., settings={"model": ...})
     session = await model.connect()

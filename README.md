@@ -18,16 +18,16 @@ composed in code or described in files.
 | `openai-responses` | Openai-responses models: the Responses standard, statelessly (reasoning carried across tool turns) |
 | `openai-realtime` | Openai-realtime audio models: the Realtime standard, as sessions over a WebSocket |
 | `openai-live` | Openai-live audio models: the Live standard (full duplex), as sessions over a WebSocket |
-| `model-stream` | The neutral conversation, events and model interface every protocol package builds on |
-| `model-catalog` | Models chosen by provider, model, protocol and thinking level, routed to the provider packages it is given |
+| `chat-stream` | The neutral conversation, events and model interface every protocol package builds on |
+| `chat-catalog` | Models chosen by provider, model, protocol and thinking level, routed to the provider packages it is given |
 | `models-dev` | A saved copy of the parts of models.dev we use, updated and read with jq |
 | `zai-coding-plan` | Z.ai's GLM Coding Plan as a provider: its models over chat-completions or anthropic-messages |
 | `openai` | OpenAI as a provider: its current chat models over chat-completions or openai-responses |
-| `agent-loop` | Runs a model with tools until it answers |
+| `chat-loop` | Runs a model with tools until it answers |
 | `hooks` | A hook bus components emit hook points on |
-| `agent-core` | A persistent agent that keeps a conversation and runs prompts in the background |
-| `agent-session` | An agent-core agent recorded in a session store, extended by extensions |
-| `model-extension` | An extension with a `model` command that switches models through the catalog it is given, a `thinking` command that changes the thinking level, and keeps each switch |
+| `chat-core` | A persistent agent that keeps a conversation and runs prompts in the background |
+| `chat-session` | An chat-core agent recorded in a session store, extended by extensions |
+| `chat-model-extension` | An extension with a `model` command that switches models through the catalog it is given, a `thinking` command that changes the thinking level, and keeps each switch |
 | `bash-extension` | An extension with a `bash` tool: one process per call, in a working directory, with a timeout and capped output |
 | `coding-agent` | `with_coding(factory, cwd)`: gives a session factory model switching (over zai-coding-plan and openai) and a bash tool, each replaceable, and no prompt of its own |
 

@@ -4,7 +4,7 @@
     provider.models()                                        # the models model() builds
     model = provider.model("gpt-6-luna", protocol="openai-responses", api_key=key, thinking="low")
 
-`model()` gives a model (model-stream's Model) built from the protocol package's parts, with what
+`model()` gives a model (chat-stream's Model) built from the protocol package's parts, with what
 this package knows of OpenAI: its endpoint, its client options and request settings, and how a
 thinking level is sent. OpenAI speaks each protocol's standard, so over chat-completions it states
 the STANDARD dialect: no departures. Reasoning a model produces is tagged with the origin
@@ -43,10 +43,9 @@ from pydantic import Field, HttpUrl, JsonValue, SecretStr, ValidationError
 
 from otter_chat_completions import service as chat_completions
 from otter_chat_completions.config import STANDARD
+from otter_chat_stream.service import Model
 from otter_core.errors import OtterError
-from otter_model_stream.service import Model
 from otter_models_dev.service import ModelsDev, models_dev
-from otter_openai_responses import service as openai_responses
 from otter_openai.config import (
     MODELS_DEV_QUERY,
     PROTOCOLS,
@@ -58,6 +57,7 @@ from otter_openai.config import (
     OpenAIModel,
     ThinkingLevel,
 )
+from otter_openai_responses import service as openai_responses
 
 __all__ = ["OpenAIProvider", "OpenAIProviderError", "openai"]
 

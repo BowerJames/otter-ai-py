@@ -17,9 +17,9 @@ from pydantic import SecretStr, TypeAdapter
 
 from otter_anthropic_messages import service as anthropic_messages
 from otter_chat_completions import service as chat_completions
-from otter_model_stream.conversation import Message, ReasoningBlock, TextBlock
-from otter_model_stream.events import AssistantMessageEvent, ReasoningDelta, StreamEvent, TextDelta, ToolCallDelta
-from otter_model_stream.service import ConversationMessage, Model
+from otter_chat_stream.conversation import Message, ReasoningBlock, TextBlock
+from otter_chat_stream.events import AssistantMessageEvent, ReasoningDelta, StreamEvent, TextDelta, ToolCallDelta
+from otter_chat_stream.service import ConversationMessage, Model
 from otter_tools.config import Tool
 from otter_tools.conversation import ToolCallBlock
 from otter_zai_coding_plan.config import Protocol
