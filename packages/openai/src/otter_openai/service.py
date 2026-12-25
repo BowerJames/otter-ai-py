@@ -1,10 +1,10 @@
 """OpenAI as a provider: its current chat models over chat-completions or openai-responses.
 
     provider = openai()
-    provider.models()                                        # the models model() builds
-    model = provider.model("gpt-6-luna", protocol="openai-responses", api_key=key, thinking="low")
+    provider.chat_models()                                   # the models chat_model() builds
+    model = provider.chat_model("gpt-6-luna", protocol="openai-responses", api_key=key, thinking="low")
 
-`model()` gives a model (chat-stream's Model) built from the protocol package's parts, with what
+`chat_model()` gives a model (chat-stream's Model) built from the protocol package's parts, with what
 this package knows of OpenAI: its endpoint, its client options and request settings, and how a
 thinking level is sent. OpenAI speaks each protocol's standard, so over chat-completions it states
 the STANDARD dialect: no departures. Reasoning a model produces is tagged with the origin
@@ -14,7 +14,7 @@ they think (gpt-6-luna says to set reasoning_effort none); openai-responses take
 reasoning across tool turns, so it is the one to use for thinking with tools. The key comes
 with each call, so the provider reads no environment and holds no secret. `overrides` are request
 fields, applied last over OpenAI's settings, objects merged key by key; they can't set the model or
-the key, which are model()'s own. An override of the thinking field itself (`reasoning_effort`,
+the key, which are chat_model()'s own. An override of the thinking field itself (`reasoning_effort`,
 `reasoning`) replaces what the level would send. The endpoint is the provider's own:
 `openai(base_url=...)` points it elsewhere (a proxy, a test server).
 
@@ -97,11 +97,11 @@ class OpenAIProvider:
         self._data = data
         self._base_url = base_url
 
-    def models(self) -> list[ModelSummary]:
-        """The models model() builds, by id: current chat models."""
+    def chat_models(self) -> list[ModelSummary]:
+        """The models chat_model() builds, by id: current chat models."""
         return [_summary(self._data.models[model_id]) for model_id in sorted(self._buildable())]
 
-    def model(
+    def chat_model(
         self,
         model: str,
         *,
@@ -116,9 +116,9 @@ class OpenAIProvider:
         if found is None:
             raise OpenAIProviderError(f"{PROVIDER_ID} has no model {model!r}{_did_you_mean(model, self._buildable())}")
         if not _chats(found):
-            raise OpenAIProviderError(f"{PROVIDER_ID}'s {model} is an {found.type} model; model() gives chat models only")
+            raise OpenAIProviderError(f"{PROVIDER_ID}'s {model} is an {found.type} model; chat_model() gives chat models only")
         if _deprecated(found):
-            raise OpenAIProviderError(f"{PROVIDER_ID}'s {model} is deprecated; model() builds current models only")
+            raise OpenAIProviderError(f"{PROVIDER_ID}'s {model} is deprecated; chat_model() builds current models only")
         if protocol not in PROTOCOLS:
             raise OpenAIProviderError(f"{PROVIDER_ID} speaks {' or '.join(PROTOCOLS)}, not {protocol!r}")
         level: object = thinking
@@ -126,7 +126,7 @@ class OpenAIProvider:
             raise OpenAIProviderError(f"thinking must be one of {', '.join(THINKING_LEVELS)}, not {level!r}")
         if reserved := [name for name in RESERVED if name in overrides]:
             raise OpenAIProviderError(
-                f"overrides can't set {' or '.join(reserved)}: the model and key are model()'s own arguments, "
+                f"overrides can't set {' or '.join(reserved)}: the model and key are chat_model()'s own arguments, "
                 "and the endpoint openai(base_url=...)'s"
             )
 
@@ -257,5 +257,5 @@ def _merged(base: Mapping[str, JsonValue], changes: Mapping[str, JsonValue]) -> 
 def _did_you_mean(name: str, choices: list[str]) -> str:
     close = difflib.get_close_matches(name, choices, n=3, cutoff=0.6)
     if not close:
-        return "; models() lists the ones it has"
+        return "; chat_models() lists the ones it has"
     return f"; did you mean {', '.join(repr(choice) for choice in close)}?"

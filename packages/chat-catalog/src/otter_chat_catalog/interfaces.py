@@ -24,7 +24,7 @@ supports."""
 
 
 class Summary(Interface):
-    """One of a provider's models, as its `models()` lists it."""
+    """One of a provider's models, as its `chat_models()` lists it."""
 
     @property
     def provider(self) -> str: ...
@@ -62,11 +62,11 @@ class Provider(Interface):
         """The id the catalog routes by, e.g. openai."""
         ...
 
-    def models(self) -> Sequence[Summary]:
-        """The models `model()` builds."""
+    def chat_models(self) -> Sequence[Summary]:
+        """The models `chat_model()` builds."""
         ...
 
-    def model(
+    def chat_model(
         self,
         model: str,
         *,

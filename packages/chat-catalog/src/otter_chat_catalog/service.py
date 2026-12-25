@@ -7,8 +7,8 @@ packages it is given. Async and CLI-free.
     model = catalog.model("openai", "gpt-6-luna", protocol="chat-completions", api_key=key, thinking="low")
 
 The catalog knows no provider itself: each is a provider package's provider (interfaces.py's
-Provider), handed in. It routes `model()` to the provider with that id, which builds the model and
-refuses what it can't: its models, protocols, thinking levels and overrides are its own to check,
+Provider), handed in. It routes `model()` to the `chat_model()` of the provider with that id, which
+builds the model and refuses what it can't: its models, protocols, thinking levels and overrides are its own to check,
 and its errors are passed on as they are. The catalog itself refuses only a provider it wasn't
 given, and two providers with one id. The key comes with each call: the catalog holds no secret
 and reads no environment.
@@ -66,7 +66,7 @@ class Catalog:
     def models(self, provider: str | None = None) -> list[Summary]:
         """`provider`'s models, or every provider's in the order given, as each lists them."""
         chosen = [self._provider(provider)] if provider is not None else list(self._providers.values())
-        return [summary for each in chosen for summary in each.models()]
+        return [summary for each in chosen for summary in each.chat_models()]
 
     def model(
         self,
@@ -79,7 +79,7 @@ class Catalog:
         overrides: Mapping[str, JsonValue] = {},  # noqa: B006  # only read
     ) -> Model:
         """`provider`'s `model`, built by the provider."""
-        return self.provider(provider).model(
+        return self.provider(provider).chat_model(
             model, protocol=protocol, api_key=api_key, thinking=thinking, overrides=overrides
         )
 

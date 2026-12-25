@@ -1,17 +1,17 @@
 """Z.ai's GLM Coding Plan as a provider: its models over chat-completions or anthropic-messages.
 
     zai = zai_coding_plan()
-    zai.models()                                            # the plan's models
-    model = zai.model("glm-5.4", protocol="chat-completions", api_key=key, thinking="low")
+    zai.chat_models()                                       # the plan's models
+    model = zai.chat_model("glm-5.4", protocol="chat-completions", api_key=key, thinking="low")
 
-`model()` gives a model (chat-stream's Model) built from the protocol package's parts, with what
+`chat_model()` gives a model (chat-stream's Model) built from the protocol package's parts, with what
 this package knows of Z.ai: each endpoint, its client options and request settings, how a thinking
 level is sent over each protocol, and where Z.ai departs from the protocol's standard. The
 protocol is always the caller's choice; the key comes with each call, so the provider reads no
 environment and holds no secret.
 
 `overrides` are request fields, applied last over Z.ai's settings, objects merged key by key; they
-can't set the model or the key, which are model()'s own. An override of the thinking field itself
+can't set the model or the key, which are chat_model()'s own. An override of the thinking field itself
 (`reasoning_effort`, `thinking`) replaces what the level would send rather than merging into it.
 The endpoints are the provider's own: `zai_coding_plan(base_urls=...)` points a protocol elsewhere
 (a proxy, a test server).
@@ -128,11 +128,11 @@ class ZaiCodingPlan:
         self._data = data
         self._base_urls = {"chat-completions": data.api, "anthropic-messages": ANTHROPIC_BASE_URL, **base_urls}
 
-    def models(self) -> list[ModelSummary]:
+    def chat_models(self) -> list[ModelSummary]:
         """The plan's models, by id."""
         return [_summary(self._data.models[model_id]) for model_id in sorted(self._data.models)]
 
-    def model(
+    def chat_model(
         self,
         model: str,
         *,
@@ -153,7 +153,7 @@ class ZaiCodingPlan:
             raise ZaiCodingPlanError(f"thinking must be one of {', '.join(THINKING_LEVELS)}, not {level!r}")
         if reserved := [name for name in RESERVED if name in overrides]:
             raise ZaiCodingPlanError(
-                f"overrides can't set {' or '.join(reserved)}: the model and key are model()'s own arguments, "
+                f"overrides can't set {' or '.join(reserved)}: the model and key are chat_model()'s own arguments, "
                 "and the endpoints zai_coding_plan(base_urls=...)'s"
             )
 

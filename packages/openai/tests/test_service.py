@@ -45,7 +45,7 @@ EFFORTS = [{"type": "effort", "values": ["low", "high"]}]
 
 
 def test_the_current_chat_models_come_from_models_dev_s_copy(provider: OpenAIProvider) -> None:
-    listed = provider.models()
+    listed = provider.chat_models()
     ids = [model.id for model in listed]
     assert len(ids) == 26
     assert ids == sorted(ids)
@@ -73,7 +73,7 @@ def test_models_that_can_t_chat_or_are_deprecated_aren_t_listed(tmp_path: Path, 
         "old": {"status": "deprecated"},
         "beta": {"status": "beta"},
     })
-    assert [model.id for model in provider.models()] == ["beta", "chat", "typed-chat"]
+    assert [model.id for model in provider.chat_models()] == ["beta", "chat", "typed-chat"]
 
 
 def test_a_copy_without_openai_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,7 +96,7 @@ def test_a_copy_in_a_shape_the_package_doesn_t_read_is_reported(tmp_path: Path, 
 
 
 def test_chat_completions_gets_openai_s_settings_endpoint_and_origin(provider: OpenAIProvider) -> None:
-    made = provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY)
+    made = provider.chat_model("gpt-6-luna", protocol="chat-completions", api_key=KEY)
     assert isinstance(made, ChatCompletionsModel)
     assert made._settings == {"model": "gpt-6-luna", "stream_options": {"include_usage": True}}
     assert made._origin == "openai/chat-completions"
@@ -107,7 +107,7 @@ def test_chat_completions_gets_openai_s_settings_endpoint_and_origin(provider: O
 
 
 def test_openai_responses_gets_openai_s_settings_endpoint_and_origin(provider: OpenAIProvider) -> None:
-    made = provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, thinking="low")
+    made = provider.chat_model("gpt-6-luna", protocol="openai-responses", api_key=KEY, thinking="low")
     assert isinstance(made, OpenAIResponsesModel)
     assert made._settings == {"model": "gpt-6-luna", "reasoning": {"effort": "low"}}
     assert made._origin == "openai/openai-responses"
@@ -119,7 +119,7 @@ def test_openai_responses_gets_openai_s_settings_endpoint_and_origin(provider: O
 def test_base_url_points_both_protocols_elsewhere() -> None:
     provider = openai(base_url=HttpUrl("http://127.0.0.1:9/v1"))
     for protocol in ("chat-completions", "openai-responses"):
-        made = provider.model("gpt-6-luna", protocol=protocol, api_key=KEY)
+        made = provider.chat_model("gpt-6-luna", protocol=protocol, api_key=KEY)
         assert isinstance(made, ChatCompletionsModel | OpenAIResponsesModel)
         assert made._transport.base_url == "http://127.0.0.1:9/v1"
 
@@ -131,23 +131,23 @@ def test_base_url_points_both_protocols_elsewhere() -> None:
 def test_each_level_is_sent_as_the_nearest_effort_in_each_protocols_field(
     provider: OpenAIProvider, level: ThinkingLevel, effort: str
 ) -> None:
-    assert settings(provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking=level))["reasoning_effort"] == effort
-    assert settings(provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, thinking=level))["reasoning"] == {
+    assert settings(provider.chat_model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking=level))["reasoning_effort"] == effort
+    assert settings(provider.chat_model("gpt-6-luna", protocol="openai-responses", api_key=KEY, thinking=level))["reasoning"] == {
         "effort": effort
     }
 
 
 def test_a_tie_goes_to_the_higher_effort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     provider = made_up(tmp_path, monkeypatch, {"m": {"reasoning": True, "reasoning_options": EFFORTS}})
-    assert settings(provider.model("m", protocol="chat-completions", api_key=KEY, thinking="medium"))["reasoning_effort"] == "high"
+    assert settings(provider.chat_model("m", protocol="chat-completions", api_key=KEY, thinking="medium"))["reasoning_effort"] == "high"
 
 
 def test_none_is_the_lowest_effort_for_a_model_that_can_t_turn_thinking_off(
     provider: OpenAIProvider, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.INFO, logger="otter_openai"):
-        made = provider.model("gpt-6-astra", protocol="chat-completions", api_key=KEY, thinking="none")
-        provider.model("gpt-6-astra", protocol="openai-responses", api_key=KEY, thinking="none")
+        made = provider.chat_model("gpt-6-astra", protocol="chat-completions", api_key=KEY, thinking="none")
+        provider.chat_model("gpt-6-astra", protocol="openai-responses", api_key=KEY, thinking="none")
     assert settings(made)["reasoning_effort"] == "low"
     assert caplog.messages == [
         "openai: gpt-6-astra over chat-completions, thinking none: reasoning_effort low "
@@ -162,8 +162,8 @@ def test_a_model_that_doesn_t_reason_is_sent_no_thinking(
 ) -> None:
     provider = made_up(tmp_path, monkeypatch, {"plain": {}, "unlisted": {"reasoning": True}})
     with caplog.at_level(logging.INFO, logger="otter_openai"):
-        assert "reasoning_effort" not in settings(provider.model("plain", protocol="chat-completions", api_key=KEY, thinking="high"))
-        assert "reasoning_effort" not in settings(provider.model("unlisted", protocol="chat-completions", api_key=KEY, thinking="high"))
+        assert "reasoning_effort" not in settings(provider.chat_model("plain", protocol="chat-completions", api_key=KEY, thinking="high"))
+        assert "reasoning_effort" not in settings(provider.chat_model("unlisted", protocol="chat-completions", api_key=KEY, thinking="high"))
     assert caplog.messages == [
         "openai: plain over chat-completions, thinking high: nothing sent, plain does not reason",
         "openai: unlisted over chat-completions, thinking high: nothing sent, unlisted lists no effort levels",
@@ -174,7 +174,7 @@ def test_without_a_level_nothing_about_thinking_is_sent(
     provider: OpenAIProvider, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.INFO, logger="otter_openai"):
-        made = provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY)
+        made = provider.chat_model("gpt-6-luna", protocol="chat-completions", api_key=KEY)
     assert "reasoning_effort" not in settings(made)
     assert caplog.messages == ["openai: gpt-6-luna over chat-completions, no thinking settings"]
     assert "stand-in-key" not in caplog.text
@@ -189,7 +189,7 @@ def test_overrides_are_request_fields_applied_last_with_objects_merged(provider:
         "temperature": 0.2,
         "stream_options": {"include_usage": False},
     }
-    found = settings(provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking="low", overrides=overrides))
+    found = settings(provider.chat_model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking="low", overrides=overrides))
     assert found == {
         "model": "gpt-6-luna",
         "stream_options": {"include_usage": False},
@@ -201,7 +201,7 @@ def test_overrides_are_request_fields_applied_last_with_objects_merged(provider:
 
 
 def test_responses_overrides_merge_into_its_settings(provider: OpenAIProvider) -> None:
-    found = settings(provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, overrides={"prompt_cache_key": "k-1"}))
+    found = settings(provider.chat_model("gpt-6-luna", protocol="openai-responses", api_key=KEY, overrides={"prompt_cache_key": "k-1"}))
     assert found == {"model": "gpt-6-luna", "prompt_cache_key": "k-1"}
 
 
@@ -216,7 +216,7 @@ def test_an_override_of_the_effort_field_replaces_the_level_s(
     provider: OpenAIProvider, caplog: pytest.LogCaptureFixture, protocol: str, override: dict[str, JsonValue], field: str
 ) -> None:
     with caplog.at_level(logging.INFO, logger="otter_openai"):
-        made = provider.model("gpt-6-luna", protocol=protocol, api_key=KEY, thinking="low", overrides=override)
+        made = provider.chat_model("gpt-6-luna", protocol=protocol, api_key=KEY, thinking="low", overrides=override)
     assert settings(made)[field] == override[field]
     assert caplog.messages[-1].endswith(f", replaced by the overrides' {field}")
 
@@ -226,46 +226,46 @@ def test_an_override_of_the_effort_field_replaces_the_level_s(
 
 def test_an_unknown_model_is_refused_with_suggestions(provider: OpenAIProvider) -> None:
     with pytest.raises(OpenAIProviderError, match=r"^openai has no model 'gpt-6-lune'; did you mean 'gpt-6-luna'"):
-        provider.model("gpt-6-lune", protocol="chat-completions", api_key=KEY)
+        provider.chat_model("gpt-6-lune", protocol="chat-completions", api_key=KEY)
 
 
 def test_an_unknown_model_with_nothing_close_points_to_models(provider: OpenAIProvider) -> None:
-    with pytest.raises(OpenAIProviderError, match=r"^openai has no model 'claude'; models\(\) lists the ones it has$"):
-        provider.model("claude", protocol="chat-completions", api_key=KEY)
+    with pytest.raises(OpenAIProviderError, match=r"^openai has no model 'claude'; chat_models\(\) lists the ones it has$"):
+        provider.chat_model("claude", protocol="chat-completions", api_key=KEY)
 
 
 def test_deprecated_models_aren_t_suggested(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     provider = made_up(tmp_path, monkeypatch, {"gpt-old": {"status": "deprecated"}, "gpt-new": {}})
     with pytest.raises(OpenAIProviderError, match=r"did you mean 'gpt-new'\?$"):
-        provider.model("gpt-nwe", protocol="chat-completions", api_key=KEY)
+        provider.chat_model("gpt-nwe", protocol="chat-completions", api_key=KEY)
 
 
 def test_a_model_that_can_t_chat_is_refused(provider: OpenAIProvider) -> None:
-    with pytest.raises(OpenAIProviderError, match="^openai's text-embedding-3-small is an embedding model; model\\(\\) gives chat models only$"):
-        provider.model("text-embedding-3-small", protocol="chat-completions", api_key=KEY)
+    with pytest.raises(OpenAIProviderError, match="^openai's text-embedding-3-small is an embedding model; chat_model\\(\\) gives chat models only$"):
+        provider.chat_model("text-embedding-3-small", protocol="chat-completions", api_key=KEY)
 
 
 def test_a_deprecated_model_is_refused(provider: OpenAIProvider) -> None:
-    with pytest.raises(OpenAIProviderError, match="^openai's gpt-4o is deprecated; model\\(\\) builds current models only$"):
-        provider.model("gpt-4o", protocol="chat-completions", api_key=KEY)
+    with pytest.raises(OpenAIProviderError, match="^openai's gpt-4o is deprecated; chat_model\\(\\) builds current models only$"):
+        provider.chat_model("gpt-4o", protocol="chat-completions", api_key=KEY)
 
 
 def test_anthropic_messages_is_refused(provider: OpenAIProvider) -> None:
     with pytest.raises(OpenAIProviderError, match="^openai speaks chat-completions or openai-responses, not 'anthropic-messages'$"):
-        provider.model("gpt-6-luna", protocol="anthropic-messages", api_key=KEY)
+        provider.chat_model("gpt-6-luna", protocol="anthropic-messages", api_key=KEY)
 
 
 def test_an_unknown_thinking_level_is_refused(provider: OpenAIProvider) -> None:
     levels = ", ".join(THINKING_LEVELS)
     with pytest.raises(OpenAIProviderError, match=f"^thinking must be one of {levels}, not 'extreme'$"):
-        provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking="extreme")  # type: ignore[arg-type]
+        provider.chat_model("gpt-6-luna", protocol="chat-completions", api_key=KEY, thinking="extreme")  # type: ignore[arg-type]
 
 
 def test_overrides_can_t_set_the_model_the_key_or_the_endpoint(provider: OpenAIProvider) -> None:
     with pytest.raises(OpenAIProviderError, match=r"^overrides can't set api_key or model or base_url: .*openai\(base_url"):
-        provider.model("gpt-6-luna", protocol="chat-completions", api_key=KEY, overrides={"model": "x", "api_key": "x", "base_url": "x"})
+        provider.chat_model("gpt-6-luna", protocol="chat-completions", api_key=KEY, overrides={"model": "x", "api_key": "x", "base_url": "x"})
 
 
 def test_a_field_the_protocol_gives_from_the_call_is_refused(provider: OpenAIProvider) -> None:
     with pytest.raises(OpenAIProviderError, match="^gpt-6-luna over openai-responses: settings can't set store: the call gives them$"):
-        provider.model("gpt-6-luna", protocol="openai-responses", api_key=KEY, overrides={"store": True})
+        provider.chat_model("gpt-6-luna", protocol="openai-responses", api_key=KEY, overrides={"store": True})

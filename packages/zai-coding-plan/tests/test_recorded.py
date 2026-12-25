@@ -55,7 +55,7 @@ def recording(bodies: list[dict[str, Any]]) -> Handler:
 
 def zai_model(protocol: Protocol, handler: Handler) -> Any:
     """glm-5.4 over `protocol` as zai_coding_plan builds it, its requests going to `handler`."""
-    made: Any = zai_coding_plan().model("glm-5.4", protocol=protocol, api_key=KEY, thinking="low")
+    made: Any = zai_coding_plan().chat_model("glm-5.4", protocol=protocol, api_key=KEY, thinking="low")
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     package = chat_completions if protocol == "chat-completions" else anthropic_messages
     made._transport = package.Transport(base_url=made._transport.base_url, api_key=KEY, max_retries=0, http_client=client)

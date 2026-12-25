@@ -30,16 +30,16 @@ class ProviderRefusal(Exception):
 
 @dataclass
 class FakeProvider:
-    """A provider: lists its models, and keeps what model() was asked for."""
+    """A provider: lists its models, and keeps what chat_model() was asked for."""
 
     id: str
     model_ids: list[str]
     asked: list[dict[str, Any]] = field(default_factory=list)
 
-    def models(self) -> list[FakeSummary]:
+    def chat_models(self) -> list[FakeSummary]:
         return [FakeSummary(self.id, model_id) for model_id in self.model_ids]
 
-    def model(
+    def chat_model(
         self,
         model: str,
         *,

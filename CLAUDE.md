@@ -279,8 +279,8 @@ packages/
 │              only by scripts/update_models_dev.py, whose KEPT says what to keep (each provider
 │              package that reads it gives its own query), as a change to commit
 ├── zai-coding-plan/  otter-zai-coding-plan  Z.ai's GLM Coding Plan as a provider: `zai_coding_plan()`
-│              gives one whose `models()` lists the plan's models (from models-dev's copy) and whose
-│              `model(model, *, protocol, api_key, thinking=None, overrides={})` builds a model from
+│              gives one whose `chat_models()` lists the plan's models (from models-dev's copy) and whose
+│              `chat_model(model, *, protocol, api_key, thinking=None, overrides={})` builds a model from
 │              that protocol package's parts with Z.ai's endpoint, client options and request
 │              settings, the origin zai-coding-plan/<protocol> and, over chat-completions, Z.ai's
 │              dialect (ZAI_CHAT: reasoning in `reasoning_content`, both ways); the protocol is
@@ -291,8 +291,8 @@ packages/
 │              became is logged; overrides are request fields applied last (objects merged; model,
 │              api_key and base_url refused; an override of the thinking field replaces the level's)
 ├── openai/    otter-openai   OpenAI as a provider, in the same shape: `openai(base_url=None)` gives one whose
-│              `models()` lists OpenAI's current chat models (from models-dev's copy) and whose
-│              `model(...)` builds one over chat-completions or openai-responses (the one for
+│              `chat_models()` lists OpenAI's current chat models (from models-dev's copy) and whose
+│              `chat_model(...)` builds one over chat-completions or openai-responses (the one for
 │              thinking with tools: some models refuse tools while thinking over chat); models
 │              that can't chat (embedding, image) and deprecated ones are refused; no token limit is
 │              set (reasoning counts against it); thinking maps to the nearest effort

@@ -69,14 +69,14 @@ class OpenAIData(_ModelsDev):
 
 
 class ModelSummary(BaseModel):
-    """One of OpenAI's models, as `models()` lists it."""
+    """One of OpenAI's models, as `chat_models()` lists it."""
 
     model_config = ConfigDict(frozen=True)
 
     provider: str = PROVIDER_ID
     id: str
     name: str
-    protocols: list[Protocol] = Field(description="The protocols it can be used over; model() takes one.")
+    protocols: list[Protocol] = Field(description="The protocols it can be used over; chat_model() takes one.")
     reasoning: bool
     efforts: list[ThinkingLevel] = Field(description="Its effort levels, lowest first; empty if it has none.")
     tool_call: bool

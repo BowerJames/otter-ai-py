@@ -72,10 +72,10 @@ class ScriptedProvider:
         self.scripted = models
         self.asked: list[tuple[str, str, str, str | None]] = []
 
-    def models(self) -> list[Any]:
+    def chat_models(self) -> list[Any]:
         return []
 
-    def model(
+    def chat_model(
         self,
         model: str,
         *,
