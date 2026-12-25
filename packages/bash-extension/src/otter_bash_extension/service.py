@@ -1,4 +1,4 @@
-"""An chat-session extension that gives the model a `bash` tool.
+"""A chat-session extension that gives the model a `bash` tool.
 
     session = await chat_session(model, store, [bash_extension(Path("."))])
 

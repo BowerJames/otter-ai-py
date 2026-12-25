@@ -1,9 +1,10 @@
 # otter-ai-py
 
-A uv workspace of Python packages for building agents: models that stream a turn through any
-protocol, an agent loop that runs a model with tools, and persistent agents whose conversations
-live in a session store and grow through extensions (tools, hook handlers, commands, custom
-messages, extension points and lifecycles).
+A uv workspace of Python packages for building agents. **Chat sessions** are driven by messages:
+models that stream a turn through any protocol, a loop that runs a model with tools, and persistent
+agents whose conversations live in a session store and grow through extensions (tools, hook
+handlers, commands, custom messages, extension points and lifecycles). **Speech sessions**, live
+calls with an audio model, have their protocols so far. What works only for chat is named `chat-*`.
 
 Everything is built by plain factory functions from typed arguments, so components can be
 composed in code or described in files.
@@ -13,20 +14,21 @@ composed in code or described in files.
 | Package | What it does |
 |---|---|
 | `core` | Shared foundations: `BaseConfig`, `load_config`, `OtterError` |
+| `tools` | What a tool, a call and its output are, and running one call with its hooks: shared by every kind of session |
 | `chat-completions` | Chat-completions models: the standard as written, with dialect points for providers that depart from it |
 | `anthropic-messages` | Anthropic-messages models: the Messages standard as written (thinking, prompt caching) |
 | `openai-responses` | Openai-responses models: the Responses standard, statelessly (reasoning carried across tool turns) |
 | `openai-realtime` | Openai-realtime audio models: the Realtime standard, as sessions over a WebSocket |
 | `openai-live` | Openai-live audio models: the Live standard (full duplex), as sessions over a WebSocket |
-| `chat-stream` | The neutral conversation, events and model interface every protocol package builds on |
-| `chat-catalog` | Models chosen by provider, model, protocol and thinking level, routed to the provider packages it is given |
+| `chat-stream` | The neutral conversation, events and model interface every chat protocol package builds on |
+| `chat-catalog` | Chat models chosen by provider, model, protocol and thinking level, routed to the provider packages it is given |
 | `models-dev` | A saved copy of the parts of models.dev we use, updated and read with jq |
 | `zai-coding-plan` | Z.ai's GLM Coding Plan as a provider: its models over chat-completions or anthropic-messages |
 | `openai` | OpenAI as a provider: its current chat models over chat-completions or openai-responses |
 | `chat-loop` | Runs a model with tools until it answers |
 | `hooks` | A hook bus components emit hook points on |
 | `chat-core` | A persistent agent that keeps a conversation and runs prompts in the background |
-| `chat-session` | An chat-core agent recorded in a session store, extended by extensions |
+| `chat-session` | A chat-core agent recorded in a session store, extended by extensions |
 | `chat-model-extension` | An extension with a `model` command that switches models through the catalog it is given, a `thinking` command that changes the thinking level, and keeps each switch |
 | `bash-extension` | An extension with a `bash` tool: one process per call, in a working directory, with a timeout and capped output |
 | `coding-agent` | `with_coding(factory, cwd)`: gives a session factory model switching (over zai-coding-plan and openai) and a bash tool, each replaceable, and no prompt of its own |

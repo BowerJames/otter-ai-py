@@ -1,7 +1,7 @@
 [project]
 name = "otter-bash-extension"
 version = "0.1.0"
-description = "An chat-session extension that gives the model a bash tool: one process per call, in a working directory, with a timeout and capped output"
+description = "A chat-session extension that gives the model a bash tool: one process per call, in a working directory, with a timeout and capped output"
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [

@@ -1,4 +1,4 @@
-"""An chat-session extension that switches the session's model and keeps the switch in the session.
+"""A chat-session extension that switches the session's model and keeps the switch in the session.
 
     session = await chat_session(model, store, [chat_model_extension(catalog([zai_coding_plan(), openai()]))])
     await session.command("model", "zai-coding-plan", "glm-5.4", "anthropic-messages", "low")

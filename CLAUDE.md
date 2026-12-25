@@ -10,6 +10,23 @@ file. **Component** and **action** files keep large pieces out of scenarios.
 Scenarios are how we agree on interfaces and check that things behave as intended.
 otter-dev's README is the reference for its commands and file formats.
 
+## Chat sessions and speech sessions
+
+There are two kinds of session, told apart by how the conversation is driven, not by the model:
+
+- A **chat session** is driven by messages: a prompt starts a run, the model waits for its tools'
+  results, and the session can be resumed at any time. chat-stream, chat-loop, chat-core and
+  chat-session are its layers.
+- A **speech session** is a live call: both sides talk at any time, also while tools run, and it
+  ends with the call. Only its protocols exist so far (openai-realtime, openai-live).
+
+What works only for one kind says so in its name: packages (`chat-*`) and the methods of what
+serves both (a provider's `chat_model()`). What both use (core, tools, hooks) names neither. A
+package named for its protocol (anthropic-messages) or for what it does (bash-extension,
+coding-agent) keeps that name, whichever sessions it is built on. import-linter keeps
+the shared and the speech packages from importing any `chat-*` package; add new ones to that
+contract.
+
 ## Commands
 
 ```bash
@@ -197,6 +214,12 @@ api_key: !secret ZAI_CODING_PLAN_API_KEY
 packages/
 ├── core/      otter-core     shared foundations: BaseConfig, load_config, OtterError; imports no
 │              other otter package
+├── tools/     otter-tools    what every kind of session shares about tools: `Tool` (what a model is
+│              offered), `ToolCallBlock`, `ToolExecutor`, `ToolOutput`, the hook points around a call
+│              (`before_tool_call`, `tool_result`, on a `HookBus`) and `run_tool_call`: one call with
+│              its hooks, timeout and a parallel slot, returning its output and duration (a
+│              `ToolResult`) and emitting Hook and ToolStart events; what the model is told, and
+│              what a tool that raises stops, is the caller's; no factory
 ├── chat-stream/  otter-chat-stream  the neutral conversation, events and `Model` interface every
 │              protocol package builds on, and `Turn`, the shared builder of a turn's deltas and its
 │              AssistantMessageEvent; it names no protocol and exports no factory. Reasoning records
@@ -230,8 +253,8 @@ packages/
 │              error flag as "Error: " + content; each request and event is logged at DEBUG
 ├── openai-realtime/  otter-openai-realtime  the Realtime standard for audio models, over a WebSocket
 │              via the openai SDK. A session is held open by both sides, so this is not a
-│              chat-stream `Model` and doesn't import it: audio agents get structures of their own,
-│              parallel to the text ones. `openai_realtime_model(base_url, api_key, settings)`;
+│              chat-stream `Model` and doesn't import it: speech sessions get structures of their own,
+│              parallel to the chat ones. `openai_realtime_model(base_url, api_key, settings)`;
 │              `await model.connect(session=None)` starts a `RealtimeSession` (the settings, with
 │              `session` merged over them, once the server has taken them; what it refuses raises);
 │              `events()` yields the standard's own events, typed (events.py: audio as bytes, base64
@@ -260,7 +283,7 @@ packages/
 │              meanwhile stays to be read; unconfirmed is logged as a warning. A connection that
 │              ends without it raises. No WebRTC, SIP, sideband, fork or decision events; the
 │              websockets logger is held at INFO here too
-  models chosen by provider, model, protocol and thinking
+├── chat-catalog/  otter-chat-catalog  chat models chosen by provider, model, protocol and thinking
 │              level, routed to the provider packages it is given: `catalog(providers)` (each id once)
 │              lists their ids (`providers()`) and their own model summaries (`models(provider=None)`)
 │              and sends `model(provider, model, *, protocol, api_key, thinking=None, overrides={})`
@@ -305,8 +328,8 @@ packages/
 │              package. Each provider lists the protocols it speaks itself, and keeps its types and
 │              knowledge to itself: providers share no code and don't import each other
 ├── chat-loop/  otter-chat-loop  runs a Model, offered tool definitions, until it answers,
-│              sending every call to a ToolExecutor; owns the Model, ToolExecutor and HookBus
-│              interfaces (interfaces.py); no factory: `service.run` is the loop (`abort`: an
+│              sending every call to a ToolExecutor (otter-tools') and its result back as a tool
+│              message; owns the Model interface (interfaces.py); no factory: `service.run` is the loop (`abort`: an
 │              asyncio.Event checked before each model call), used by chat-core
 ├── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
 │              name, run in order, first decision wins)
@@ -321,7 +344,7 @@ packages/
 │              a RunFailed if a run raises, a PromptBlocked if `before_run` blocks a prompt, a
 │              ModelChanged on `set_model`, and a PromptsDropped for queued prompts that will never run (after an abort, a failure or
 │              a block)
-├── chat-session/  otter-chat-session  an chat-core agent whose conversation lives in a
+├── chat-session/  otter-chat-session  a chat-core agent whose conversation lives in a
 │              session store: `chat_session` (async) rebuilds it from the store's append-only
 │              entries (SessionStore in interfaces.py: each entry a `type` and JSON `data`, the store knowing
 │              nothing of either) and appends each message as it is added; it reads only its own
@@ -403,7 +426,7 @@ tests/         workspace contracts (tests/test_contracts.py)
 ```
 
 chat-loop has no notion of a tool. It takes the definitions the model is offered
-(`ToolDefinition`s) and a `ToolExecutor`, `await executor(call)` on the whole `ToolCallBlock`
+(otter-tools' `Tool`s) and a `ToolExecutor`, `await executor(call)` on the whole `ToolCallBlock`
 (id, name, arguments as sent) returning a `ToolOutput`. Every call goes to the executor, a name
 never offered or arguments that don't parse included: what those become is the executor's
 choice, and nothing checks that the two halves agree. Coupling a definition with a call is the
@@ -416,7 +439,7 @@ A component that offers hook points takes an optional hook bus and emits on it:
 `await hooks.emit(name, payload)` returns a decision (a JSON object) or None for no change. The
 emitter names its hook points and defines their payloads and decisions; it declares a `HookBus`
 Protocol in its own `interfaces.py` and yields an event per emit so runs show them (chat-core:
-`before_run` may replace or block a prompt; chat-loop: `before_tool_call` may block a call,
+`before_run` may replace or block a prompt; tools: `before_tool_call` may block a call,
 `tool_result` may replace the result). One bus can serve several emitters: chat-core passes its bus
 on to the loop. chat-session builds its bus from the handlers its extensions register, calling
 each with a HookContext before the payload.
@@ -460,7 +483,7 @@ needs go in `conversation.py` below them, which imports none of them (chat-strea
 conversation, which its config takes and its events carry).
 
 An interface belongs to the package that consumes it, in `interfaces.py`: Protocols for what it
-is given (chat-loop's `Model` and `ToolExecutor`, both callables) plus the
+is given (chat-loop's `Model`, tools' `ToolExecutor`, both callables) plus the
 data types providers must use (`ToolOutput`). Keep an interface as small as its use: if the
 consumer only calls it, make it a callable Protocol, not an object with a method. Providers
 match the Protocols structurally and never import the consumer.
@@ -521,7 +544,8 @@ hand; what a provider knows beyond it is code in the provider package. Show wher
 2. Set `name = "otter-<name>"`, `description` and dependencies in its pyproject.toml; export its
    factories from `__init__.py`.
 3. Root pyproject.toml, `[tool.importlinter]`: add `otter_<name>` to `root_packages`, the layers
-   contract's `containers`, and the core contract's `forbidden_modules`.
+   contract's `containers`, and the core contract's `forbidden_modules`; a `chat-*` package also to
+   the `forbidden_modules` of the contract on what chat and speech share.
 4. `uv sync`, `./scripts/check.sh`.
 
 `tests/test_contracts.py` finds packages from `packages/*` and fails if steps 1–3 are incomplete

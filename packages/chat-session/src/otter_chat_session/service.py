@@ -234,7 +234,7 @@ class _ReadOnlyStore:
 
 
 class ChatSession:
-    """An chat-core agent whose conversation is recorded in a session store."""
+    """A chat-core agent whose conversation is recorded in a session store."""
 
     def __init__(
         self,

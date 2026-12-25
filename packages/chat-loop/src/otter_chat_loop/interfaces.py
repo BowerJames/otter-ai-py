@@ -1,4 +1,4 @@
-"""The agent loop's view of what it is given: a Model to stream turns, tool definitions to offer
+"""The chat loop's view of what it is given: a Model to stream turns, tool definitions to offer
 it, and a ToolExecutor to run the calls it makes.
 
 These belong to the loop, not to whoever provides models and tools. A model provider needs

@@ -50,6 +50,8 @@ def test_a_package_is_covered_by_import_linter(name: str) -> None:
             assert package in contract["containers"], f"add {package} to the layers contract's containers"
         elif "otter_core" in contract["source_modules"]:
             assert package in contract["forbidden_modules"], f"add {package} to {contract['name']!r}"
+        elif "otter_tools" in contract["source_modules"] and name.startswith("chat-"):
+            assert package in contract["forbidden_modules"], f"add {package} to {contract['name']!r}"
 
 
 @pytest.mark.parametrize("name", PACKAGES)
