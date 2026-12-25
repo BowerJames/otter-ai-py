@@ -11,7 +11,7 @@ A handler decides:
   conversation, the queued prompts are dropped, and listeners get a PromptBlocked.
 
 A decision of another shape, or a handler that raises, fails the run like an exception in it. The
-same bus goes to agent-loop for its own hook points (before_tool_call, tool_result).
+same bus goes to agent-loop, for otter-tools' hook points (before_tool_call, tool_result).
 """
 
 from typing import Protocol

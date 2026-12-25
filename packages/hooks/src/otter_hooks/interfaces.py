@@ -1,6 +1,6 @@
 """What the hook bus is given: handlers, each an async callable on a hook's payload.
 
-A hook point is named by whoever emits it (agent-loop's `before_tool_call`, say), and that
+A hook point is named by whoever emits it (otter-tools' `before_tool_call`, say), and that
 emitter decides what its payload holds and which decisions it accepts. The bus only carries
 them: a payload is a JSON object, and a decision is a JSON object or None, meaning "no change".
 """

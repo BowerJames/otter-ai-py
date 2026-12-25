@@ -7,7 +7,7 @@ import pytest
 from pydantic import BaseModel, JsonValue, SecretStr
 
 from otter_agent_core.events import ModelChanged
-from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition
+from otter_agent_loop.interfaces import ConversationMessage
 from otter_agent_session.conversation import MESSAGE, SESSION, MessageEntry, SessionStart
 from otter_agent_session.interfaces import SessionEntry
 from otter_agent_session.service import AgentSessionError, agent_session
@@ -24,6 +24,7 @@ from otter_model_extension.service import (
 from otter_model_stream.conversation import AssistantMessage, TextBlock, UserMessage
 from otter_model_stream.events import AssistantMessageEvent, StreamEvent
 from otter_model_stream.service import Model as StreamModel
+from otter_tools.config import Tool as ToolDefinition
 
 
 class MemoryStore:

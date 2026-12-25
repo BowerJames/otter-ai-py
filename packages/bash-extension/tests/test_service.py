@@ -6,9 +6,9 @@ from typing import Any, cast
 
 import pytest
 
-from otter_agent_loop.interfaces import ToolOutput
 from otter_agent_session.interfaces import ExtensionContext, RunContext
 from otter_bash_extension.service import BashExtensionError, BashTool, bash_extension
+from otter_tools.interfaces import ToolOutput
 
 NO_CONTEXT = cast(RunContext, None)  # the tool doesn't use its run context
 

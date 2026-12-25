@@ -26,8 +26,9 @@ from otter_model_stream.events import (
     TextDelta,
     ToolCallDelta,
 )
+from otter_tools.events import Hook, ToolStart
 
-__all__ = ["Done", "Hook", "ToolMessageEvent", "ToolStart", "TurnStart"]
+__all__ = ["Done", "ToolMessageEvent", "TurnStart"]
 
 
 class _Event(BaseModel):
@@ -39,14 +40,6 @@ class TurnStart(_Event):
 
     type: Literal["turn"] = "turn"
     turn: int = Field(ge=1, description="1 for the first turn of the run.")
-
-
-class ToolStart(_Event):
-    """A tool call starts running: it wasn't blocked, and it has one of the turn's parallel slots."""
-
-    type: Literal["tool_start"] = "tool_start"
-    tool_call_id: str = Field(description="The tool call's id.")
-    name: str = Field(description="The tool called.")
 
 
 class ToolMessageEvent(_Event):
@@ -61,15 +54,6 @@ class ToolMessageEvent(_Event):
     name: str = Field(description="The tool called.")
     details: dict[str, JsonValue] | None = Field(default=None, description="The tool's details; not sent to the model.")
     duration: float = Field(ge=0, description="Seconds the tool ran, from its ToolStart; 0 for a blocked call.")
-
-
-class Hook(_Event):
-    """A hook point the loop emitted on its hook bus, and what the handlers decided."""
-
-    type: Literal["hook"] = "hook"
-    hook: str = Field(description="The hook point: before_tool_call or tool_result.")
-    payload: dict[str, JsonValue] = Field(description="What the handlers were given.")
-    decision: dict[str, JsonValue] | None = Field(description="The handlers' decision; None for no change.")
 
 
 class Done(_Event):

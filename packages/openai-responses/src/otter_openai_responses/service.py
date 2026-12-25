@@ -40,8 +40,7 @@ from openai.types.responses import ResponseInputParam
 from pydantic import BaseModel, Field, HttpUrl, JsonValue, SecretStr, ValidationError
 
 from otter_core.errors import OtterError
-from otter_model_stream.config import Tool
-from otter_model_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock, ToolCallBlock, ToolMessage, UserMessage
+from otter_model_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock, ToolMessage, UserMessage
 from otter_model_stream.events import FinishReason, StreamEvent, Usage
 from otter_model_stream.service import ConversationMessage, ModelStreamError, Turn
 from otter_openai_responses.config import INCLUDE, OWN_FIELDS, JsonObject
@@ -55,6 +54,8 @@ from otter_openai_responses.events import (
     ResponseEvent,
     ResponseUsage,
 )
+from otter_tools.config import Tool
+from otter_tools.conversation import ToolCallBlock
 
 __all__ = ["OpenAIResponsesError", "OpenAIResponsesModel", "Transport", "openai_responses_model"]
 

@@ -16,7 +16,7 @@ from pydantic import BaseModel, JsonValue
 from otter_agent_core.events import CustomMessageEvent, ModelChanged, RunFailed
 from otter_agent_core.service import AgentCoreError
 from otter_agent_loop.config import Limits
-from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolOutput
+from otter_agent_loop.interfaces import ConversationMessage
 from otter_agent_session.conversation import (
     CUSTOM_MESSAGE,
     MESSAGE,
@@ -43,8 +43,11 @@ from otter_agent_session.interfaces import (
 from otter_agent_session.service import AgentSessionError, agent_session, rebuild, with_extensions
 from otter_core.errors import OtterError
 from otter_hooks.interfaces import Decision, Payload
-from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
+from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolMessage, UserMessage
 from otter_model_stream.events import AssistantMessageEvent, StreamEvent, TextDelta
+from otter_tools.config import Tool as ToolDefinition
+from otter_tools.conversation import ToolCallBlock
+from otter_tools.interfaces import ToolOutput
 
 # --- a store, a scripted model and tools ------------------------------------------------------
 

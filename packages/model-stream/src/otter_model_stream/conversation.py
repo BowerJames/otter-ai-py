@@ -5,8 +5,7 @@ Reasoning blocks record their origin: the provider and protocol that produced th
 `some-provider/anthropic-messages`. Opaque fields (`id`, `signature`, `encrypted`) are valid only
 there, so a model sends them back only to its own origin; plain reasoning text has no such tie.
 
-A tool call keeps the name the model gave it, whatever it is: a name that matches no tool is
-answered with an error, never refused here.
+A tool call is otter-tools' ToolCallBlock.
 """
 
 from typing import Annotated, Literal, Self
@@ -14,6 +13,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, JsonValue, StringConstraints, model_validator
 
 from otter_core.config import BaseConfig
+from otter_tools.conversation import ToolCallBlock
 
 __all__ = [
     "AssistantBlock",
@@ -21,7 +21,6 @@ __all__ = [
     "Message",
     "ReasoningBlock",
     "TextBlock",
-    "ToolCallBlock",
     "ToolMessage",
     "UserMessage",
 ]
@@ -59,17 +58,6 @@ class ReasoningBlock(BaseConfig):
     def opaque(self) -> bool:
         """Whether it carries an id, a signature or encrypted data, valid only at its origin."""
         return self.id is not None or self.signature is not None or self.encrypted is not None
-
-
-class ToolCallBlock(BaseConfig):
-    """A tool call the model made."""
-
-    type: Literal["tool_call"]
-    id: str = Field(min_length=1, description="The call's id; the matching tool message refers to it.")
-    name: str = Field(min_length=1, description="The tool called, as the model named it.")
-    arguments: dict[str, JsonValue] | str = Field(
-        default_factory=dict, description="A mapping, or JSON text exactly as the model produced it."
-    )
 
 
 AssistantBlock = Annotated[TextBlock | ReasoningBlock | ToolCallBlock, Field(discriminator="type")]

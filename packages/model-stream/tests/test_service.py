@@ -2,9 +2,10 @@
 
 import pytest
 
-from otter_model_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock, ToolCallBlock
+from otter_model_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock
 from otter_model_stream.events import AssistantMessageEvent, ReasoningDelta, TextDelta, ToolCallDelta, Usage
 from otter_model_stream.service import ModelStreamError, Turn
+from otter_tools.conversation import ToolCallBlock
 
 
 def test_deltas_are_returned_as_they_come_and_nothing_for_nothing() -> None:

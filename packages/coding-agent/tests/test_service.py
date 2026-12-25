@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import JsonValue, SecretStr, ValidationError
 
-from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition
+from otter_agent_loop.interfaces import ConversationMessage
 from otter_agent_session.interfaces import Extension, ExtensionCommandContext, ExtensionContext, SessionEntry
 from otter_agent_session import agent_session, with_extensions
 from otter_agent_session.service import AgentSession, AgentSessionError
@@ -16,8 +16,10 @@ from otter_coding_agent.config import CodingPreset
 from otter_coding_agent.service import CodingAgentError, with_coding
 from otter_model_catalog.service import CatalogError
 from otter_model_extension.service import ModelExtensionError, given_api_keys, model_extension
-from otter_model_stream.conversation import AssistantMessage, TextBlock, ToolCallBlock
+from otter_model_stream.conversation import AssistantMessage, TextBlock
 from otter_model_stream.events import AssistantMessageEvent, StreamEvent
+from otter_tools.config import Tool as ToolDefinition
+from otter_tools.conversation import ToolCallBlock
 
 
 class MemoryStore:

@@ -9,7 +9,6 @@ from pydantic import HttpUrl, SecretStr, TypeAdapter
 
 from otter_chat_completions.config import STANDARD, ChatDialect, JsonObject
 from otter_chat_completions.service import ChatCompletionsError, ChatCompletionsModel, Transport, chat_completions_model
-from otter_model_stream.config import Tool
 from otter_model_stream.conversation import (
     AssistantMessage,
     Message,
@@ -18,6 +17,7 @@ from otter_model_stream.conversation import (
 )
 from otter_model_stream.events import AssistantMessageEvent, ReasoningDelta, StreamEvent, TextDelta, ToolCallDelta, Usage
 from otter_model_stream.service import ConversationMessage
+from otter_tools.config import Tool
 
 BASE_URL = "https://llm.test/v1"
 ORIGIN = "test/chat-completions"

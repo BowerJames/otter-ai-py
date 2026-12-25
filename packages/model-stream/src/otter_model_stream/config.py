@@ -1,31 +1,10 @@
-"""The package's input contract: the neutral conversation (conversation.py) and the tools every
-protocol accepts.
+"""The rules a conversation given to a model keeps, whatever its protocol. The tools it is offered
+with are otter-tools' `Tool`s."""
 
-Each protocol package's standard conversion turns them into its protocol's request.
-"""
-
-from typing import Annotated
-
-from pydantic import Field, JsonValue, StringConstraints
-
-from otter_core.config import BaseConfig
 from otter_model_stream.conversation import AssistantMessage, ToolMessage, UserMessage
+from otter_tools.config import Tool
 
-__all__ = ["Tool", "ToolName", "check_conversation"]
-
-ToolName = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
-"""A tool definition's name."""
-
-
-class Tool(BaseConfig):
-    """A tool the model may call."""
-
-    name: ToolName = Field(description="Letters, digits, _ and -; at most 64 characters.")
-    description: str | None = Field(default=None, min_length=1, description="What it does; guides when to call it.")
-    parameters: dict[str, JsonValue] | None = Field(
-        default=None, description="JSON Schema for the arguments (an object); omit if it takes none."
-    )
-    strict: bool | None = Field(default=None, description="Ask the API to make arguments match the schema exactly.")
+__all__ = ["check_conversation"]
 
 
 def check_conversation(messages: list[UserMessage | AssistantMessage | ToolMessage], tools: list[Tool]) -> None:

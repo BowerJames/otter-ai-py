@@ -17,13 +17,11 @@ from typing import Protocol as Interface
 from pydantic import JsonValue
 
 from otter_core.errors import OtterError
-from otter_model_stream.config import Tool
 from otter_model_stream.conversation import (
     AssistantBlock,
     AssistantMessage,
     ReasoningBlock,
     TextBlock,
-    ToolCallBlock,
     ToolMessage,
     UserMessage,
 )
@@ -36,6 +34,8 @@ from otter_model_stream.events import (
     ToolCallDelta,
     Usage,
 )
+from otter_tools.config import Tool
+from otter_tools.conversation import ToolCallBlock
 
 __all__ = ["ConversationMessage", "Model", "ModelStreamError", "Turn"]
 

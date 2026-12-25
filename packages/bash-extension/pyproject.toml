@@ -5,18 +5,20 @@ description = "An agent-session extension that gives the model a bash tool: one 
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
-    "otter-core",
     "otter-agent-loop",
     "otter-agent-session",
+    "otter-core",
     "otter-model-stream",
+    "otter-tools",
     "pydantic>=2.11",
 ]
 
 [tool.uv.sources]
-otter-core = { workspace = true }
 otter-agent-loop = { workspace = true }
 otter-agent-session = { workspace = true }
+otter-core = { workspace = true }
 otter-model-stream = { workspace = true }
+otter-tools = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8.12,<0.9.0"]

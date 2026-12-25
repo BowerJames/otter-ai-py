@@ -4,7 +4,7 @@ A component given a hook bus emits its hook points on it: `await hooks.emit(name
 The bus runs that hook's handlers one at a time, in the order given; the first handler to return
 a decision (anything but None) ends the chain, and its decision is what `emit` returns. None
 means every handler let it pass. What a payload holds and which decisions count is the emitter's
-business: agent-loop documents its own hook points.
+business: otter-tools documents the ones around a tool call.
 
     factory: otter_hooks:hook_bus
     config:

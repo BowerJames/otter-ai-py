@@ -85,10 +85,12 @@ from typing import Any, Generic, Protocol, TypeVar
 from pydantic import Field, JsonValue
 
 from otter_agent_core.interfaces import Listener
-from otter_agent_loop.interfaces import Model, ToolDefinition, ToolOutput
+from otter_agent_loop.interfaces import Model
 from otter_core.config import BaseConfig
 from otter_hooks.interfaces import Decision, Payload
 from otter_model_stream.conversation import Message
+from otter_tools.config import Tool as ToolDefinition
+from otter_tools.interfaces import ToolOutput
 
 __all__ = [
     "AfterSetup",

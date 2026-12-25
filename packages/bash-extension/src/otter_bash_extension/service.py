@@ -50,10 +50,11 @@ from typing import Annotated, Any
 
 from pydantic import Field, JsonValue, ValidationError
 
-from otter_agent_loop.interfaces import ToolDefinition, ToolOutput
 from otter_agent_session.interfaces import Extension, ExtensionContext, RunContext
 from otter_bash_extension.config import BashCall
 from otter_core.errors import OtterError
+from otter_tools.config import Tool as ToolDefinition
+from otter_tools.interfaces import ToolOutput
 
 __all__ = ["BashExtensionError", "BashTool", "bash_extension"]
 

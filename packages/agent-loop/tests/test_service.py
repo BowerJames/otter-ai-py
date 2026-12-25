@@ -11,24 +11,22 @@ import pytest
 from pydantic import JsonValue, SecretStr
 
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import Done, Hook, LoopEvent, ToolMessageEvent, ToolStart, TurnStart
-from otter_agent_loop.interfaces import (
-    ConversationMessage,
-    HookBus,
-    Model,
-    ToolDefinition,
-    ToolExecutor,
-    ToolOutput,
-)
+from otter_agent_loop.events import Done, LoopEvent, ToolMessageEvent, TurnStart
+from otter_agent_loop.interfaces import ConversationMessage, Model
 from otter_agent_loop.service import AgentLoopError, run
 from otter_anthropic_messages.service import AnthropicMessagesModel, Transport
-from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
+from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolMessage, UserMessage
 from otter_model_stream.events import (
     AssistantMessageEvent,
     StreamEvent,
     TextDelta,
     Usage,
 )
+from otter_tools.config import Tool as ToolDefinition
+from otter_tools.conversation import ToolCallBlock
+from otter_tools.events import Hook, ToolStart
+from otter_tools.interfaces import HookBus, ToolExecutor, ToolOutput
+from otter_tools.service import ToolsError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ASK = [UserMessage(role="user", content="Is it warmer in Paris or Tokyo?")]
@@ -506,7 +504,7 @@ async def test_a_decision_of_the_wrong_shape_stops_the_run(
 ) -> None:
     model = ScriptedModel([calls(("c1", "get_weather", {"city": "Tokyo"})), answer("Done.")])
     bus = FakeBus({hook: lambda payload: decision})
-    with pytest.raises(AgentLoopError) as raised:
+    with pytest.raises(ToolsError) as raised:
         await collect(model, [weather_tool()], hooks=bus)
     assert problem in str(raised.value)
 

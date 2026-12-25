@@ -56,10 +56,11 @@ from otter_anthropic_messages.events import (
     ToolUseStart,
 )
 from otter_core.errors import OtterError
-from otter_model_stream.config import Tool
-from otter_model_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock, ToolCallBlock, ToolMessage, UserMessage
+from otter_model_stream.conversation import AssistantMessage, ReasoningBlock, TextBlock, ToolMessage, UserMessage
 from otter_model_stream.events import FinishReason, StreamEvent, Usage
 from otter_model_stream.service import ConversationMessage, ModelStreamError, Turn
+from otter_tools.config import Tool
+from otter_tools.conversation import ToolCallBlock
 
 __all__ = ["AnthropicMessagesError", "AnthropicMessagesModel", "Transport", "anthropic_messages_model"]
 

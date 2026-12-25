@@ -17,14 +17,18 @@ from otter_agent_core.events import (
     UserMessageEvent,
 )
 from otter_agent_core.service import AgentCoreError, agent_core
-from otter_agent_loop.events import Done, Hook, ToolMessageEvent, TurnStart
-from otter_agent_loop.interfaces import ConversationMessage, ToolDefinition, ToolExecutor, ToolOutput
-from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolCallBlock, ToolMessage, UserMessage
+from otter_agent_loop.events import Done, ToolMessageEvent, TurnStart
+from otter_agent_loop.interfaces import ConversationMessage
+from otter_model_stream.conversation import AssistantBlock, AssistantMessage, TextBlock, ToolMessage, UserMessage
 from otter_model_stream.events import (
     AssistantMessageEvent,
     StreamEvent,
     TextDelta,
 )
+from otter_tools.config import Tool as ToolDefinition
+from otter_tools.conversation import ToolCallBlock
+from otter_tools.events import Hook
+from otter_tools.interfaces import ToolExecutor, ToolOutput
 
 # --- a scripted model, tools and a listener ---------------------------------------------------
 

@@ -116,7 +116,7 @@ from otter_agent_core.interfaces import BEFORE_RUN, Listener
 from otter_agent_core.service import AgentCore, agent_core
 from otter_agent_loop.config import Limits
 from otter_agent_loop.events import ToolMessageEvent
-from otter_agent_loop.interfaces import BEFORE_TOOL_CALL, TOOL_RESULT, Model, ToolOutput
+from otter_agent_loop.interfaces import Model
 from otter_agent_session.conversation import (
     CUSTOM_MESSAGE,
     MESSAGE,
@@ -147,9 +147,11 @@ from otter_core.errors import OtterError
 from otter_hooks.interfaces import Decision, Handler, Payload
 from otter_hooks.service import HookBus
 from otter_model_stream.config import check_conversation
-from otter_model_stream.conversation import AssistantMessage, ToolCallBlock, ToolMessage, UserMessage
+from otter_model_stream.conversation import AssistantMessage, ToolMessage, UserMessage
 from otter_model_stream.conversation import Message as ConversationItem
 from otter_model_stream.events import AssistantMessageEvent
+from otter_tools.conversation import ToolCallBlock
+from otter_tools.interfaces import BEFORE_TOOL_CALL, TOOL_RESULT, ToolOutput
 
 __all__ = [
     "HOOKS",

@@ -25,6 +25,7 @@ members = [
     "otter-openai-live",
     "otter-openai-realtime",
     "otter-openai-responses",
+    "otter-tools",
     "otter-zai-coding-plan",
 ]
 
@@ -705,6 +706,7 @@ dependencies = [
     { name = "otter-agent-loop" },
     { name = "otter-core" },
     { name = "otter-model-stream" },
+    { name = "otter-tools" },
     { name = "pydantic" },
 ]
 
@@ -713,6 +715,7 @@ requires-dist = [
     { name = "otter-agent-loop", editable = "packages/agent-loop" },
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "otter-tools", editable = "packages/tools" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
 
@@ -723,12 +726,14 @@ source = { editable = "packages/agent-loop" }
 dependencies = [
     { name = "otter-core" },
     { name = "otter-model-stream" },
+    { name = "otter-tools" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "otter-tools", editable = "packages/tools" },
 ]
 
 [[package]]
@@ -741,6 +746,7 @@ dependencies = [
     { name = "otter-core" },
     { name = "otter-hooks" },
     { name = "otter-model-stream" },
+    { name = "otter-tools" },
     { name = "pydantic" },
 ]
 
@@ -751,6 +757,7 @@ requires-dist = [
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-hooks", editable = "packages/hooks" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "otter-tools", editable = "packages/tools" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
 
@@ -762,6 +769,7 @@ dependencies = [
     { name = "anthropic" },
     { name = "otter-core" },
     { name = "otter-model-stream" },
+    { name = "otter-tools" },
 ]
 
 [package.metadata]
@@ -769,6 +777,7 @@ requires-dist = [
     { name = "anthropic", specifier = ">=2.19,<3" },
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "otter-tools", editable = "packages/tools" },
 ]
 
 [[package]]
@@ -780,6 +789,7 @@ dependencies = [
     { name = "otter-agent-session" },
     { name = "otter-core" },
     { name = "otter-model-stream" },
+    { name = "otter-tools" },
     { name = "pydantic" },
 ]
 
@@ -789,6 +799,7 @@ requires-dist = [
     { name = "otter-agent-session", editable = "packages/agent-session" },
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "otter-tools", editable = "packages/tools" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
 
@@ -800,6 +811,7 @@ dependencies = [
     { name = "openai" },
     { name = "otter-core" },
     { name = "otter-model-stream" },
+    { name = "otter-tools" },
 ]
 
 [package.metadata]
@@ -807,6 +819,7 @@ requires-dist = [
     { name = "openai", specifier = ">=3.66,<4" },
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "otter-tools", editable = "packages/tools" },
 ]
 
 [[package]]
@@ -822,6 +835,7 @@ dependencies = [
     { name = "otter-model-catalog" },
     { name = "otter-model-extension" },
     { name = "otter-openai" },
+    { name = "otter-tools" },
     { name = "otter-zai-coding-plan" },
     { name = "pydantic" },
 ]
@@ -836,6 +850,7 @@ requires-dist = [
     { name = "otter-model-catalog", editable = "packages/model-catalog" },
     { name = "otter-model-extension", editable = "packages/model-extension" },
     { name = "otter-openai", editable = "packages/openai" },
+    { name = "otter-tools", editable = "packages/tools" },
     { name = "otter-zai-coding-plan", editable = "packages/zai-coding-plan" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
@@ -913,6 +928,7 @@ dependencies = [
     { name = "otter-core" },
     { name = "otter-model-catalog" },
     { name = "otter-model-stream" },
+    { name = "otter-tools" },
     { name = "pydantic" },
 ]
 
@@ -923,6 +939,7 @@ requires-dist = [
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-catalog", editable = "packages/model-catalog" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "otter-tools", editable = "packages/tools" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
 
@@ -932,10 +949,14 @@ version = "0.1.0"
 source = { editable = "packages/model-stream" }
 dependencies = [
     { name = "otter-core" },
+    { name = "otter-tools" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "otter-core", editable = "packages/core" }]
+requires-dist = [
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-tools", editable = "packages/tools" },
+]
 
 [[package]]
 name = "otter-models-dev"
@@ -1021,6 +1042,7 @@ dependencies = [
     { name = "openai" },
     { name = "otter-core" },
     { name = "otter-model-stream" },
+    { name = "otter-tools" },
 ]
 
 [package.metadata]
@@ -1028,7 +1050,19 @@ requires-dist = [
     { name = "openai", specifier = ">=3.66,<4" },
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
+    { name = "otter-tools", editable = "packages/tools" },
 ]
+
+[[package]]
+name = "otter-tools"
+version = "0.1.0"
+source = { editable = "packages/tools" }
+dependencies = [
+    { name = "otter-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "otter-core", editable = "packages/core" }]
 
 [[package]]
 name = "otter-zai-coding-plan"
@@ -1040,6 +1074,7 @@ dependencies = [
     { name = "otter-core" },
     { name = "otter-model-stream" },
     { name = "otter-models-dev" },
+    { name = "otter-tools" },
     { name = "pydantic" },
 ]
 
@@ -1050,6 +1085,7 @@ requires-dist = [
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
     { name = "otter-models-dev", editable = "packages/models-dev" },
+    { name = "otter-tools", editable = "packages/tools" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
 

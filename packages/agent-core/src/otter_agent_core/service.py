@@ -84,14 +84,17 @@ from otter_agent_core.events import (
 )
 from otter_agent_core.interfaces import BEFORE_RUN, BlockPrompt, HookBus, Listener, ReplacePrompt
 from otter_agent_loop.config import Limits
-from otter_agent_loop.events import Hook, ToolMessageEvent
-from otter_agent_loop.interfaces import ConversationMessage, Model, ToolDefinition, ToolExecutor
+from otter_agent_loop.events import ToolMessageEvent
+from otter_agent_loop.interfaces import ConversationMessage, Model
 from otter_agent_loop.service import run
 from otter_core.errors import OtterError
 from otter_model_stream.config import check_conversation
 from otter_model_stream.conversation import AssistantMessage, ToolMessage, UserMessage
 from otter_model_stream.conversation import Message as ConversationItem
 from otter_model_stream.events import AssistantMessageEvent
+from otter_tools.config import Tool as ToolDefinition
+from otter_tools.events import Hook
+from otter_tools.interfaces import ToolExecutor
 
 __all__ = ["AgentCore", "AgentCoreError", "agent_core"]
 

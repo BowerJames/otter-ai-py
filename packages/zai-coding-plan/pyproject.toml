@@ -5,20 +5,22 @@ description = "Z.ai's GLM Coding Plan as a provider: its models over chat-comple
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
+    "otter-anthropic-messages",
+    "otter-chat-completions",
     "otter-core",
     "otter-model-stream",
-    "otter-chat-completions",
-    "otter-anthropic-messages",
     "otter-models-dev",
+    "otter-tools",
     "pydantic>=2.11",
 ]
 
 [tool.uv.sources]
+otter-anthropic-messages = { workspace = true }
+otter-chat-completions = { workspace = true }
 otter-core = { workspace = true }
 otter-model-stream = { workspace = true }
-otter-chat-completions = { workspace = true }
-otter-anthropic-messages = { workspace = true }
 otter-models-dev = { workspace = true }
+otter-tools = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8.12,<0.9.0"]
