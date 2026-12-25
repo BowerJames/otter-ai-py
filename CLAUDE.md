@@ -239,6 +239,19 @@ packages/
 │              isn't always the order they come in. Audio is 24 kHz 16-bit mono PCM both ways,
 │              sent without pause at the pace of speech. Tools are model-stream's `Tool`; nothing
 │              else is shared with text. It names no protocol and exports no factory
+├── audio-core/  otter-audio-core  what agent-core is to text, for one call: `await audio_core(model,
+│              tool_definitions, tool_executor, speaker, system_message, history, limits, hooks,
+│              listeners)` opens it; `send_audio`, `transcript()` (utterances in order, `cut_off` when
+│              interrupted, with their whole text: no API says which words were heard),
+│              `wait_closed()`, `aclose()` (hang up). The voice goes to the Speaker (interfaces.py:
+│              `play` queues, `stop` drops the queue and returns the ms played since the last stop;
+│              both return at once), which the call stops at an interruption, telling the model.
+│              Tools run in the background while both sides talk, through agent-loop's
+│              `run_tool_call` (its executor, timeout and tool hooks); one that raises is logged and
+│              the model told "the tool failed": unlike a text run, the call goes on. Listeners get
+│              every event but the audio, each from its own queue. The end cancels running tools; the
+│              last event is `closed` or `failed` (a lost connection). Nothing reconnects, and nothing
+│              is stored
 ├── openai-realtime/  otter-openai-realtime  the Realtime standard for audio models, over a WebSocket
 │              via the openai SDK. A session is held open by both sides, so this is not a
 │              model-stream `Model`: audio agents get structures of their own, parallel to the text
@@ -338,7 +351,8 @@ packages/
 ├── agent-loop/  otter-agent-loop  runs a Model, offered tool definitions, until it answers,
 │              sending every call to a ToolExecutor; owns the Model, ToolExecutor and HookBus
 │              interfaces (interfaces.py); no factory: `service.run` is the loop (`abort`: an
-│              asyncio.Event checked before each model call), used by agent-core
+│              asyncio.Event checked before each model call), used by agent-core; `run_tool_call` is one
+│              call by itself, used by audio-core
 ├── hooks/     otter-hooks    a hook bus components emit hook points on: `hook_bus` (handlers per hook
 │              name, run in order, first decision wins)
 ├── agent-core/  otter-agent-core  a persistent agent over agent-loop: `agent_core` keeps a

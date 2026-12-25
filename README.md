@@ -17,6 +17,7 @@ composed in code or described in files.
 | `anthropic-messages` | Anthropic-messages models: the Messages standard as written (thinking, prompt caching) |
 | `openai-responses` | Openai-responses models: the Responses standard, statelessly (reasoning carried across tool turns) |
 | `audio-stream` | The audio model interface and the neutral events of a call, which audio protocol packages build on |
+| `audio-core` | One call with an audio model: runs its tools, handles interruptions and keeps the transcript |
 | `openai-realtime` | Openai-realtime audio models: the Realtime standard, as sessions over a WebSocket, or as an audio-stream `AudioModel` |
 | `openai-live` | Openai-live audio models: the Live standard (full duplex), as sessions over a WebSocket, or as an audio-stream `AudioModel` |
 | `model-stream` | The neutral conversation, events and model interface every protocol package builds on |

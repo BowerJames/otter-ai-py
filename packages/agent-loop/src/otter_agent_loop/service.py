@@ -29,7 +29,8 @@ and `tool_result` after a call that wasn't blocked (a decision may replace the r
 (interfaces.py describes both). A decision of the wrong shape stops the run with AgentLoopError.
 
 The loop holds no state between runs. otter-agent-core's persistent agent keeps a conversation and
-calls `run` for each prompt.
+calls `run` for each prompt. `run_tool_call` is one call by itself, for code that runs tools without the
+loop (audio-core).
 """
 
 import asyncio
@@ -58,7 +59,7 @@ from otter_core.errors import OtterError
 from otter_model_stream.conversation import ToolCallBlock, ToolMessage
 from otter_model_stream.events import AssistantMessageEvent
 
-__all__ = ["AgentLoopError", "run"]
+__all__ = ["AgentLoopError", "ToolEvent", "run", "run_tool_call"]
 
 
 class AgentLoopError(OtterError):
@@ -120,7 +121,7 @@ async def run(
 
 
 ToolEvent = Hook | ToolStart | ToolMessageEvent
-"""What running a turn's tool calls yields."""
+"""What running a tool call gives."""
 
 
 @dataclass(frozen=True)
@@ -143,7 +144,9 @@ async def _call_all(
 
     async def call(block: ToolCallBlock) -> None:
         try:
-            await _call(block, executor, limits, hooks, slots, queue.put_nowait)
+            await run_tool_call(
+                block, executor, tool_timeout=limits.tool_timeout, hooks=hooks, slots=slots, emit=queue.put_nowait
+            )
         except Exception as exc:  # a tool's or handler's bug: surface it as itself
             queue.put_nowait(_Failed(exc))
         finally:
@@ -166,16 +169,18 @@ async def _call_all(
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _call(
+async def run_tool_call(
     block: ToolCallBlock,
     executor: ToolExecutor,
-    limits: Limits,
+    *,
+    tool_timeout: float | None,
     hooks: HookBus | None,
     slots: asyncio.Semaphore,
     emit: Callable[[ToolEvent], None],
 ) -> None:
     """One call: its before_tool_call hook, then (unless blocked) the tool in a parallel slot and its
-    tool_result hook, then its tool message. Each event is emitted as it happens."""
+    tool_result hook, then its tool message. Each event is emitted as it happens, the
+    ToolMessageEvent last. A tool or handler that raises, raises here."""
     output: ToolOutput | None = None
     duration = 0.0
     if hooks is not None:
@@ -189,7 +194,7 @@ async def _call(
         async with slots:
             emit(ToolStart(tool_call_id=block.id, name=block.name))
             started = time.monotonic()
-            output = await _run_tool(block, executor, limits)
+            output = await _run_tool(block, executor, tool_timeout)
             duration = time.monotonic() - started
         if hooks is not None:  # only calls that reached a tool have a result to inspect
             output = await _tool_result(hooks, block, output, emit)
@@ -213,11 +218,11 @@ async def _tool_result(
     return output if decision is None else _decision(ToolOutput, TOOL_RESULT, decision)
 
 
-async def _run_tool(block: ToolCallBlock, executor: ToolExecutor, limits: Limits) -> ToolOutput:
+async def _run_tool(block: ToolCallBlock, executor: ToolExecutor, tool_timeout: float | None) -> ToolOutput:
     try:
-        output = await asyncio.wait_for(executor(block), timeout=limits.tool_timeout)
+        output = await asyncio.wait_for(executor(block), timeout=tool_timeout)
     except TimeoutError:
-        return ToolOutput(output=f"the tool timed out after {limits.tool_timeout:g} seconds", is_error=True)
+        return ToolOutput(output=f"the tool timed out after {tool_timeout:g} seconds", is_error=True)
     if not isinstance(output, ToolOutput):
         raise TypeError(f"the tool executor returned {type(output).__name__} for {block.name!r}, not a ToolOutput")
     return output

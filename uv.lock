@@ -12,6 +12,7 @@ members = [
     "otter-agent-loop",
     "otter-agent-session",
     "otter-anthropic-messages",
+    "otter-audio-core",
     "otter-audio-stream",
     "otter-bash-extension",
     "otter-chat-completions",
@@ -768,6 +769,25 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.19,<3" },
+    { name = "otter-core", editable = "packages/core" },
+    { name = "otter-model-stream", editable = "packages/model-stream" },
+]
+
+[[package]]
+name = "otter-audio-core"
+version = "0.1.0"
+source = { editable = "packages/audio-core" }
+dependencies = [
+    { name = "otter-agent-loop" },
+    { name = "otter-audio-stream" },
+    { name = "otter-core" },
+    { name = "otter-model-stream" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "otter-agent-loop", editable = "packages/agent-loop" },
+    { name = "otter-audio-stream", editable = "packages/audio-stream" },
     { name = "otter-core", editable = "packages/core" },
     { name = "otter-model-stream", editable = "packages/model-stream" },
 ]

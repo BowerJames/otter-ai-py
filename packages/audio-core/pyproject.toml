@@ -1,0 +1,22 @@
+[project]
+name = "otter-audio-core"
+version = "0.1.0"
+description = "One call with an audio model: runs its tools, handles interruptions and keeps the transcript"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "otter-agent-loop",
+    "otter-audio-stream",
+    "otter-core",
+    "otter-model-stream",
+]
+
+[tool.uv.sources]
+otter-agent-loop = { workspace = true }
+otter-audio-stream = { workspace = true }
+otter-core = { workspace = true }
+otter-model-stream = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8.12,<0.9.0"]
+build-backend = "uv_build"
